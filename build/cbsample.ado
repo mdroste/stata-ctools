@@ -78,7 +78,11 @@ program define cbsample
         local nobs_sample = _N
     }
     else {
-        marksample touse, novarlist
+        if `"`if'"' != "" {
+            tempvar touse
+            _ctools_mark `touse' `macval(if)' `in'
+        }
+        else marksample touse, novarlist
         markout `touse' `strata', strok
         * bsample leaves the caller's r() in place.
         tempname __rhold
@@ -162,7 +166,9 @@ program define cbsample
     capture confirm number 0
 
     * Generate seed from Stata's RNG (respects -set seed-). Pass two exact
-    * 31-bit halves: a single ~62-bit value loses digits in a macro.
+    * 31-bit halves: a single ~62-bit value loses digits in a macro. As in
+    * bsample, a draw that fails puts the RNG state back.
+    local __rngstate = c(rngstate)
     local seed_hi = string(floor(runiform() * 2147483647), "%10.0f")
     local seed_lo = string(floor(runiform() * 2147483647), "%10.0f")
 
@@ -303,46 +309,61 @@ program define cbsample
 
     * Call plugin with ALL variables
     if `__timing' quietly _ctools_clock __ct_call
-    plugin call ctools_plugin `allvars' `touse', ///
-        "cbsample `threads_opt' `freq_idx' `ncluster' `nstrata' `cluster_indices' `strata_indices' `opts'"
+    * The plugin's own store into the weight() variable does not mark the data
+    * changed, as replace does. Marked here also after a store that failed or
+    * was stopped by Break, which may have written some of the counts.
+    local __direct 0
+    * The arguments go through a local: a long list of group variables exceeds
+    * Stata's limit on the plugin argument.
+    local __ctools_args "`threads_opt' `freq_idx' `ncluster' `nstrata' `cluster_indices' `strata_indices' `opts'"
+    nobreak {
+        capture noisily break plugin call ctools_plugin `allvars' `touse', "cbsample argslocal"
+        local __rc = _rc
+        if "`__wgtvar'" != "" {
+            capture local __direct = scalar(_cbsample_direct)
+            if `__direct' mata: st_updata(1)
+        }
+    }
+    if `__rc' {
+        set rngstate `__rngstate'
+        exit `__rc'
+    }
     if `__timing' quietly _ctools_clock __ct_post
 
     * Handle output based on weight option (match bsample behavior exactly)
     if "`__wgtvar'" != "" {
         * weight() specified: copy weights to user's variable, keep all obs,
         * unless the plugin stored them there itself
-        local __direct 0
-        capture local __direct = scalar(_cbsample_direct)
         if !`__direct' quietly replace `__wgtvar' = `__cbsample_weight__'
     }
     else {
         * The draw already computed the exact expansion count. Check Stata's
         * own limit before dropping a row, including draws without an ID.
         if scalar(_cbsample_total_weight) > c(max_N_theory) exit 901
-        * No weight(): expand data to match bsample behavior
-        if `"`idcluster'"' != "" {
-            if scalar(_cbsample_total_weight) > 2147483647 {
-                di as error "cbsample: expanded data exceed the plugin observation limit"
-                exit 920
-            }
-            local idmax = scalar(_cbsample_idmax)
-            local idtype = cond(`idmax' <= 100, "byte", cond(`idmax' <= 32740, "int", cond(`idmax' <= 2147483620, "long", "double")))
-            * (the temporary key first: if either variable cannot be added,
-            * no idcluster() variable is left behind)
-            quietly generate double `__cbsample_key__' = .
-            if "`oldid'" == "" quietly generate `idtype' `idcluster' = .
-            else {
-                tempvar readyid
-                quietly generate `idtype' `readyid' = .
-                drop `oldid'
-                rename `readyid' `idcluster'
-            }
-            format `idcluster' %8.0g
+        if `"`idcluster'"' != "" & scalar(_cbsample_total_weight) > 2147483647 {
+            di as error "cbsample: expanded data exceed the plugin observation limit"
+            exit 920
         }
-        * No copy of the data is kept, as in bsample: an error from here on
-        * leaves the observations dropped or expanded so far. Break waits
-        * until the sample is complete.
+        * No weight(): expand data to match bsample behavior.
+        * No copy of the data is kept, as in bsample: an error from the first
+        * dropped observation on leaves the observations dropped or expanded
+        * so far. Break waits until the sample is complete.
         nobreak {
+            if `"`idcluster'"' != "" {
+                local idmax = scalar(_cbsample_idmax)
+                local idtype = cond(`idmax' <= 100, "byte", cond(`idmax' <= 32740, "int", cond(`idmax' <= 2147483620, "long", "double")))
+                * (the temporary key first: if either variable cannot be added,
+                * no idcluster() variable is left behind)
+                quietly generate double `__cbsample_key__' = .
+                if "`oldid'" == "" quietly generate `idtype' `idcluster' = .
+                else {
+                    tempvar readyid
+                    quietly generate `idtype' `readyid' = .
+                    drop `oldid'
+                    rename `readyid' `idcluster'
+                }
+                format `idcluster' %8.0g
+            }
             * Drop observations with zero weight first (stored as -1).
             * st_keepobsif() takes the flags without evaluating an expression
             * for each observation: about half the time of drop if.
@@ -376,14 +397,30 @@ program define cbsample
                         local __viaplugin 0
                     }
                 }
-                if !`__viaplugin' quietly expand `__cbsample_weight__' + 1
+                if !`__viaplugin' {
+                    capture noisily quietly expand `__cbsample_weight__' + 1
+                    if _rc {
+                        local __rc = _rc
+                        _cbsample_incomplete
+                        exit `__rc'
+                    }
+                }
             }
             if `"`idcluster'"' != "" {
                 local id_pass "seedhi=`seed_hi' seedlo=`seed_lo'"
                 if _caller() > 13 local id_pass "`id_pass' iduniq"
                 if scalar(_cbsample_idrandom) local id_pass "`id_pass' idrandom"
-                plugin call ctools_plugin `__cbsample_pos__' `__cbsample_cl__' `__cbsample_st__' ///
-                    `idcluster' `__cbsample_key__', "cbsample idpass `id_pass'"
+                * (validation hook: the pass failing as it would without memory)
+                if "$CTOOLS_cbsample_fault" == "idpass" local __rc 920
+                else {
+                    capture noisily plugin call ctools_plugin `__cbsample_pos__' `__cbsample_cl__' `__cbsample_st__' ///
+                        `idcluster' `__cbsample_key__', "cbsample idpass `id_pass'"
+                    local __rc = _rc
+                }
+                if `__rc' {
+                    _cbsample_incomplete
+                    exit `__rc'
+                }
                 label variable `idcluster' "Bootstrap sample cluster id"
                 * bsample's row order: strata, id, then the observation
                 * order. The variables of the draw are done with, so they
@@ -415,6 +452,11 @@ program define cbsample
         if "`__wgtvar'" == "" & `"`idcluster'"' != "" local note "(drop zeros, expand, ids)"
         _cbsample_timing `__ct_start' `__ct_call' `__ct_post' `=`ncluster' + `nstrata'' "`note'"
     }
+end
+
+* The message for an error after the first observation was dropped
+program define _cbsample_incomplete
+    di as error "cbsample: the dataset now holds an incomplete bootstrap sample; reload the data"
 end
 
 * verbose: the timing breakdown (_ctools_timing). The C rows are the
@@ -644,7 +686,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -700,6 +742,91 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc {
+            * the plugin's first use; the command reports a load that fails
+            capture _ctools_load
+            if !_rc {
+                capture program ctools_plugin, plugin using("`__ctools_plugin'")
+                capture plugin call ctools_plugin, "mark scan"
+            }
+            if _rc local _ctm_ok
+        }
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" mark `touse' `macval(0)'
 end
 
 * _ctools_strlkey — numeric stand-ins for strL keys the plugin cannot read

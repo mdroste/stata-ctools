@@ -2,7 +2,7 @@
  * creghdfe_vce.c
  *
  * Variance-Covariance Estimation: unadjusted, robust (HC1), clustered
- * Implements reghdfe-compatible VCE formulas using shared ctools_vce engine.
+ * Implements reghdfe-compatible VCE formulas with the shared engine in ctools_matrix.c.
  * Part of the ctools Stata plugin suite
  */
 
@@ -331,12 +331,40 @@ static ST_retcode fix_psd(ST_double *V, ST_int K_with_cons, ST_int *fixed,
     return rc;
 }
 
+/* fix_psd() of V in other units. Clipping depends on the units of the
+ * regressors: reghdfe clips the covariance of regressors divided by their
+ * unweighted standard deviations, V here is that of regressors divided by the
+ * weighted ones. unit (K_with_cons, or NULL: the same units) holds the
+ * unweighted over the weighted deviation, 1 for the constant. V and V_psd
+ * come back in the units of V; a V that needs no correction is not touched. */
+static ST_retcode fix_psd_units(ST_double *V, ST_int K_with_cons, const ST_double *unit,
+                                ST_int *fixed, ST_double *V_psd, ST_int *psd_made)
+{
+    if (!unit) return fix_psd(V, K_with_cons, fixed, V_psd, psd_made);
+    const size_t n = (size_t)K_with_cons;
+    ST_int made = 0;
+    ST_double *S = (ST_double *)malloc(n * n * sizeof(*S));
+    if (!S) return 920;
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = 0; j < n; j++) S[i * n + j] = V[i * n + j] * (unit[i] * unit[j]);
+    ST_retcode rc = fix_psd(S, K_with_cons, fixed, V_psd, &made);
+    for (size_t i = 0; i < n && !rc && *fixed; i++) {
+        for (size_t j = 0; j < n; j++) {
+            V[i * n + j] = S[i * n + j] / (unit[i] * unit[j]);
+            if (made) V_psd[i * n + j] /= unit[i] * unit[j];
+        }
+    }
+    if (psd_made) *psd_made = made;
+    free(S);
+    return rc;
+}
+
 ST_retcode compute_vce_multicluster(
     const ST_double *X, const ST_double *shift, const ST_double *resid, const ST_double *inv_xx,
     const ST_double *weights, ST_int weight_type, const ST_int *cluster_ids,
     const ST_int *num_clusters, ST_int Q, ST_int N, ST_double N_eff, ST_int K_with_cons,
-    ST_double *V, ST_int df_m, ST_double df_a, ST_double df_a_nested, ST_int *psd_fixed,
-    ST_double *V_psd, ST_int *psd_made)
+    ST_double *V, ST_int df_m, ST_double df_a, ST_double df_a_nested, const ST_double *unit,
+    ST_int *psd_fixed, ST_double *V_psd, ST_int *psd_made)
 {
     *psd_fixed = 0;
     if (psd_made) *psd_made = 0;
@@ -398,14 +426,15 @@ ST_retcode compute_vce_multicluster(
     free(ids); free(joined); free(term);
     if (rc) return rc;
     make_symmetric(K_with_cons, V);
-    return fix_psd(V, K_with_cons, psd_fixed, V_psd, psd_made);
+    return fix_psd_units(V, K_with_cons, unit, psd_fixed, V_psd, psd_made);
 }
 
 ST_retcode compute_vce_dkraay(
     const ST_double *X, const ST_double *shift, const ST_double *resid, const ST_double *inv_xx,
     const ST_double *weights, ST_int weight_type, const ST_int *time_ids, ST_int T,
     ST_int bandwidth, ST_int N, ST_double N_eff, ST_int K_with_cons, ST_double *V,
-    ST_int df_m, ST_double df_a, ST_int *bandwidth_used, ST_double *V_psd, ST_int *psd_made)
+    ST_int df_m, ST_double df_a, const ST_double *unit, ST_int *bandwidth_used, ST_double *V_psd,
+    ST_int *psd_made)
 {
     if (psd_made) *psd_made = 0;
     const ST_int K = K_with_cons;
@@ -497,5 +526,5 @@ ST_retcode compute_vce_dkraay(
     free(h); free(M); free(DM);
     make_symmetric(K, V);
     ST_int fixed = 0;
-    return fix_psd(V, K, &fixed, V_psd, psd_made);
+    return fix_psd_units(V, K, unit, &fixed, V_psd, psd_made);
 }

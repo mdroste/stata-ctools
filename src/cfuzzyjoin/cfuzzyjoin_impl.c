@@ -261,16 +261,6 @@ int cfj_opt_text(const char *args, const char *name, char *out, size_t size)
     return 1;
 }
 
-int cfj_opt_double(const char *args, const char *name, double *out)
-{
-    char text[64];
-    char *end;
-    if (!cfj_opt_text(args, name, text, sizeof(text)))
-        return -1;
-    *out = strtod(text, &end);
-    return end == text ? -1 : 0;
-}
-
 int cfj_opt_int(const char *args, const char *name, int *out)
 {
     char text[32];

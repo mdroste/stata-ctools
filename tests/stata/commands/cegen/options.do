@@ -592,5 +592,23 @@ foreach expression in "mean(x)" "total(x)" "rank(x)" {
 }
 if "`bad'" == "" test_pass "cegen returned-result qualifier sequencing"
 else test_fail "cegen returned-result qualifier sequencing" "`bad'"
+* cut() of a time-series operator, as egen takes it
+capture noisily {
+    clear
+    set obs 20
+    gen t = _n
+    gen x = mod(_n * 7, 20)
+    tsset t
+    foreach option in "at(0 5 10 20)" "group(3)" {
+        egen ref = cut(L.x), `option'
+        cegen actual = cut(L.x), `option'
+        assert actual == ref
+        drop ref actual
+    }
+    capture cegen actual = cut(x+1), group(3)
+    assert _rc == 198
+}
+if _rc test_fail "cegen cut() of a lag matches egen" "r(`=_rc')"
+else test_pass "cegen cut() of a lag matches egen"
 print_summary "cegen_extra"
     global CTOOLS_TEST_COMPLETE "checks"

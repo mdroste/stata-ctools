@@ -51,9 +51,6 @@
 #include "ctools_release.h"
 #include "formats/ctools_dta.h"
 
-/* High-resolution timing */
-/* Timer: use ctools_timer_ms() directly from ctools_timer.h */
-
 /* ============================================================================
  * Configuration Constants
  * ============================================================================ */
@@ -181,19 +178,19 @@ static void cimport_record_unmatched_quote(CImportContext *ctx,
   pthread_mutex_unlock(&ctx->warning_mutex);
 }
 
-static size_t cimport_count_byte(const char *p, const char *end, char byte);
+static size_t cimport_count_lines(const char *p, const char *end, bool quoted_cr);
 
 /* The start of the row holding file line n_lines + 1: varnames(#) names the
  * row on line # as native counts lines, so under bindquotes(strict) a field
  * spanning lines above it counts every line, and a row that spans line # is
  * the header. Rows that end before that line are skipped. With loose or
  * nobind quotes every row is one line, so this skips n_lines rows. */
-static const char *cimport_skip_rows(const char *data, const char *end, int n_lines, char quote_char, CImportBindQuotesMode bindquotes) {
+static const char *cimport_skip_rows(const char *data, const char *end, int n_lines, char quote_char, CImportBindQuotesMode bindquotes, bool quoted_cr) {
     const char *ptr = data;
     size_t lines = 0, target = n_lines > 0 ? (size_t)n_lines : 0;
     while (ptr < end && lines < target) {
         const char *next = cimport_find_next_row(ptr, end, quote_char, bindquotes);
-        size_t in_row = cimport_count_byte(ptr, next, '\n');
+        size_t in_row = cimport_count_lines(ptr, next, quoted_cr);
         if (lines + in_row > target) break; /* this row holds line target + 1 */
         lines += in_row;
         ptr = next;
@@ -218,18 +215,30 @@ static size_t cimport_count_byte(const char *p, const char *end, char byte) {
     return count;
 }
 
+/* Line ends in [p, end). Lone CRs outside quotes were rewritten to LF, so a
+ * CR is looked for only when a strict quoted field holds one. It counts unless
+ * an LF follows, which may lie at `end`: the converted text ends in a NUL. */
+static size_t cimport_count_lines(const char *p, const char *end, bool quoted_cr) {
+    size_t count = cimport_count_byte(p, end, '\n');
+    if (quoted_cr)
+        for (const char *cr = p; cr < end && (cr = memchr(cr, '\r', (size_t)(end - cr))); cr++)
+            count += cr[1] != '\n';
+    return count;
+}
+
 /* Native rowrange() counts physical file lines: blank lines and newlines inside
- * strict quoted fields count too. The cursor holds the number of '\n' bytes
- * before pos and is only moved forward. */
+ * strict quoted fields count too. The cursor holds the number of line
+ * ends before pos and is only moved forward. */
 typedef struct {
     const char *pos;
     size_t lines;
+    bool quoted_cr;
 } CImportLineCursor;
 
 /* 1-based line holding the byte at p (p at or after the cursor). */
 static size_t cimport_line_at(CImportLineCursor *cursor, const char *p) {
     if (p > cursor->pos) {
-        cursor->lines += cimport_count_byte(cursor->pos, p, '\n');
+        cursor->lines += cimport_count_lines(cursor->pos, p, cursor->quoted_cr);
         cursor->pos = p;
     }
     return cursor->lines + 1;
@@ -326,7 +335,7 @@ static void cimport_display_warnings(CImportContext *ctx) {
 
     /* Native names the file line the row starts on: blank lines and the
      * rows varnames(#) skips count. Offsets are kept in file order. */
-    CImportLineCursor cursor = {ctx->file_data, 0};
+    CImportLineCursor cursor = {ctx->file_data, 0, ctx->quoted_cr};
     for (int i = 0; i < to_display; i++) {
         size_t line = ctx->file_data
             ? cimport_line_at(&cursor, ctx->file_data + ctx->unmatched_quote_rows[i]) : 0;
@@ -379,6 +388,71 @@ static void cimport_sanitize_varname(const char *input, int len, char *output) {
     output[j] = '\0';
 }
 
+/* Characters above ASCII that are not letters and can make up a cell without
+ * one: punctuation, signs and symbols (the blocks from U+2000 without their
+ * letters, such as U+2113), the digits of scripts in use, private-use
+ * characters. Sorted. Marks and signs that only occur beside letters of
+ * their script are left out. */
+static const unsigned cimport_nonletters[][2] = {
+    {0x80, 0xA9}, {0xAB, 0xB4}, {0xB6, 0xB9}, {0xBB, 0xBF}, {0xD7, 0xD7}, {0xF7, 0xF7},
+    {0x2C2, 0x2C5}, {0x2D2, 0x2DF}, {0x300, 0x36F}, {0x589, 0x58F}, {0x5BE, 0x5BE}, {0x600, 0x61F},
+    {0x660, 0x66D}, {0x6D4, 0x6D4}, {0x6F0, 0x6F9}, {0x7C0, 0x7C9}, {0x964, 0x970}, {0x9E6, 0x9EF},
+    {0x9F2, 0x9FB}, {0xA66, 0xA6F}, {0xAE6, 0xAF1}, {0xB66, 0xB70}, {0xBE6, 0xBFA}, {0xC66, 0xC6F},
+    {0xCE6, 0xCEF}, {0xD66, 0xD79}, {0xE3F, 0xE3F}, {0xE4F, 0xE5B}, {0xED0, 0xED9}, {0xF20, 0xF34},
+    {0x1040, 0x104F}, {0x1090, 0x1099}, {0x1360, 0x137C}, {0x17D4, 0x17D6}, {0x17DB, 0x17DB}, {0x17E0, 0x1819},
+    {0x2000, 0x2070}, {0x2074, 0x207E}, {0x2080, 0x208E}, {0x20A0, 0x2101}, {0x2103, 0x2106}, {0x2108, 0x2109},
+    {0x2114, 0x2114}, {0x2116, 0x2118}, {0x211E, 0x2123}, {0x2125, 0x2125}, {0x2127, 0x2127}, {0x2129, 0x2129},
+    {0x212E, 0x212E}, {0x213A, 0x213B}, {0x2140, 0x2144}, {0x214A, 0x214D}, {0x214F, 0x2182}, {0x2185, 0x2BFF},
+    {0x2E00, 0x2E2E}, {0x2E30, 0x3004}, {0x3007, 0x3030}, {0x3036, 0x303A}, {0x303D, 0x303F}, {0x309B, 0x309C},
+    {0x30A0, 0x30A0}, {0x30FB, 0x30FB}, {0x3190, 0x319F}, {0x31C0, 0x31EF}, {0x3200, 0x33FF}, {0x4DC0, 0x4DFF},
+    {0xD800, 0xF8FF}, {0xFD3E, 0xFD3F}, {0xFDFC, 0xFE6F}, {0xFEFF, 0xFF20}, {0xFF3B, 0xFF40}, {0xFF5B, 0xFF65},
+    {0xFFE0, 0xFFFF}, {0x1D7CE, 0x1D7FF}, {0x1F000, 0x1FBFF}, {0xE0000, 0x10FFFF}};
+
+/* Whether the UTF-8 character at s is a letter; *used gets its bytes.
+ * A malformed one stands for U+FFFD, which is none. */
+static bool cimport_utf8_letter(const unsigned char *s, size_t n, size_t *used) {
+    size_t len = s[0] >= 0xF0 ? 4 : s[0] >= 0xE0 ? 3 : s[0] >= 0xC2 ? 2 : 0;
+    *used = 1;
+    if (!len || len > n) return false;
+    unsigned cp = s[0] & (0x7Fu >> len);
+    for (size_t k = 1; k < len; k++) {
+        if ((s[k] & 0xC0) != 0x80) return false;
+        cp = cp << 6 | (s[k] & 0x3Fu);
+    }
+    *used = len;
+    for (size_t k = 0; k < sizeof(cimport_nonletters) / sizeof(cimport_nonletters[0]); k++)
+        if (cp <= cimport_nonletters[k][1]) return cp < cimport_nonletters[k][0];
+    return true;
+}
+
+/* Whether a first-row cell can name a variable, as native requires of an
+ * automatic header: what is left of it (letters, digits and underscores,
+ * without leading digits) is neither empty nor a reserved word. Markers such
+ * as "-", "(5)" or a date are data. Case counts ("If" is a name), and native
+ * accepts _all and _skip. It stops on _cons and _se; here they are data. */
+static bool cimport_header_names_variable(const char *text) {
+    static const char *const reserved[] = {
+        "_b", "byte", "_coef", "_cons", "double", "float", "if", "in", "int", "long", "_n", "_N",
+        "_pi", "_pred", "_rc", "_se", "strL", "using", "with"};
+    const unsigned char *s = (const unsigned char *)text;
+    size_t n = strlen(text), j = 0, used;
+    char name[CTOOLS_MAX_VARNAME_LEN];
+    for (size_t i = 0; i < n && j < sizeof(name) - 1; i += used) {
+        used = 1;
+        if (s[i] >= 0x80) {
+            if (cimport_utf8_letter(s + i, n - i, &used)) return true;
+        } else if (isalpha(s[i]) || s[i] == '_' || (isdigit(s[i]) && j)) {
+            name[j++] = (char)s[i];
+        }
+    }
+    name[j] = '\0';
+    if (!j) return false;
+    if (strncmp(name, "str", 3) == 0 && name[3] && strspn(name + 3, "0123456789") == j - 3) return false;
+    for (size_t k = 0; k < sizeof(reserved) / sizeof(reserved[0]); k++)
+        if (strcmp(name, reserved[k]) == 0) return false;
+    return true;
+}
+
 /* ============================================================================
  * Type Inference
  * ============================================================================ */
@@ -422,7 +496,7 @@ static CImportNumericSubtype cimport_determine_numeric_subtype(CImportColumnInfo
 static int cimport_parse_header_row(const CImportContext *ctx, CImportFieldRef **fields, int *capacity,
                                     const char **row_start, const char **next_row) {
     const char *end = ctx->file_data + ctx->file_size;
-    const char *row = cimport_skip_rows(ctx->file_data, end, ctx->skip_rows, ctx->quote_char, ctx->bindquotes);
+    const char *row = cimport_skip_rows(ctx->file_data, end, ctx->skip_rows, ctx->quote_char, ctx->bindquotes, ctx->quoted_cr);
     const char *next = end;
     int count = 0;
     while (row < end) {
@@ -459,11 +533,12 @@ static int cimport_parse_header(CImportContext *ctx) {
     if (ctx->num_columns == 0) { free(fields); return 0; }
 
     /* Auto headers are inferred from a text-to-number transition, as native
-     * does: some first-row cell is text while its column's data are numbers.
+     * does: some first-row cell is a name while its column's data are numbers.
      * The data are the rows native reads for inference: empty rows are skipped
      * and rowrange() lines apply after the header, so text with no such rows
      * is still a header. Merely seeing text in the first row would drop data
      * from all-string files. */
+    char name_buf[CTOOLS_MAX_STRING_LEN];
     char autoheader[8] = "";
     SF_macro_use("___cimport_autoheader", autoheader, sizeof(autoheader) - 1);
     if (strcmp(autoheader, "1") == 0) {
@@ -479,10 +554,14 @@ static int cimport_parse_header(CImportContext *ctx) {
             int nonspace = 0;
             for (int q = 0; q < len; q++) if (raw[q] != ' ' && raw[q] != '\t' && raw[q] != '\r' && raw[q] != '\n') nonspace = 1;
             candidates[i] = nonspace && cimport_col_selected(ctx, i) && !cimport_context_numeric(ctx,&fields[i]);
+            if (candidates[i]) {
+                cimport_extract_field_fast(ctx->file_data, &fields[i], name_buf, sizeof(name_buf), cimport_extract_quote(ctx));
+                candidates[i] = cimport_header_names_variable(name_buf);
+            }
         }
         size_t first, last, prev = 0;
         cimport_row_range(&first, &last);
-        CImportLineCursor cursor = {ctx->file_data, 0};
+        CImportLineCursor cursor = {ctx->file_data, 0, ctx->quoted_cr};
         if (first || last) prev = cimport_row_last_line(&cursor, header_start, next);
         for (int r = 0; r < 100 && next < end && !(last && prev >= last); ) {
             const char *row = next;
@@ -515,7 +594,6 @@ static int cimport_parse_header(CImportContext *ctx) {
     ctx->columns = ctools_safe_calloc2(ctx->num_columns, sizeof(CImportColumnInfo));
     if (!ctx->columns) { free(fields); return -1; }
 
-    char name_buf[CTOOLS_MAX_STRING_LEN];
     for (int i = 0; i < ctx->num_columns; i++) {
         if (ctx->has_header) {
             cimport_extract_field_fast(ctx->file_data, &fields[i], name_buf, sizeof(name_buf), cimport_extract_quote(ctx));
@@ -1219,8 +1297,8 @@ static void *cimport_parse_chunk_parallel(void *arg) {
         /* Only a row with a line end inside it can hold a quoted field that
          * spans lines. */
         if (ctx->quoted_rows_in_parse && next_row - ptr > 1 &&
-            memchr(ptr, '\n', (size_t)(next_row - ptr - 1)) &&
-            cimport_quoted_rows_exceed(ptr, next_row, (size_t)ctx->max_quoted_rows)) {
+            (ctx->quoted_cr || memchr(ptr, '\n', (size_t)(next_row - ptr - 1))) &&
+            cimport_quoted_rows_exceed(ptr, next_row, (size_t)ctx->max_quoted_rows, ctx->quoted_cr)) {
             atomic_store(&ctx->error_code, 5101);
             break;
         }
@@ -1328,28 +1406,35 @@ static void *cimport_parse_chunk_parallel(void *arg) {
 
 /* Native import delimited (Stata 17 and later) counts tab, comma, colon,
  * semicolon and pipe characters outside quotes in the first 50 non-empty
- * lines, header included, and uses the most frequent one. Ties go to comma,
- * then tab, pipe, colon and semicolon; a file with none of them is comma
- * delimited. So `a;b` over rows like `1,5;x` splits on semicolons although
- * each data row has as many commas. Lines end at \n, \r\n or \r, except
- * inside quotes under bindquotes(strict); nobind ignores quotes. first and
+ * lines, header included, and uses the most frequent one. The running counts
+ * are compared after each line, and only a strictly larger count takes the
+ * lead, so a delimiter that ties at the end without having led loses. Among
+ * tied delimiters that led after some line, and within a line, the order is
+ * comma, tab, pipe, colon, semicolon. A file with none of them is comma
+ * delimited. So `a;b` over rows like `1,5;x` splits on semicolons
+ * although each data row has as many commas. Lines end at \n, \r\n or \r,
+ * except inside quotes under bindquotes(strict), but a quote left open always
+ * hides the delimiters of the next lines too; nobind ignores quotes. first and
  * last (physical lines, 0 when open) limit the lines as native does for
  * varnames(#) and for varnames(nonames) with rowrange(). */
 static char cimport_auto_detect_delimiter(const char *data, size_t size,
                                           CImportBindQuotesMode bindquotes,
                                           size_t first, size_t last) {
-    static const char candidates[] = {';', ':', '|', '\t', ','};  /* rising tie priority */
+    static const char candidates[] = {',', '\t', '|', ':', ';'};  /* tie priority */
     size_t counts[5] = {0};
     const bool quotes = bindquotes != CIMPORT_BINDQUOTES_NOBIND;
     const char *p = data, *end = data + size;
     size_t lines = 0;
+    bool in_quotes = false;  /* over all sampled lines */
+    int best = 0;
+    bool led[5] = {false};
 
     for (int read = 0; read < 50 && !(last && lines >= last); read++) {
         /* Next non-empty line ending on or after the first line */
         const char *start = NULL, *stop = NULL;
         while (p < end && !start) {
             const char *line = p, *line_end = end;
-            bool in_quotes = false;
+            bool line_quotes = false;
             for (;;) {
                 if (p == end) { lines++; break; }
                 char c = *p;
@@ -1357,11 +1442,11 @@ static char cimport_auto_detect_delimiter(const char *data, size_t size,
                     const char *eol = p;
                     p += (c == '\r' && p + 1 < end && p[1] == '\n') ? 2 : 1;
                     lines++;
-                    if (in_quotes && bindquotes == CIMPORT_BINDQUOTES_STRICT) continue;
+                    if (line_quotes && bindquotes == CIMPORT_BINDQUOTES_STRICT) continue;
                     line_end = eol;
                     break;
                 }
-                if (c == '"' && quotes) in_quotes = !in_quotes;
+                if (c == '"' && quotes) line_quotes = !line_quotes;
                 p++;
             }
             /* A line past rowrange()'s end is not sampled, also when blank
@@ -1374,17 +1459,18 @@ static char cimport_auto_detect_delimiter(const char *data, size_t size,
         }
         if (!start) break;
 
-        bool in_quotes = false;
         for (const char *q = start; q < stop; q++) {
             if (*q == '"' && quotes) in_quotes = !in_quotes;
             if (in_quotes) continue;
             for (int i = 0; i < 5; i++) counts[i] += *q == candidates[i];
         }
+        for (int i = 0; i < 5; i++) {
+            if (counts[i] > counts[best]) best = i;
+        }
+        if (counts[best]) led[best] = true;
     }
-
-    int best = 0;
-    for (int i = 1; i < 5; i++) {
-        if (counts[i] >= counts[best]) best = i;
+    for (int i = 0; i < best; i++) {
+        if (led[i] && counts[i] == counts[best]) best = i;
     }
     return candidates[best];
 }
@@ -1713,7 +1799,7 @@ parse_rows:
 
         /* Skip rows if requested (for varnames(N) where N > 1) */
         if (ctx->skip_rows > 0) {
-            ptr = cimport_skip_rows(ptr, end, ctx->skip_rows, ctx->quote_char, ctx->bindquotes);
+            ptr = cimport_skip_rows(ptr, end, ctx->skip_rows, ctx->quote_char, ctx->bindquotes, ctx->quoted_cr);
         }
 
         bool trailing_empty = cimport_trailing_empty_line(ctx, end);
@@ -4537,7 +4623,7 @@ ST_retcode cimport_main(const char *args) {
 }
 
 /* ============================================================================
- * Cleanup function for ctools_cleanup system
+ * Lifecycle cleanup (ctools_runtime.c)
  * ============================================================================ */
 
 void cimport_cleanup_cache(void)

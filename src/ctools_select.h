@@ -2,7 +2,8 @@
  * ctools_select.h
  * Quickselect for O(n) expected k-th element selection
  *
- * Provides ctools_quickselect_double, which uses median-of-three pivot
+ * Provides ctools_multiselect_double (several order statistics at once) and
+ * ctools_quickselect_double, which uses median-of-three pivot
  * selection for better performance on partially sorted data, a partition
  * that splits runs of equal keys evenly (tied data stays O(n)), and a
  * heapselect fallback that bounds the worst case at O(n log n).
@@ -156,6 +157,34 @@ static inline double ctools_quickselect_double(double *arr, size_t n, size_t k)
         else left = pivot_idx + 1;
     }
     return arr[left];
+}
+
+/* Put the order statistics of a[lo, hi) at ranks[0 .. nranks) (ascending,
+ * distinct, within [lo, hi)) in place, with smaller values before and larger
+ * values after each of them */
+static inline void ctools_multiselect_double(double *a, size_t lo, size_t hi, const size_t *ranks,
+                                             size_t nranks)
+{
+    while (nranks > 0 && hi - lo > 1)
+    {
+        size_t mid = nranks / 2, k = ranks[mid];
+        ctools_quickselect_double(a + lo, hi - lo, k - lo);
+        /* recurse into the side with fewer ranks, continue with the other */
+        size_t nleft = mid, nright = nranks - mid - 1;
+        if (nleft <= nright)
+        {
+            ctools_multiselect_double(a, lo, k, ranks, nleft);
+            lo = k + 1;
+            ranks += mid + 1;
+            nranks = nright;
+        }
+        else
+        {
+            ctools_multiselect_double(a, k + 1, hi, ranks + mid + 1, nright);
+            hi = k;
+            nranks = nleft;
+        }
+    }
 }
 
 #endif /* CTOOLS_SELECT_H */

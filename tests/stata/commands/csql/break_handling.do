@@ -83,6 +83,96 @@ if _rc == 0 & r(checksum) == `before' test_pass "Break leaves an existing file a
 else test_fail "Break leaves an existing file alone" "rc `=_rc'"
 _cb_break "Break while loading rows" csql, query("SELECT a.range AS x FROM range(200000000000) a") clear
 
+* a Break in the set-up or in the first tasks of a long query stops it too
+foreach ms in 1 2 3 5 {
+    timer clear 91
+    timer on 91
+    global CTOOLS_csql_test_break `ms'
+    capture csql, query("SELECT count(*) AS n FROM range(40000000000) t WHERE t.range % 7 = 3")
+    local rc = _rc
+    global CTOOLS_csql_test_break
+    timer off 91
+    quietly timer list 91
+    if `rc' == 1 & r(t91) < 30 test_pass "Break after `ms' ms stops a long query"
+    else test_fail "Break after `ms' ms stops a long query" "rc `rc', `=r(t91)' seconds"
+}
+
+* writing the data in memory over a file or a table of 2 rows: after r(1) it
+* has the 2 rows still, whenever the Break comes, and no temporary is left
+preserve
+clear
+quietly set obs 120000
+generate long id = _n
+forvalues j = 1/30 {
+    generate double v`j' = runiform()
+}
+foreach target in csv csv.gz parquet json dta table {
+    local source `"'`dir'/old.`target''"'
+    if "`target'" == "table" local source "old2"
+    local bad
+    local stops 0
+    foreach ms in 1 2 5 10 20 30 {
+        forvalues r = 1/4 {
+            if "`target'" == "table" {
+                quietly csql, query("CREATE OR REPLACE TABLE old2 AS SELECT 1 AS a UNION ALL SELECT 2")
+                global CTOOLS_csql_test_break `ms'
+                capture csql, query("CREATE OR REPLACE TABLE old2 AS SELECT * FROM stata")
+            }
+            else {
+                quietly csql, query("SELECT 1 AS a UNION ALL SELECT 2") saving(`"`dir'/old.`target'"', replace)
+                global CTOOLS_csql_test_break `ms'
+                capture csql, query("SELECT * FROM stata") saving(`"`dir'/old.`target'"', replace)
+            }
+            local rc = _rc
+            global CTOOLS_csql_test_break
+            local n
+            capture quietly csql, query(`"SELECT count(*) AS n FROM `source'"') local(n)
+            local stops = `stops' + (`rc' == 1)
+            if "`n'" != cond(`rc' == 1, "2", "120000") | !inlist(`rc', 0, 1) local bad `bad' `ms'ms:rc`rc':`n'
+        }
+    }
+    local left : dir `"`dir'"' files ".ctools*"
+    if "`bad'" == "" & `"`left'"' == "" & `stops' > 0 test_pass "Break leaves an existing `target' as it was"
+    else test_fail "Break leaves an existing `target' as it was" `"`stops' stops; wrong: `bad' left: `left'"'
+}
+* after r(1) there is no new file either, and a change whose rows RETURNING
+* lists is either stopped or reported as done
+foreach target in csv parquet returning {
+    local bad
+    local stops 0
+    foreach ms in 1 2 5 10 20 30 40 60 {
+        forvalues r = 1/4 {
+            if "`target'" == "returning" {
+                quietly csql, query("CREATE OR REPLACE TABLE old2 AS SELECT 1 AS a UNION ALL SELECT 2")
+                global CTOOLS_csql_test_break `ms'
+                capture csql, query("INSERT INTO old2 SELECT id FROM stata RETURNING a") rows(1)
+                local rc = _rc
+                global CTOOLS_csql_test_break
+                quietly csql, query("SELECT count(*) AS n FROM old2") local(n)
+                local made = `n' == 120002
+                if !inlist(`n', 2, 120002) local bad `bad' `ms'ms:`n'
+            }
+            else {
+                capture erase `"`dir'/new.`target'"'
+                global CTOOLS_csql_test_break `ms'
+                capture csql, query("SELECT * FROM stata") saving(`"`dir'/new.`target'"')
+                local rc = _rc
+                global CTOOLS_csql_test_break
+                capture confirm file `"`dir'/new.`target'"'
+                local made = !_rc
+            }
+            local stops = `stops' + (`rc' == 1)
+            if `made' != (`rc' == 0) | !inlist(`rc', 0, 1) local bad `bad' `ms'ms:rc`rc':`made'
+        }
+    }
+    local left : dir `"`dir'"' files ".ctools*"
+    if "`bad'" == "" & `"`left'"' == "" & `stops' > 0 test_pass "Break: r(1) means nothing was written (`target')"
+    else test_fail "Break: r(1) means nothing was written (`target')" `"`stops' stops; wrong: `bad' left: `left'"'
+}
+capture erase `"`dir'/new.csv"'
+capture erase `"`dir'/new.parquet"'
+restore
+
 * a statement that ends before the deadline is not stopped
 global CTOOLS_csql_test_break 60000
 capture quietly csql, query("SELECT count(*) AS n FROM range(1000)") local(n)

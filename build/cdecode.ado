@@ -119,8 +119,8 @@ program define _cdecode_impl, rclass
         }
     }
     else local maxlength 0
-    if `threads' < 0 {
-        di as error "cdecode: threads() must be nonnegative"
+    if !inrange(`threads', 0, 256) {
+        di as error "cdecode: threads() must be between 0 and 256"
         exit 198
     }
     local nvars : word count `varlist'
@@ -585,7 +585,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

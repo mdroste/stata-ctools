@@ -122,5 +122,40 @@ foreach o in noconstant hascons beta mse1 {
     else test_fail "absorb() refuses `o'" "rc `=_rc'"
 }
 
+* the later of collinear regressors is omitted, whatever their variances
+clear
+set seed 4
+quietly set obs 400
+generate id = mod(_n, 12)
+generate double p = rnormal()
+generate double q = rnormal()
+generate double r = 2 * p - 5 * q
+generate double y = p - q + id / 3 + rnormal()
+generate double w = 1 + mod(_n, 3)
+foreach o in "p q r" "r p q" "q r p" {
+    foreach v in "" "vce(cluster id)" {
+        foreach c in areg cregress {
+            quietly `c' y `o' [aw=w], absorb(id) `v'
+            matrix b_`c' = e(b)
+            matrix V_`c' = e(V)
+            local n_`c' : colnames e(b)
+        }
+        if "`n_cregress'" == "`n_areg'" & mreldif(b_cregress, b_areg) < 1e-9 & ///
+            mreldif(V_cregress, V_areg) < 1e-9 test_pass "collinear `o' `v'"
+        else test_fail "collinear `o' `v'" "`n_cregress' against `n_areg'"
+    }
+}
+
+* the weighted base level of ib(freq).
+generate g = cond(_n <= 200, 1, cond(_n <= 300, 2, 3))
+quietly replace w = cond(g == 3, 9, 1)
+foreach c in areg cregress {
+    quietly `c' y ib(freq).g p [aw=w], absorb(id)
+    matrix b_`c' = e(b)
+    local n_`c' : colnames e(b)
+}
+if "`n_cregress'" == "`n_areg'" & mreldif(b_cregress, b_areg) < 1e-9 test_pass "ib(freq). with weights"
+else test_fail "ib(freq). with weights" "`n_cregress' against `n_areg'"
+
 print_summary "cregress absorb"
 global CTOOLS_TEST_COMPLETE "checks"

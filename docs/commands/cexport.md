@@ -4,12 +4,15 @@ C writers for delimited text, Excel (.xls/.xlsx), Apache Parquet, dBase,
 SAS7BDAT, SAS XPORT5/8, SPSS SAV, and ESRI shapefiles. See
 [import and export formats](../IO_PARITY.md) for what's supported and how it differs from `export`.
 
+A file name without an extension gets the format's usual one: `.csv` for delimited
+text, `.xlsx`, `.parquet`, `.dbf`, `.sas7bdat`, `.sav`, `.xpt`, `.v8xpt` or `.shp`.
+
 ## Format examples
 
 These templates use your own files and variables. The examples with
 `replace` overwrite the named files. Use an empty directory to try them.
 
-```stata
+```stata template
 cexport excel using "output.xls", firstrow(variables) replace
 cexport spss id amount using "output.sav", replace
 cexport sasxport5 using "output.xpt", rename vallabfile(both) replace
@@ -46,6 +49,11 @@ options, quoting, file handling, size limits and stored results.
 ## Statistical format selections
 
 With a filename alone, `cexport` writes the source variables in order.
+In dBase exports, variable names may have at most 10 characters (error 693), and
+`%td` is the only `%t` format that can be written; convert other dates first (error
+120). `datafmt` takes only formats such as `%9.2f` and `%8.0g`: comma, left-justified
+and decimal-comma formats are error 120.
+
 In dBase, `if` applies to the range selected by `in`, so `if _n<=2 in 5/10`
 writes observations 5 and 6. The 255-variable limit counts source variables.
 The 1,000,000,000-row limit counts selected records. A larger selection
@@ -54,9 +62,26 @@ returns error 901 before publication.
 SPSS and XPORT8 keep business dates as numeric indexes. A note identifies
 each `%tb` column. Retain the original calendar to interpret the indexes.
 
+SAS (`.sas7bdat`) exports write variable labels but no value labels. To keep value
+labels, use `spss` or `sasxport5`, or `decode` the variables first.
+
+XPORT5 strings may have at most 200 bytes, and nonzero numbers must lie between
+about 5e-79 and 9e74 in magnitude. Other values stop the export with error 459.
+
+As in `export sasxport8`, XPORT8 daily dates (and the first days that stand for
+monthly, quarterly, weekly and half-yearly dates) are written in milliseconds,
+so they come back as such under a `%td` format. After importing the file, use
+`replace d = dofc(d)`.
+
+XPORT5 value labels go to `formats.xpf` in the destination folder, which all
+XPORT5 files there share. A second export with `replace` overwrites the first
+one's labels, so give each file its own folder or use `vallabfile(sascode)`.
+
 An empty XPORT5 selection writes no files and returns `r(N)=0`. Use
 `compat(export)` to stop with error 2000 instead. Both modes leave any
-existing transport file and companion files intact, even with `replace`.
+existing transport file and companion files intact, even with `replace`. An empty
+selection is error 198 in Excel; the other formats write a file without
+observations, which `cimport parquet` cannot load (error 3900) if it is Parquet.
 
 XPORT8 keeps all selected rows by default. Use `compat(export)` to reproduce
 Stata's sample rules with `if` or `in`. That mode omits rows with missing
@@ -72,13 +97,13 @@ Stata has no `export parquet`. `cexport parquet` writes files that
 `cimport parquet`, StataNow's `import parquet`, `csql`, Apache Arrow (pandas,
 Polars, R's arrow) and DuckDB read.
 
-```stata
+```text
 cexport parquet [varlist] using filename [if] [in] [, options]
 ```
 
 | Option | Description |
 |--------|-------------|
-| `replace` | Overwrite an existing file; a name without an extension gets `.parquet` |
+| `replace` | Overwrite an existing file |
 | `compression(codec)` | `snappy` (default), `gzip` or `uncompressed` (`none`) |
 | `rowgroupsize(#)` | Rows per row group (default 1,048,576, as in Arrow) |
 | `nolabel` | Leave the value labels out of the file's Stata metadata |
@@ -103,7 +128,9 @@ kept). `%td` variables are written as DATE (whole days, as `%td` displays
 them) and `%tc` doubles as TIMESTAMP in milliseconds, not adjusted to UTC
 (rounded to the nearest millisecond); other date formats are written as their
 numbers. Numeric missing values, `.a`–`.z` included, become nulls (Parquet has
-one null); strings are never null.
+one null); strings are never null. Text that is not valid UTF-8, or a `%td` value too
+large for DATE, stops the export with error 459 and leaves an existing file
+unchanged.
 
 Each column chunk is split into pages of about 1 MiB that are encoded and
 compressed in parallel, and is written by a helper thread while the next row
@@ -120,9 +147,7 @@ value label name of each variable, and the exported part of the sort order),
 them; `cimport parquet` reads the file as `import parquet` does and ignores
 them. Characteristics and notes are not written.
 
-With 16 threads, 5 million rows of 11 mixed variables
-(280 MB of Snappy Parquet) take about 0.35 s, against 1.4 s for `csql`'s
-DuckDB writer; Gzip takes about 1.6 s.
+Gzip files are smaller than Snappy files and take several times longer to write.
 
 ## Delimited text
 
@@ -130,7 +155,7 @@ DuckDB writer; Gzip takes about 1.6 s.
 
 ### Syntax
 
-```stata
+```text
 cexport delimited [varlist] using filename [if] [in] [, options]
 ```
 
@@ -161,9 +186,11 @@ cexport delimited [varlist] using filename [if] [in] [, options]
 | `verbose` | Display a timing breakdown after the export |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
+See `help cexport` for every option of each format.
+
 ### Examples
 
-```stata
+```stata template
 * Export all variables to a CSV file
 cexport delimited using output.csv, replace
 
@@ -220,6 +247,11 @@ Inside quoted fields, double quotes are doubled (`"` becomes `""`).
 The rules apply to strings and value label text. Display-formatted
 numeric values are unquoted.
 
+A variable name, or a value without a label in a labeled variable, is also
+quoted if it contains the delimiter, as in `delimiter(_)` or `delimiter(-)`,
+so that the file can be read back. `export delimited` writes both without
+quotes.
+
 **Multiline text can split one observation into several rows.** Use
 `quote` when exporting and `bindquotes(strict)` when
 [importing](cimport.md#delimited-text). Increase `maxquotedrows()`
@@ -249,7 +281,7 @@ restore
 ### Technical notes
 
 - Value labels can be decoded to their text representation
-- `cexport delimited` writes value-label text and the usual `%t` date and time formats (`%td`, `%tc`, `%tw`, `%tm`, `%tq`, `%th`, `%ty` with the documented display codes) straight from the numeric variable. Other formats (`datafmt` on plain numbers, fractions of a second, `%tC`, `%tb`, legacy `%d` codes), dates outside the years 100 to 9999, and labels longer than 2,045 bytes are formatted by Stata into a temporary string variable first, which costs one pass over the data per variable
+- `cexport delimited` writes value-label text and the usual `%t` date and time formats (`%td`, `%tc`, `%tw`, `%tm`, `%tq`, `%th`, `%ty` with the documented display codes) and, with `datafmt`, fixed-decimal formats such as `%9.2f` straight from the numeric variable. Other formats (other numeric formats, fractions of a second, `%tC`, `%tb`, legacy `%d` codes), dates outside the years 100 to 9999, and labels longer than 2,045 bytes are formatted by Stata into a temporary string variable first, which costs one pass over the data per variable
 - Variables are exported in the order specified (or dataset order if `varlist` is omitted)
 - `cexport` does not wait for the file to reach the disk, so a system crash or power loss right after an export can leave the file incomplete. `nofsync` is accepted and has no effect.
 - `direct` opens the file with write-through on Windows; it does not bypass the page cache. It is ignored on macOS and Linux.
@@ -258,11 +290,11 @@ restore
 
 `cexport excel using "output file.xlsx", firstrow(variables) replace` writes an
 XLSX workbook. `cell(start)` sets the upper-left cell the data are written to
-(default `A1`), as with `export excel`. As with `export excel`, a file name without an extension gets `.xlsx`, a name ending in
+(default `A1`), as with `export excel`. As with `export excel`, a name ending in
 `.xls` gets a binary workbook, and any other name (`.xlsm`, `.xltx`, `.dat`, `.csv`...) is kept and holds an
 XLSX workbook. Sheet names and filenames may contain spaces. As in Stata, `sh()`, `date()` and `miss()` abbreviate `sheet()`, `datestring()` and `missing()`, and `val()` abbreviates `vallabfile()` (XPORT5). `threads(#)` also limits the threads used for Excel export.
 
-The compiled delimited, Excel and Parquet writers use a temporary file in
+The compiled writers of every format use a temporary file in
 the destination directory and rename it when done. The directory must allow
 new files. A failed export leaves an existing file unchanged. Without
 `replace` or a worksheet update, an existing file is an error even if
@@ -289,7 +321,7 @@ written as numbers.
 
 Cell formats follow `export excel`: `m/d/yy` for dates, `m/d/yy h:mm` for datetimes (`h:mm:ss AM/PM` when a `%tc` format begins with an hour, minute or am/pm code), and for numbers `0.00` (`%9.2f`), `#,##0.00` (`%9.2fc`), `#,##0` (any `%gc`), `0.00E+00` (`%9.2e`) or `0` (any other format, so `%9.0g` shows 1234.57 as 1235). See [import and export formats](../IO_PARITY.md) for the remaining differences.
 
-`keepcellfmt` keeps the existing cell formats in the written rectangle when a worksheet is modified; variables with `%t` formats still get their formats, and other numbers get none, as with `export excel`. Use `sheet(..., modify)` to edit a worksheet and `sheet(..., replace)` to replace it. With `replace` (the whole workbook), `keepcellfmt` keeps only the style definitions; the old cells and other sheets are not kept.
+`keepcellfmt` keeps the existing cell formats in the written rectangle when a worksheet is modified; variables with `%t` formats still get their formats, and other numbers get none, as with `export excel`. Use `sheet(..., modify)` to edit a worksheet and `sheet(..., replace)` to replace it. With `replace` the whole workbook is replaced, including its formats and other sheets.
 
 ### Workbook behavior
 
@@ -298,4 +330,5 @@ Excel export writes data in the first row by default, matching Stata. Use `first
 ## See also
 
 - [ctools Overview](../../README.md)
-- [cimport](cimport.md) - Fast CSV import
+- [cimport](cimport.md) - Import from the same formats
+- [csql](csql.md) - Query Parquet, CSV, JSON and `.dta` files with SQL

@@ -32,6 +32,8 @@
 #define CJ_TILE_BYTES ((size_t)64 * 1024)
 #define CJ_TILE_MAX_ROWS 256
 #define CJ_TILE_MIN_ROWS 16
+/* Tiles a worker takes at a time as it finishes (cores differ in speed) */
+#define CJ_CHUNK_TILES 16
 /* SPI calls a worker should have before another worker is worth waking */
 #define CJ_CELLS_PER_THREAD 65536
 /* Using rows are gathered at random: fetch a few rows ahead */
@@ -225,176 +227,176 @@ stata_retcode cj_write_output(const cj_writer *w)
 
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
-        size_t team = 1, tid = 0;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        const size_t base = limit / team, extra = limit % team;
-        const size_t start = tid * base + (tid < extra ? tid : extra);
-        const size_t end = start + base + (tid < extra);
         char *mbuf = mt ? (char *)ctools_safe_malloc2(tile, mstride) : NULL;
         char *ubuf = (char *)ctools_safe_malloc2(tile, ustride);
         uint32_t mrow[CJ_TILE_MAX_ROWS], urow[CJ_TILE_MAX_ROWS];
         if ((mt && !mbuf) || !ubuf)
             cj_record_error(&error, STATA_ERR_MEMORY);
 
-        /* The driver of the worker's first row: the last one starting at or
-         * before it (drivers without rows are skipped as the rows advance) */
-        size_t d = 0;
-        if (start < end)
+#pragma omp for schedule(dynamic, 1)
+        for (size_t chunk = 0; chunk < limit; chunk += tile * CJ_CHUNK_TILES)
         {
-            size_t lo = 0, hi = ndrv;
-            while (lo < hi)
-            {
-                size_t mid = lo + (hi - lo) / 2;
-                if (off[mid + 1] <= start)
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            d = lo;
-        }
+            const size_t start = chunk;
+            const size_t end =
+                limit - start < tile * CJ_CHUNK_TILES ? limit : start + tile * CJ_CHUNK_TILES;
 
-        size_t cnt = 0;
-        for (size_t t0 = start; t0 < end && !atomic_load(&error); t0 += cnt)
-        {
-            cnt = end - t0 < tile ? end - t0 : tile;
-            /* a tile lies wholly before or wholly after stage_from */
-            if (t0 < stage_from && t0 + cnt > stage_from)
-                cnt = stage_from - t0;
-            const ST_int obs0 = (ST_int)(t0 + 1);
-            const int staged = mt != NULL && t0 >= stage_from;
-            int io_rc = 0, any_tail = 0;
-
-            /* 1. sources */
-            for (size_t i = 0; i < cnt; i++)
+            /* The driver of the chunk's first row: the last one starting at or
+             * before it (drivers without rows are skipped as the rows advance) */
+            size_t d = 0;
+            if (start < end)
             {
-                const size_t j = t0 + i;
-                while (j >= off[d + 1])
-                    d++;
-                const uint32_t g = gid[d];
-                mrow[i] = cj_plan_master_row(p, d);
-                urow[i] = g != CJ_NONE ? (uint32_t)order[gstart[g] + (j - off[d])] : CJ_NONE;
-                any_tail |= mrow[i] == CJ_NONE;
+                size_t lo = 0, hi = ndrv;
+                while (lo < hi)
+                {
+                    size_t mid = lo + (hi - lo) / 2;
+                    if (off[mid + 1] <= start)
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+                d = lo;
             }
 
-            /* 2. using observations */
-            const int have_u = gather_always || (has_tail && any_tail);
-            if (have_u)
+            size_t cnt = 0;
+            for (size_t t0 = start; t0 < end && !atomic_load(&error); t0 += cnt)
             {
+                cnt = end - t0 < tile ? end - t0 : tile;
+                /* a tile lies wholly before or wholly after stage_from */
+                if (t0 < stage_from && t0 + cnt > stage_from)
+                    cnt = stage_from - t0;
+                const ST_int obs0 = (ST_int)(t0 + 1);
+                const int staged = mt != NULL && t0 >= stage_from;
+                int io_rc = 0, any_tail = 0;
+
+                /* 1. sources */
                 for (size_t i = 0; i < cnt; i++)
                 {
+                    const size_t j = t0 + i;
+                    while (j >= off[d + 1])
+                        d++;
+                    const uint32_t g = gid[d];
+                    mrow[i] = cj_plan_master_row(p, d);
+                    urow[i] = g != CJ_NONE ? (uint32_t)order[gstart[g] + (j - off[d])] : CJ_NONE;
+                    any_tail |= mrow[i] == CJ_NONE;
+                }
+
+                /* 2. using observations */
+                const int have_u = gather_always || (has_tail && any_tail);
+                if (have_u)
+                {
+                    for (size_t i = 0; i < cnt; i++)
+                    {
 #if defined(__GNUC__) || defined(__clang__)
-                    if (ut->rowmajor && i + CJ_PREFETCH_ROWS < cnt &&
-                        urow[i + CJ_PREFETCH_ROWS] != CJ_NONE)
-                    {
-                        const char *ahead =
-                            ut->rs.rows + (size_t)urow[i + CJ_PREFETCH_ROWS] * ustride;
-                        for (size_t b = 0; b < uprefetch; b += CACHE_LINE_SIZE)
-                            __builtin_prefetch(ahead + b, 0, 0);
-                    }
+                        if (ut->rowmajor && i + CJ_PREFETCH_ROWS < cnt &&
+                            urow[i + CJ_PREFETCH_ROWS] != CJ_NONE)
+                        {
+                            const char *ahead =
+                                ut->rs.rows + (size_t)urow[i + CJ_PREFETCH_ROWS] * ustride;
+                            for (size_t b = 0; b < uprefetch; b += CACHE_LINE_SIZE)
+                                __builtin_prefetch(ahead + b, 0, 0);
+                        }
 #endif
-                    if (urow[i] == CJ_NONE)
-                        memcpy(ubuf + i * ustride, ublank, ustride);
-                    else
-                        cj_table_gather(ut, urow[i], ubuf + i * ustride);
-                }
-            }
-
-            /* 3. master variables */
-            if (staged)
-            {
-                for (size_t i = 0; i < cnt; i++)
-                {
-                    if (mrow[i] == CJ_NONE)
-                        memcpy(mbuf + i * mstride, mblank, mstride);
-                    else
-                        cj_table_gather(mt, (size_t)mrow[i] - stage_from, mbuf + i * mstride);
-                }
-                /* using-only rows hold the key values of their group */
-                for (size_t i = 0; any_tail && i < cnt; i++)
-                {
-                    if (mrow[i] != CJ_NONE)
-                        continue;
-                    for (int k = 0; k < nkeys; k++)
-                    {
-                        const int mc = w->key_mcol[k];
-                        cj_copy_value(mbuf + i * mstride + mt->offset[mc], mt->width[mc],
-                                      ubuf + i * ustride + ut->offset[k], ut->width[k]);
-                    }
-                }
-                /* update and replace, decided on the values in the tile */
-                for (int c = 0; patch_shared && c < npay; c++)
-                {
-                    const int mc = w->pay_mcol[c];
-                    if (mc < 0)
-                        continue;
-                    const int ucol = nkeys + c;
-                    const int is_str = mt->width[mc] > 0;
-                    char *mslot = mbuf + mt->offset[mc];
-                    const char *uslot = ubuf + ut->offset[ucol];
-                    for (size_t i = 0; i < cnt; i++, mslot += mstride, uslot += ustride)
-                    {
                         if (urow[i] == CJ_NONE)
-                            continue;
-                        if (cj_takes_using(mslot, uslot, is_str, w->replace))
-                            cj_copy_value(mslot, mt->width[mc], uslot, ut->width[ucol]);
+                            memcpy(ubuf + i * ustride, ublank, ustride);
+                        else
+                            cj_table_gather(ut, urow[i], ubuf + i * ustride);
                     }
                 }
-                for (size_t j = 0; j < mt->nvars && !io_rc; j++)
-                    io_rc = cj_store_column(mt, j, (ST_int)mt->var_idx[j], mbuf, cnt, obs0);
-            }
-            else if (any_tail)
-            {
-                /* No master observation moves: a using-only row is a new,
-                 * empty observation that needs its keys and, under update,
-                 * the using values of the shared variables. */
-                for (size_t i = 0; i < cnt && !io_rc; i++)
-                {
-                    if (mrow[i] != CJ_NONE)
-                        continue;
-                    for (int k = 0; k < nkeys && !io_rc; k++)
-                        io_rc = cj_store_column(ut, (size_t)k, (ST_int)(w->key_mcol[k] + 1),
-                                                ubuf + i * ustride, 1, obs0 + (ST_int)i);
-                    for (int c = 0; patch_shared && c < npay && !io_rc; c++)
-                        if (w->pay_mcol[c] >= 0)
-                            io_rc = cj_store_column(ut, (size_t)(nkeys + c),
-                                                    (ST_int)(w->pay_mcol[c] + 1),
-                                                    ubuf + i * ustride, 1, obs0 + (ST_int)i);
-                }
-            }
 
-            /* 4. new variables, _merge, source observation numbers */
-            for (int c = 0; c < npay && !io_rc; c++)
-                if (w->pay_mcol[c] < 0)
-                    io_rc = cj_store_column(ut, (size_t)(nkeys + c), (ST_int)w->pay_var[c], ubuf,
-                                            cnt, obs0);
-            if (merge_var > 0)
-            {
-                ST_IIID store_fn = IO_VSTORE_FN;
-                for (size_t i = 0; i < cnt && !io_rc; i++)
-                    io_rc = store_fn(merge_var, obs0 + (ST_int)i,
-                                     mrow[i] == CJ_NONE   ? (double)CJ_MERGE_USING
-                                     : urow[i] == CJ_NONE ? (double)CJ_MERGE_MASTER
-                                                          : (double)CJ_MERGE_BOTH);
+                /* 3. master variables */
+                if (staged)
+                {
+                    for (size_t i = 0; i < cnt; i++)
+                    {
+                        if (mrow[i] == CJ_NONE)
+                            memcpy(mbuf + i * mstride, mblank, mstride);
+                        else
+                            cj_table_gather(mt, (size_t)mrow[i] - stage_from, mbuf + i * mstride);
+                    }
+                    /* using-only rows hold the key values of their group */
+                    for (size_t i = 0; any_tail && i < cnt; i++)
+                    {
+                        if (mrow[i] != CJ_NONE)
+                            continue;
+                        for (int k = 0; k < nkeys; k++)
+                        {
+                            const int mc = w->key_mcol[k];
+                            cj_copy_value(mbuf + i * mstride + mt->offset[mc], mt->width[mc],
+                                          ubuf + i * ustride + ut->offset[k], ut->width[k]);
+                        }
+                    }
+                    /* update and replace, decided on the values in the tile */
+                    for (int c = 0; patch_shared && c < npay; c++)
+                    {
+                        const int mc = w->pay_mcol[c];
+                        if (mc < 0)
+                            continue;
+                        const int ucol = nkeys + c;
+                        const int is_str = mt->width[mc] > 0;
+                        char *mslot = mbuf + mt->offset[mc];
+                        const char *uslot = ubuf + ut->offset[ucol];
+                        for (size_t i = 0; i < cnt; i++, mslot += mstride, uslot += ustride)
+                        {
+                            if (urow[i] == CJ_NONE)
+                                continue;
+                            if (cj_takes_using(mslot, uslot, is_str, w->replace))
+                                cj_copy_value(mslot, mt->width[mc], uslot, ut->width[ucol]);
+                        }
+                    }
+                    for (size_t j = 0; j < mt->nvars && !io_rc; j++)
+                        io_rc = cj_store_column(mt, j, (ST_int)mt->var_idx[j], mbuf, cnt, obs0);
+                }
+                else if (any_tail)
+                {
+                    /* No master observation moves: a using-only row is a new,
+                     * empty observation that needs its keys and, under update,
+                     * the using values of the shared variables. */
+                    for (size_t i = 0; i < cnt && !io_rc; i++)
+                    {
+                        if (mrow[i] != CJ_NONE)
+                            continue;
+                        for (int k = 0; k < nkeys && !io_rc; k++)
+                            io_rc = cj_store_column(ut, (size_t)k, (ST_int)(w->key_mcol[k] + 1),
+                                                    ubuf + i * ustride, 1, obs0 + (ST_int)i);
+                        for (int c = 0; patch_shared && c < npay && !io_rc; c++)
+                            if (w->pay_mcol[c] >= 0)
+                                io_rc = cj_store_column(ut, (size_t)(nkeys + c),
+                                                        (ST_int)(w->pay_mcol[c] + 1),
+                                                        ubuf + i * ustride, 1, obs0 + (ST_int)i);
+                    }
+                }
+
+                /* 4. new variables, _merge, source observation numbers */
+                for (int c = 0; c < npay && !io_rc; c++)
+                    if (w->pay_mcol[c] < 0)
+                        io_rc = cj_store_column(ut, (size_t)(nkeys + c), (ST_int)w->pay_var[c],
+                                                ubuf, cnt, obs0);
+                if (merge_var > 0)
+                {
+                    ST_IIID store_fn = IO_VSTORE_FN;
+                    for (size_t i = 0; i < cnt && !io_rc; i++)
+                        io_rc = store_fn(merge_var, obs0 + (ST_int)i,
+                                         mrow[i] == CJ_NONE   ? (double)CJ_MERGE_USING
+                                         : urow[i] == CJ_NONE ? (double)CJ_MERGE_MASTER
+                                                              : (double)CJ_MERGE_BOTH);
+                }
+                if (mobs_var > 0)
+                {
+                    ST_IIID store_fn = IO_VSTORE_FN;
+                    for (size_t i = 0; i < cnt && !io_rc; i++)
+                        io_rc = store_fn(mobs_var, obs0 + (ST_int)i,
+                                         mrow[i] == CJ_NONE ? SV_missval : (double)mrow[i] + 1.0);
+                }
+                if (uobs_var > 0)
+                {
+                    ST_IIID store_fn = IO_VSTORE_FN;
+                    for (size_t i = 0; i < cnt && !io_rc; i++)
+                        io_rc = store_fn(uobs_var, obs0 + (ST_int)i,
+                                         urow[i] == CJ_NONE ? SV_missval : (double)urow[i] + 1.0);
+                }
+                if (io_rc)
+                    cj_record_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
             }
-            if (mobs_var > 0)
-            {
-                ST_IIID store_fn = IO_VSTORE_FN;
-                for (size_t i = 0; i < cnt && !io_rc; i++)
-                    io_rc = store_fn(mobs_var, obs0 + (ST_int)i,
-                                     mrow[i] == CJ_NONE ? SV_missval : (double)mrow[i] + 1.0);
-            }
-            if (uobs_var > 0)
-            {
-                ST_IIID store_fn = IO_VSTORE_FN;
-                for (size_t i = 0; i < cnt && !io_rc; i++)
-                    io_rc = store_fn(uobs_var, obs0 + (ST_int)i,
-                                     urow[i] == CJ_NONE ? SV_missval : (double)urow[i] + 1.0);
-            }
-            if (io_rc)
-                cj_record_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
         }
         free(mbuf);
         free(ubuf);

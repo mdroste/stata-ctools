@@ -139,12 +139,10 @@ static inline ST_double ppml_log_of(ST_double y, ppml_log_memo *memo)
 /* y*log(y/mu) - (y - mu) for mu = exp(eta_total). When y is close to a
    large mean the two terms nearly cancel and y*(log(y) - eta) keeps only
    about eps*|log y|/|y/mu - 1| of its digits; mu*((1+r)*log1p(r) - r) with
-   r = y/mu - 1 is exact to rounding. y = 0 gives mu. The part for y > 0
-   can remember log(y), which one branch reads: *log_y is NaN until that
-   branch has evaluated it and holds it afterwards (NULL: nothing kept), or
+   r = y/mu - 1 is exact to rounding. y = 0 gives mu. In the part for y > 0,
    memo (NULL: none) holds the logarithms by value. */
 static inline ST_double ppml_unit_deviance_pos(ST_double y, ST_double mu, ST_double eta_total,
-                                               ST_double *log_y, ppml_log_memo *memo)
+                                               ppml_log_memo *memo)
 {
     ST_double r = (y - mu) / mu;
     if (fabs(r) < 1e-2) {
@@ -158,16 +156,13 @@ static inline ST_double ppml_unit_deviance_pos(ST_double y, ST_double mu, ST_dou
     }
     if (fabs(r) < 1.0) return mu * ((1.0 + r) * log1p(r) - r);
     if (memo) return y * (ppml_log_of(y, memo) - eta_total) - (y - mu);
-    if (!log_y) return y * (log(y) - eta_total) - (y - mu);
-    /* NaN: not evaluated yet */
-    if (*log_y != *log_y) *log_y = log(y);
-    return y * (*log_y - eta_total) - (y - mu);
+    return y * (log(y) - eta_total) - (y - mu);
 }
 
 static ST_double ppml_unit_deviance_mu(ST_double y, ST_double mu, ST_double eta_total)
 {
     if (y <= 0.0) return mu;
-    return ppml_unit_deviance_pos(y, mu, eta_total, NULL, NULL);
+    return ppml_unit_deviance_pos(y, mu, eta_total, NULL);
 }
 
 static ST_double ppml_unit_deviance(ST_double y, ST_double eta_total)
@@ -190,8 +185,6 @@ static ST_double ppml_saturated_loglik(ST_double y)
  * of rows, each summed in row order, and then the block sums in block order.
  * The blocks run in parallel, and since they do not depend on the thread
  * count neither does the result. */
-#define PPML_SUM_BLOCK 32768
-
 static dd_real ppml_dd_add_dd(dd_real a, dd_real b)
 {
     return dd_add_d(dd_add_d(a, b.hi), b.lo);
@@ -207,18 +200,6 @@ static dd_real ppml_deviance_block(const ST_double *y, const ST_double *eta, con
         dev = dd_add_d(dev, w * ppml_unit_deviance(y[i], eta_total));
     }
     return dev;
-}
-
-static dd_real ppml_loglik_block(const ST_double *y, const ST_double *eta, const ST_double *offset,
-                                 ST_double log_scale, const ST_double *w_user, ST_int lo, ST_int hi)
-{
-    dd_real ll = {0.0, 0.0};
-    for (ST_int i = lo; i < hi; i++) {
-        ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
-        ST_double eta_total = eta[i] + (offset != NULL ? offset[i] : 0.0) + log_scale;
-        ll = dd_add_d(ll, w * (ppml_saturated_loglik(y[i]) - ppml_unit_deviance(y[i], eta_total)));
-    }
-    return ll;
 }
 
 ST_double ppml_compute_deviance(const ST_double *y, const ST_double *eta, const ST_double *offset,
@@ -288,7 +269,7 @@ void ppml_irls_step_eta(const ST_double *X_part, ST_int N, ST_int K, const ST_do
 }
 
 /* The row loop of ppml_irls_step_means is a function of its own that starts
- * on a 4 KB page boundary. Measured on a Ryzen 9 9950X (2026-11-26): where
+ * on a 4 KB page boundary. Measured on a Ryzen 9 9950X: where
  * this loop sits within its page decides whether a hardware thread running
  * it slows the other hardware thread of its core. At one position in eight
  * of the loop as it was (inlined in the parallel region, with a call of fmax
@@ -349,7 +330,7 @@ static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new
         /* the deviance takes the mean before the floor */
         const ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
         dev = dd_add_d(dev, w * (yi <= 0.0 ? m
-                                           : ppml_unit_deviance_pos(yi, m, eta_total, NULL, &memo)));
+                                           : ppml_unit_deviance_pos(yi, m, eta_total, &memo)));
         /* As ppmlhdfe: floor mu for the weights only, never cap it (a
            capped mean no longer agrees with eta and can stall the
            deviance at a wrong point); an overflowing mean stops the fit */
@@ -479,85 +460,6 @@ ST_retcode ppml_irls_step_weights(const ST_double *mu, const ST_double *w_user,
     return 0;
 }
 
-/* ll = sum of y*log(mu) - mu - lngamma(y+1) = saturated ll - deviance/2 */
-ST_double ppml_compute_loglik(const ST_double *y, const ST_double *eta, const ST_double *offset,
-                              ST_double log_scale, const ST_double *w_user, ST_int N)
-{
-    ST_int nblocks = (N + PPML_SUM_BLOCK - 1) / PPML_SUM_BLOCK;
-    dd_real *part = nblocks > 1 ? (dd_real *)malloc((size_t)nblocks * sizeof(dd_real)) : NULL;
-    dd_real ll = {0.0, 0.0};
-    if (!part) {
-        for (ST_int b = 0; b < nblocks; b++) {
-            ST_int lo = b * PPML_SUM_BLOCK, hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
-            ll = ppml_dd_add_dd(ll, ppml_loglik_block(y, eta, offset, log_scale, w_user, lo, hi));
-        }
-        return ll.hi + ll.lo;
-    }
-    #pragma omp parallel for schedule(static)
-    for (ST_int b = 0; b < nblocks; b++) {
-        ST_int lo = b * PPML_SUM_BLOCK, hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
-        part[b] = ppml_loglik_block(y, eta, offset, log_scale, w_user, lo, hi);
-    }
-    for (ST_int b = 0; b < nblocks; b++) ll = ppml_dd_add_dd(ll, part[b]);
-    free(part);
-    return ll.hi + ll.lo;
-}
-
-/* The terms of ppml_compute_loglik for eta and, in the same pass, for the
- * constant eta0 (the null model, no offset or scale), each summed as
- * ppml_compute_loglik sums them: the two results are those of two separate
- * calls, while the saturated term and exp(eta0) are evaluated once */
-static void ppml_loglik_pair_block(const ST_double *y, const ST_double *eta, const ST_double *offset,
-                                   ST_double log_scale, const ST_double *w_user, ST_double eta0,
-                                   ST_double mu0, ST_int lo, ST_int hi, dd_real *ll, dd_real *ll0)
-{
-    dd_real a = {0.0, 0.0}, b = {0.0, 0.0};
-    for (ST_int i = lo; i < hi; i++) {
-        ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
-        ST_double eta_total = eta[i] + (offset != NULL ? offset[i] : 0.0) + log_scale;
-        ST_double saturated = ppml_saturated_loglik(y[i]);
-        a = dd_add_d(a, w * (saturated - ppml_unit_deviance(y[i], eta_total)));
-        b = dd_add_d(b, w * (saturated - ppml_unit_deviance_mu(y[i], mu0, eta0)));
-    }
-    *ll = a;
-    *ll0 = b;
-}
-
-void ppml_compute_loglik_pair(const ST_double *y, const ST_double *eta, const ST_double *offset,
-                              ST_double log_scale, const ST_double *w_user, ST_double eta0, ST_int N,
-                              ST_double *ll_out, ST_double *ll0_out)
-{
-    /* the null model's eta_total as ppml_compute_loglik forms it */
-    eta0 = eta0 + 0.0 + 0.0;
-    const ST_double mu0 = exp(eta0);
-    ST_int nblocks = (N + PPML_SUM_BLOCK - 1) / PPML_SUM_BLOCK;
-    dd_real *part = nblocks > 1 ? (dd_real *)malloc((size_t)nblocks * 2 * sizeof(dd_real)) : NULL;
-    dd_real ll = {0.0, 0.0}, ll0 = {0.0, 0.0};
-    if (!part) {
-        for (ST_int b = 0; b < nblocks; b++) {
-            ST_int lo = b * PPML_SUM_BLOCK, hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
-            dd_real a, c;
-            ppml_loglik_pair_block(y, eta, offset, log_scale, w_user, eta0, mu0, lo, hi, &a, &c);
-            ll = ppml_dd_add_dd(ll, a);
-            ll0 = ppml_dd_add_dd(ll0, c);
-        }
-    } else {
-        #pragma omp parallel for schedule(static)
-        for (ST_int b = 0; b < nblocks; b++) {
-            ST_int lo = b * PPML_SUM_BLOCK, hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
-            ppml_loglik_pair_block(y, eta, offset, log_scale, w_user, eta0, mu0, lo, hi,
-                                   &part[2 * (size_t)b], &part[2 * (size_t)b + 1]);
-        }
-        for (ST_int b = 0; b < nblocks; b++) {
-            ll = ppml_dd_add_dd(ll, part[2 * (size_t)b]);
-            ll0 = ppml_dd_add_dd(ll0, part[2 * (size_t)b + 1]);
-        }
-        free(part);
-    }
-    *ll_out = ll.hi + ll.lo;
-    *ll0_out = ll0.hi + ll0.lo;
-}
-
 /* ------------------------------------------------------------------------
  * Passes of the steps after the IRLS loop
  * ---------------------------------------------------------------------- */
@@ -651,10 +553,9 @@ dd_real ppml_block_sum_dd(const ST_double *x, ST_int N)
     return total;
 }
 
-/* What a row's two terms of ppml_compute_loglik_pair_scaled need from its
- * outcome alone: the saturated term (a logarithm, and a log-gamma below 10),
- * the null model's whole term, and log(y) for the model's deviance far from
- * the mean. Outcomes repeat (counts take few values), so a block of rows
+/* What a row's two terms of ppml_loglik_saturated() need, from its outcome
+ * alone: the saturated term (a logarithm, and a log-gamma below 10) and the
+ * null model's whole term. Outcomes repeat (counts take few values), so a block of rows
  * remembers them by value in a small table and evaluates them once per
  * distinct value instead of once per row. What the table returns is the
  * number the evaluation returned for that very value, so every row adds
@@ -665,50 +566,10 @@ typedef struct
     unsigned long long key; /* the bits of y; 0 (y = +0 never asks) when empty */
     ST_double saturated;    /* ppml_saturated_loglik(y) */
     ST_double null_term;    /* saturated less the null model's unit deviance */
-    ST_double log_y;        /* log(y), NaN until the deviance has needed it */
 } ppml_y_memo;
 
-/* ppml_loglik_pair_block for the outcomes y[i] * y_scale */
-static void ppml_loglik_pair_scaled_block(const ST_double *y, ST_double y_scale,
-                                          const ST_double *eta, const ST_double *offset,
-                                          ST_double log_scale, const ST_double *w_user,
-                                          ST_double eta0, ST_double mu0, ST_int lo, ST_int hi,
-                                          dd_real *ll, dd_real *ll0)
-{
-    dd_real a = {0.0, 0.0}, b = {0.0, 0.0};
-    ppml_y_memo memo[PPML_Y_MEMO];
-    for (int slot = 0; slot < PPML_Y_MEMO; slot++) memo[slot].key = 0;
-    for (ST_int i = lo; i < hi; i++) {
-        const ST_double yi = y[i] * y_scale;
-        ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
-        ST_double eta_total = eta[i] + (offset != NULL ? offset[i] : 0.0) + log_scale;
-        const ST_double mu = exp(eta_total);
-        if (yi <= 0.0) {
-            /* no saturated term; the unit deviances are the means */
-            a = dd_add_d(a, w * (0.0 - mu));
-            b = dd_add_d(b, w * (0.0 - mu0));
-            continue;
-        }
-        unsigned long long key;
-        memcpy(&key, &yi, sizeof(key));
-        /* the high bits of the product mix every bit of the value */
-        ppml_y_memo *m = &memo[(key * 0x9E3779B97F4A7C15ULL) >> 55];
-        if (m->key != key) {
-            m->key = key;
-            m->saturated = ppml_saturated_loglik(yi);
-            m->null_term = m->saturated - ppml_unit_deviance_mu(yi, mu0, eta0);
-            m->log_y = NAN;
-        }
-        a = dd_add_d(a, w * (m->saturated - ppml_unit_deviance_pos(yi, mu, eta_total, &m->log_y,
-                                                                   NULL)));
-        b = dd_add_d(b, w * m->null_term);
-    }
-    *ll = a;
-    *ll0 = b;
-}
-
 /* One block of ppml_loglik_saturated(): the saturated terms and the null
- * model's, by value as ppml_loglik_pair_scaled_block() takes them */
+ * model's, evaluated once per distinct value (ppml_y_memo) */
 static void ppml_saturated_block(const ST_double *y, ST_double y_scale, const ST_double *w_user,
                                  ST_double eta0, ST_double mu0, ST_int lo, ST_int hi,
                                  dd_real *saturated, dd_real *ll0)
@@ -725,6 +586,7 @@ static void ppml_saturated_block(const ST_double *y, ST_double y_scale, const ST
         }
         unsigned long long key;
         memcpy(&key, &yi, sizeof(key));
+        /* the high bits of the product mix every bit of the value */
         ppml_y_memo *m = &memo[(key * 0x9E3779B97F4A7C15ULL) >> 55];
         if (m->key != key) {
             m->key = key;
@@ -766,39 +628,3 @@ ST_retcode ppml_loglik_saturated(const ST_double *y, ST_double y_scale, const ST
     return 0;
 }
 
-void ppml_compute_loglik_pair_scaled(const ST_double *y, ST_double y_scale, const ST_double *eta,
-                                     const ST_double *offset, ST_double log_scale,
-                                     const ST_double *w_user, ST_double eta0, ST_int N,
-                                     ST_double *ll_out, ST_double *ll0_out)
-{
-    /* the null model's eta_total as ppml_compute_loglik forms it */
-    eta0 = eta0 + 0.0 + 0.0;
-    const ST_double mu0 = exp(eta0);
-    ST_int nblocks = (N + PPML_SUM_BLOCK - 1) / PPML_SUM_BLOCK;
-    dd_real *part = nblocks > 1 ? (dd_real *)malloc((size_t)nblocks * 2 * sizeof(dd_real)) : NULL;
-    dd_real ll = {0.0, 0.0}, ll0 = {0.0, 0.0};
-    if (!part) {
-        for (ST_int b = 0; b < nblocks; b++) {
-            ST_int lo = b * PPML_SUM_BLOCK, hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
-            dd_real a, c;
-            ppml_loglik_pair_scaled_block(y, y_scale, eta, offset, log_scale, w_user, eta0, mu0, lo, hi,
-                                          &a, &c);
-            ll = ppml_dd_add_dd(ll, a);
-            ll0 = ppml_dd_add_dd(ll0, c);
-        }
-    } else {
-        #pragma omp parallel for schedule(static)
-        for (ST_int b = 0; b < nblocks; b++) {
-            ST_int lo = b * PPML_SUM_BLOCK, hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
-            ppml_loglik_pair_scaled_block(y, y_scale, eta, offset, log_scale, w_user, eta0, mu0, lo, hi,
-                                          &part[2 * (size_t)b], &part[2 * (size_t)b + 1]);
-        }
-        for (ST_int b = 0; b < nblocks; b++) {
-            ll = ppml_dd_add_dd(ll, part[2 * (size_t)b]);
-            ll0 = ppml_dd_add_dd(ll0, part[2 * (size_t)b + 1]);
-        }
-        free(part);
-    }
-    *ll_out = ll.hi + ll.lo;
-    *ll0_out = ll0.hi + ll0.lo;
-}

@@ -30,13 +30,39 @@ values, recovery, or changed defaults next to the relevant option or example.
 - Format commands, options, variables, paths, and stored results as code.
 - Use observations for dataset sizes, bytes for string limits, seconds for
   timings, and `×` for speedups. Distinguish MiB/GiB from MB/GB.
-- Keep examples short. Provide one runnable example per command; label
-  placeholders as templates. Reset data between examples that change them.
+- Keep examples short. Provide one runnable example per command. Reset data
+  between examples that change them. `tests/test_examples.py` runs every example:
+  in a guide, each block fenced as `stata`; in a help file, each command shown
+  after a period. An example that needs the reader's own files or variables is a
+  template: say so in the text, fence it as `stata template`, or put
+  `{* template}{...}` on the line before it in a help file. Fence syntax diagrams
+  as `text`.
 - Keep implementation details in development references and test tolerances
   in validation notes. Link to benchmark results instead of copying numbers.
 - Edit generated attribution through `scripts/sync_attribution.py` and
   `config/attribution.json`. Keep required legal notices intact.
 - Remove empty sections and repeated compatibility assurances.
+
+### What belongs in `docs/`
+
+Tracked files describe the current code, not its history. Git keeps old text.
+
+- Do not add dated files, run logs, driver do-files, patches or build
+  identities under `docs/`, or dated narrative to a page.
+  `python3 -m tests.repo.checks docs` rejects such files.
+- `docs/benchmarks/` holds only results that a script regenerates in place at a
+  fixed path: `readme_profile/` (`benchmarks/profiles.do`, through
+  `python3 benchmarks/bench.py refresh-profile`) and `hdfe_datasets_*.csv`
+  (`python3 benchmarks/bench.py hdfe --write-doc`). A new entry needs such a
+  script, a page that cites it, and its path in `docs_BENCHMARKS` in
+  `tests/repo/checks.py`.
+- Audits, experiments and investigations go in the untracked `reports/`, logs
+  and generated data in `temp/`. Do not cite either from a tracked page or a
+  code comment: a clean clone does not have them.
+- When a measurement justifies a threshold, state the numbers that matter where
+  the threshold is (a code comment, or the page here that covers the code) and
+  name the script in `benchmarks/` or `tests/` that reproduces them. The full
+  story goes in the commit message.
 
 ### Command guides
 

@@ -667,21 +667,6 @@ ST_retcode creg_cross_cols(const ST_double *const *cols, const ST_double *w, ST_
     return 0;
 }
 
-ST_retcode creg_cross_dense(const ST_double *D, const ST_double *w, ST_int N, ST_int K,
-                            int precise, ST_double *S)
-{
-    if (K <= 0)
-        return 0;
-    const ST_double **cols = (const ST_double **)malloc((size_t)K * sizeof(*cols));
-    if (!cols)
-        return 920;
-    for (ST_int k = 0; k < K; k++)
-        cols[k] = D + (size_t)k * N;
-    const ST_retcode rc = creg_cross_cols(cols, w, N, K, precise, S);
-    free(cols);
-    return rc;
-}
-
 /* ------------------------------------------------------------------------
  * Column sums
  * ------------------------------------------------------------------------ */

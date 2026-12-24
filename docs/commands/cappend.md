@@ -18,7 +18,7 @@ last, in each file's order.
 
 ## Syntax
 
-```stata
+```text
 cappend using filename [filename ...] [, generate(newvar) keep(varlist)
     nolabel nonotes force threads(#) verbose snapshot fast compat(append)]
 ```
@@ -38,7 +38,7 @@ A `filename` without an extension gets `.dta`; quote names with blanks.
 | `verbose` | Display a timing breakdown after the results |
 | `snapshot` | Use `preserve` to protect the data in memory instead of the exact undo |
 | `fast` | Skip recovery after an error or interruption |
-| `compat(append)` | Run `append` itself |
+| `compat(append)` | Run `append` itself. Use only `append`'s own options with it |
 
 ## Examples
 
@@ -97,10 +97,9 @@ write `strL`s), meet a frame alias variable (Stata 18), are in a format older
 than 118, are read from a URL, are small files that `append` appends faster
 than the plugin's fixed steps (fewer than 80,000 values, observations times
 variables, that need the description appended without widening a variable,
-or fewer than 20,000 values appended to fewer than 10,000 observations), or
+or fewer than 20,000 values appended to fewer than 10,000 observations),
 are the first file appended to an empty dataset (which `append` loads as
-`use` does). Every file goes to `append` when the data in memory already
-exceed 2,147,483,647 observations, or would with the file.
+`use` does), or would bring the total above 2,147,483,647 observations.
 
 ## Differences from append
 
@@ -116,43 +115,23 @@ exceed 2,147,483,647 observations, or would with the file.
 
 ## Performance
 
-Seconds (StataNow/MP 19.5 on an Apple M4 Pro, 12 ctools threads, other work
-running; the median of nine runs, `append` and `cappend` taking turns) for
-the 20-variable data of the README profile with these files appended: the
-same 20 variables (`append`), four files of a quarter of the observations
-each (`many`), 50 more variables (`wide`), two strings widened to `str20`
-and eight new `str24`s (`str`), nine numeric variables widened to `double`
-(`promote`), and two quarter files with `generate()` (`generate`):
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times four cases on its 20-variable data at
+up to 25M observations ([how it is run](../performance/README.md#run-from-stata)):
 
-| Observations | Case | `append` | `cappend` | Speedup |
-|---:|---|---:|---:|---:|
-| 100,000 | append | 0.015 | 0.0024 | 6× |
-| 100,000 | many | 0.016 | 0.0035 | 5× |
-| 100,000 | wide | 0.047 | 0.0076 | 6× |
-| 100,000 | str | 0.035 | 0.0074 | 5× |
-| 100,000 | promote | 0.041 | 0.0057 | 7× |
-| 100,000 | generate | 0.010 | 0.0025 | 4× |
-| 1,000,000 | append | 0.149 | 0.020 | 8× |
-| 1,000,000 | many | 0.156 | 0.021 | 7× |
-| 1,000,000 | wide | 0.455 | 0.062 | 7× |
-| 1,000,000 | str | 0.411 | 0.059 | 7× |
-| 1,000,000 | promote | 0.697 | 0.043 | 16× |
-| 1,000,000 | generate | 0.094 | 0.013 | 7× |
+| Case | What is appended |
+|---|---|
+| `append` | One file with the same 20 variables |
+| `append_many` | Four files of a quarter of the observations each |
+| `append_wide` | A file with 50 more variables |
+| `append_str` | A file that widens two strings to `str20` and adds eight `str24`s |
 
-Most of `cappend`'s time is the plugin interface's writes, about 6 ns a
-value on one thread (decoding and reading included), scaling to about 8
-threads; `set obs` and, for a file that adds variables, the template's
+Most of `cappend`'s time is the plugin interface's writes, which scale to about
+8 threads; `set obs` and, for a file that adds variables, the template's
 `append` take most of the rest. Strings write more slowly than numbers.
 Small files gain where `append` is slow: `append` passes over the whole
-dataset for each file and widens each variable separately, so ten files of
-100 observations appended to 300,000 took 5.4 ms with `append` and 2.4 ms
-with `cappend`, and one file of 1,000 observations that widens nine
-variables of a million observations 0.68 s and 0.04 s. Small files that
+dataset for each file and widens each variable separately. Small files that
 need their description appended (notes, characteristics or new variables)
 without widening a variable go to `append` and cost a little more than
 `append` itself, as does the first file into an empty dataset, which
-`append` loads as `use` loads it.
-
-`benchmarks/profiles.do` holds the `append`, `append_many`, `append_wide` and
-`append_str` comparisons of the README profile, and the `cappend_thresholds`
+`append` loads as `use` loads it. The `cappend_thresholds`
 workload of `benchmarks/diagnostics.do` reproduces the size rules.

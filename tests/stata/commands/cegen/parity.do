@@ -148,6 +148,11 @@ foreach o in "" minmode maxmode "nummode(1)" "nummode(2)" "nummode(40)" missing 
     _cegen_cmp `f2' : NEW = mode(z) if h == 1, `o' by(g)
     _cegen_cmp `f1' : NEW = mode(s), `o'
     _cegen_cmp `f2' : NEW = mode(s), `o' by(g)
+    * no observation selected: an empty string variable
+    if !strpos("`o'", "nummode") {
+        _cegen_cmp : NEW = mode(s) if 0, `o'
+        _cegen_cmp : NEW = mode(s) if 0, `o' by(g)
+    }
     _cegen_cmp : NEW = mode(y), `o' by(g)
 }
 _cegen_cmp fails : NEW = mode(k), minmode maxmode

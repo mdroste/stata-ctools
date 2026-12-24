@@ -22,6 +22,10 @@ typedef struct {
     ST_int discrete;         /* Treat x as discrete (unique values = bins) */
     ST_int has_controls;     /* Has control variables */
     ST_int num_controls;     /* Number of control variables */
+    ST_int factor_controls;  /* controls() has factor variables */
+    /* method(binsreg): 1 for each control that is part of a factor-variable
+     * term, which binsreg evaluates at 0 instead of its mean (owned; NULL: none) */
+    unsigned char *at_zero;
     ST_int has_absorb;       /* Has absorb() option */
     ST_int num_absorb;       /* Number of absorb variables */
     ST_int has_by;           /* Has by() option */
@@ -149,8 +153,17 @@ static inline void cbs_block_range(ST_int b, ST_int N, ST_int *i0, ST_int *i1)
 #define CBINSCATTER_ERR_FEW_OBS     2002  /* Fewer obs than bins */
 #define CBINSCATTER_ERR_SYNTAX      198   /* Syntax error */
 #define CBINSCATTER_ERR_SINGULAR    199   /* Singular matrix */
-#define CBINSCATTER_ERR_HDFE        459   /* HDFE solver failed */
+#define CBINSCATTER_ERR_BREAK       1     /* Break during the HDFE projection */
+#define CBINSCATTER_ERR_HDFE        459   /* HDFE projections did not converge */
+#define CBINSCATTER_ERR_NUMERIC     498   /* HDFE projections broke down numerically */
 #define CBINSCATTER_ERR_INVALID     2003  /* Invalid parameter value */
 #define CBINSCATTER_ERR_CAPACITY    503   /* More bins than the result matrix holds */
+
+/* The projection was interrupted or failed: the command must stop with this code */
+static inline int cbinscatter_hdfe_failed(ST_retcode rc)
+{
+    return rc == CBINSCATTER_ERR_BREAK || rc == CBINSCATTER_ERR_HDFE ||
+           rc == CBINSCATTER_ERR_NUMERIC;
+}
 
 #endif /* CBINSCATTER_TYPES_H */

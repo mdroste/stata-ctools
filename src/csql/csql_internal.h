@@ -125,7 +125,9 @@ typedef enum
 
 csql_map csql_map_stata_var(uint16_t type, const char *format, int datetime);
 duckdb_logical_type csql_map_logical(csql_map m);
-/* Store a Stata double z (not missing) into a DuckDB vector slot. */
+/* Store a Stata double z (not missing) into a DuckDB vector slot. *invalid:
+ * 0; 1 for a fractional day or period, 2 for a date DuckDB cannot hold,
+ * neither of them stored. */
 void csql_map_store(csql_map m, void *data, size_t row, double z, int *invalid);
 
 /* ------------------------------------------------------------ context */
@@ -170,7 +172,7 @@ typedef struct csql_ctx
      * the session): results take labels from them after the sources above. */
     csql_source *files;
     csql_source *frames;
-    int no_cancel; /* cleanup statements: do not poll for Break */
+    int no_cancel; /* set-up and cleanup statements: do not poll for Break */
     /* tests: the time (ctools_timer_seconds) from which the call acts as if
      * Break had been pressed; 0 for none. Set from the global
      * CTOOLS_csql_test_break (milliseconds after the call starts). */
@@ -188,6 +190,9 @@ typedef struct csql_ctx
     csql_strl_request *pending;
     int waiting_workers;
     atomic_int cancelled;
+    /* 610 once a .dta file read by this call proved to be damaged or no
+     * Stata dataset; an error of DuckDB's then returns it instead of 198 */
+    atomic_int source_rc;
     int service_ready;
 
     /* worker threads for decoding batches (csql_scan.c) */
@@ -246,6 +251,9 @@ int csql_pq_source(const char *origin, const char *schema, size_t sl, const char
 int csql_dta_register(csql_ctx *ctx);
 /* Unmap every .dta opened by this call (after the database is closed). */
 void csql_dta_close_all(void);
+/* A file name with a leading ~ (alone, or before / or \) replaced by the home
+ * directory, as Stata and DuckDB read it; other names as they are. */
+void csql_home_path(const char *path, char *out, size_t cap);
 
 /* csql_result.c: types stored as they are (others are cast to VARCHAR). */
 int csql_type_supported(duckdb_type t);
@@ -277,11 +285,14 @@ typedef struct
 } csql_copy_stmt;
 /* 1 when sql[start, end) is a COPY ... TO statement (parsed into c). */
 int csql_sql_copy(const char *sql, size_t start, size_t end, csql_copy_stmt *c);
-/* Append text to a growing buffer; 0 or 920. */
+/* Append text to a growing buffer; 0 or 920. After a failure p is NULL and
+ * every further append fails, until csql_buf_free: a text is whole or absent,
+ * so a caller may append without checks and test p at the end. */
 typedef struct
 {
     char *p;
     size_t len, cap;
+    int failed;
 } csql_buf;
 int csql_buf_add(csql_buf *b, const char *text, size_t n);
 int csql_buf_str(csql_buf *b, const char *text);

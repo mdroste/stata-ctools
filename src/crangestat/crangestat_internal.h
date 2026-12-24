@@ -44,7 +44,6 @@
 
 /* Thresholds for optimizations */
 #define CRANGESTAT_RUN_OPT_THRESHOLD 1000    /* Min group size for run optimization */
-#define CRANGESTAT_BATCH_THRESHOLD 100       /* Max group size for batching */
 #define CRANGESTAT_PARALLEL_THRESHOLD 10000  /* Min work for parallelization */
 #define CRANGESTAT_PARALLEL_GROUPS_MIN 8     /* Min groups for cross-group parallelism */
 #define CRANGESTAT_SMALL_GROUP_THRESHOLD 500 /* Max avg group size for cross-group parallelism */

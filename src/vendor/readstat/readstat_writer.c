@@ -37,6 +37,8 @@ readstat_string_ref_t *readstat_string_ref_init(const char *string) {
 
 readstat_writer_t *readstat_writer_init() {
     readstat_writer_t *writer = calloc(1, sizeof(readstat_writer_t));
+    if (writer == NULL) /* ctools */
+        return NULL;
 
     writer->variables = calloc(VARIABLES_INITIAL_CAPACITY, sizeof(readstat_variable_t *));
     writer->variables_capacity = VARIABLES_INITIAL_CAPACITY;
@@ -49,6 +51,11 @@ readstat_writer_t *readstat_writer_init() {
 
     writer->string_refs = calloc(STRING_REFS_INITIAL_CAPACITY, sizeof(readstat_string_ref_t *));
     writer->string_refs_capacity = STRING_REFS_INITIAL_CAPACITY;
+
+    if (!writer->variables || !writer->label_sets || !writer->notes || !writer->string_refs) { /* ctools */
+        readstat_writer_free(writer);
+        return NULL;
+    }
 
     writer->timestamp = time(NULL);
     writer->is_64bit = 1;
@@ -75,23 +82,35 @@ static void readstat_label_set_free(readstat_label_set_t *label_set) {
     free(label_set);
 }
 
-static void readstat_copy_label(readstat_value_label_t *value_label, const char *label) {
+/* ctools: 0 when out of memory */
+static int readstat_copy_label(readstat_value_label_t *value_label, const char *label) {
     if (label && strlen(label)) {
-        value_label->label_len = strlen(label);
-        value_label->label = malloc(value_label->label_len);
-        memcpy(value_label->label, label, value_label->label_len);
+        size_t len = strlen(label);
+        if ((value_label->label = malloc(len)) == NULL)
+            return 0;
+        value_label->label_len = len;
+        memcpy(value_label->label, label, len);
     }
+    return 1;
 }
 
+/* ctools: NULL when out of memory, which also marks the set, so that
+ * readstat_begin_writing_data() refuses to write it without the label */
 static readstat_value_label_t *readstat_add_value_label(readstat_label_set_t *label_set, const char *label) {
     if (label_set->value_labels_count == label_set->value_labels_capacity) {
+        readstat_value_label_t *grown = realloc(label_set->value_labels,
+                2 * label_set->value_labels_capacity * sizeof(readstat_value_label_t));
+        if (grown == NULL) {
+            label_set->ctools_failed = 1;
+            return NULL;
+        }
+        label_set->value_labels = grown;
         label_set->value_labels_capacity *= 2;
-        label_set->value_labels = realloc(label_set->value_labels, 
-                label_set->value_labels_capacity * sizeof(readstat_value_label_t));
     }
     readstat_value_label_t *new_value_label = &label_set->value_labels[label_set->value_labels_count++];
     memset(new_value_label, 0, sizeof(readstat_value_label_t));
-    readstat_copy_label(new_value_label, label);
+    if (!readstat_copy_label(new_value_label, label))
+        label_set->ctools_failed = 1;
     return new_value_label;
 }
 
@@ -121,6 +140,11 @@ static readstat_error_t readstat_begin_writing_data(readstat_writer_t *writer) {
     size_t row_len = 0;
     int i;
 
+    for (i=0; i<writer->label_sets_count; i++) { /* ctools */
+        if (writer->label_sets[i]->ctools_failed)
+            return READSTAT_ERROR_MALLOC;
+    }
+
     retval = readstat_validate_metadata(writer);
     if (retval != READSTAT_OK)
         goto cleanup;
@@ -140,6 +164,10 @@ static readstat_error_t readstat_begin_writing_data(readstat_writer_t *writer) {
     }
     writer->row_len = row_len;
     writer->row = malloc(writer->row_len);
+    if (writer->row == NULL && writer->row_len) { /* ctools */
+        retval = READSTAT_ERROR_MALLOC;
+        goto cleanup;
+    }
     if (writer->callbacks.begin_data) {
         retval = writer->callbacks.begin_data(writer);
     }
@@ -235,6 +263,8 @@ readstat_error_t readstat_write_line_padding(readstat_writer_t *writer, char pad
     readstat_error_t error = READSTAT_OK;
     ssize_t bytes_left_in_line = line_len - (writer->bytes_written % (line_len + line_sep_len));
     char *bytes = malloc(bytes_left_in_line);
+    if (bytes == NULL && bytes_left_in_line) /* ctools */
+        return READSTAT_ERROR_MALLOC;
     memset(bytes, pad, bytes_left_in_line);
 
     if ((error = readstat_write_bytes(writer, bytes, bytes_left_in_line)) != READSTAT_OK)
@@ -259,6 +289,8 @@ static readstat_error_t readstat_write_repeated_byte(readstat_writer_t *writer, 
         return READSTAT_OK;
 
     char *zeros = malloc(len);
+    if (zeros == NULL) /* ctools */
+        return READSTAT_ERROR_MALLOC;
 
     memset(zeros, byte, len);
     readstat_error_t error = readstat_write_bytes(writer, zeros, len);
@@ -292,11 +324,16 @@ readstat_error_t readstat_write_space_padded_string(readstat_writer_t *writer, c
 
 readstat_label_set_t *readstat_add_label_set(readstat_writer_t *writer, readstat_type_t type, const char *name) {
     if (writer->label_sets_count == writer->label_sets_capacity) {
+        readstat_label_set_t **grown = realloc(writer->label_sets, /* ctools */
+                2 * writer->label_sets_capacity * sizeof(readstat_label_set_t *));
+        if (grown == NULL)
+            return NULL;
+        writer->label_sets = grown;
         writer->label_sets_capacity *= 2;
-        writer->label_sets = realloc(writer->label_sets, 
-                writer->label_sets_capacity * sizeof(readstat_label_set_t *));
     }
     readstat_label_set_t *new_label_set = calloc(1, sizeof(readstat_label_set_t));
+    if (new_label_set == NULL) /* ctools */
+        return NULL;
     
     writer->label_sets[writer->label_sets_count++] = new_label_set;
 
@@ -308,6 +345,11 @@ readstat_label_set_t *readstat_add_label_set(readstat_writer_t *writer, readstat
 
     new_label_set->variables = calloc(LABEL_SET_VARIABLES_INITIAL_CAPACITY, sizeof(readstat_variable_t *));
     new_label_set->variables_capacity = LABEL_SET_VARIABLES_INITIAL_CAPACITY;
+
+    if (!new_label_set->value_labels || !new_label_set->variables) { /* ctools: the writer frees the set */
+        new_label_set->ctools_failed = 1;
+        return NULL;
+    }
 
     return new_label_set;
 }
@@ -341,37 +383,53 @@ readstat_variable_t *readstat_get_label_set_variable(readstat_label_set_t *label
 
 void readstat_label_double_value(readstat_label_set_t *label_set, double value, const char *label) {
     readstat_value_label_t *new_value_label = readstat_add_value_label(label_set, label);
+    if (new_value_label == NULL) /* ctools */
+        return;
     new_value_label->double_key = value;
     new_value_label->int32_key = value;
 }
 
 void readstat_label_int32_value(readstat_label_set_t *label_set, int32_t value, const char *label) {
     readstat_value_label_t *new_value_label = readstat_add_value_label(label_set, label);
+    if (new_value_label == NULL) /* ctools */
+        return;
     new_value_label->double_key = value;
     new_value_label->int32_key = value;
 }
 
 void readstat_label_string_value(readstat_label_set_t *label_set, const char *value, const char *label) {
     readstat_value_label_t *new_value_label = readstat_add_value_label(label_set, label);
+    if (new_value_label == NULL) /* ctools */
+        return;
     if (value && strlen(value)) {
+        if ((new_value_label->string_key = malloc(strlen(value))) == NULL) { /* ctools */
+            label_set->ctools_failed = 1;
+            return;
+        }
         new_value_label->string_key_len = strlen(value);
-        new_value_label->string_key = malloc(new_value_label->string_key_len);
         memcpy(new_value_label->string_key, value, new_value_label->string_key_len);
     }
 }
 
 void readstat_label_tagged_value(readstat_label_set_t *label_set, char tag, const char *label) {
     readstat_value_label_t *new_value_label = readstat_add_value_label(label_set, label);
+    if (new_value_label == NULL) /* ctools */
+        return;
     new_value_label->tag = tag;
 }
 
 readstat_variable_t *readstat_add_variable(readstat_writer_t *writer, const char *name, readstat_type_t type, size_t width) {
     if (writer->variables_count == writer->variables_capacity) {
+        readstat_variable_t **grown = realloc(writer->variables, /* ctools */
+                2 * writer->variables_capacity * sizeof(readstat_variable_t *));
+        if (grown == NULL)
+            return NULL;
+        writer->variables = grown;
         writer->variables_capacity *= 2;
-        writer->variables = realloc(writer->variables,
-                writer->variables_capacity * sizeof(readstat_variable_t *));
     }
     readstat_variable_t *new_variable = calloc(1, sizeof(readstat_variable_t));
+    if (new_variable == NULL) /* ctools */
+        return NULL;
 
     new_variable->index = writer->variables_count++;
     
@@ -452,9 +510,14 @@ void readstat_variable_set_label_set(readstat_variable_t *variable, readstat_lab
     variable->label_set = label_set;
     if (label_set) {
         if (label_set->variables_count == label_set->variables_capacity) {
+            void *grown = realloc(label_set->variables, /* ctools */
+                    2 * label_set->variables_capacity * sizeof(readstat_variable_t *));
+            if (grown == NULL) {
+                label_set->ctools_failed = 1;
+                return;
+            }
+            label_set->variables = grown;
             label_set->variables_capacity *= 2;
-            label_set->variables = realloc(label_set->variables,
-                    label_set->variables_capacity * sizeof(readstat_variable_t *));
         }
         ((readstat_variable_t **)label_set->variables)[label_set->variables_count++] = variable;
     }
@@ -535,6 +598,8 @@ readstat_error_t readstat_begin_row(readstat_writer_t *writer) {
 
     if (writer->current_row == 0)
         retval = readstat_begin_writing_data(writer);
+    if (retval != READSTAT_OK) /* ctools: there may be no row */
+        return retval;
 
     memset(writer->row, '\0', writer->row_len);
     return retval;

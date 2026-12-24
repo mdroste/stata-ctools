@@ -79,9 +79,7 @@ def documentation_errors():
                 table_width = None
 
     helps = {p.stem: p.read_text(encoding="utf-8") for p in (ROOT / "build").glob("*.sthlp")}
-    markers = {
-        name: set(re.findall(r"\{marker ([^}]+)\}", text)) for name, text in helps.items()
-    }
+    markers = {name: set(re.findall(r"\{marker ([^}]+)\}", text)) for name, text in helps.items()}
     public = set(helps) - {"ctools"}
     index = (ROOT / "docs/README.md").read_text(encoding="utf-8")
     for command in sorted(public):
@@ -95,14 +93,19 @@ def documentation_errors():
                 r'\{viewerjumpto "[^"]+" "[^"]+"\}\{\.\.\.\}', line
             ):
                 errors.append(f"build/{name}.sthlp:{number}: malformed navigation entry")
+        # Stata prints these directives as typed, or drops the colon
+        for match in re.finditer(r"\{opt(?:h|a|o)? ([^{}]*)\}", text):
+            place = f"build/{name}.sthlp:{text.count(chr(10), 0, match.start()) + 1}"
+            if match[1].count("(") != match[1].count(")"):
+                errors.append(f"{place}: unbalanced parentheses in {match[0]}; use {{cmd:...}}")
+            elif re.fullmatch(r"[1mn_]:[1mn_].*", match[1]):
+                errors.append(f"{place}: {match[0]} loses its colon; use {{cmd:...}}")
         if text.count("{") != text.count("}"):
             errors.append(f"build/{name}.sthlp: unbalanced SMCL braces")
         declared = re.findall(r"\{marker ([^}]+)\}", text)
         if len(declared) != len(set(declared)):
             errors.append(f"build/{name}.sthlp: duplicate markers")
-        jumps = re.findall(
-            r'(?:\{helpb?\s+|\{viewerjumpto\s+"[^"]+"\s+")(\w+)##([^}:\s"]+)', text
-        )
+        jumps = re.findall(r'(?:\{helpb?\s+|\{viewerjumpto\s+"[^"]+"\s+")(\w+)##([^}:\s"]+)', text)
         for target, anchor in jumps:
             if target in helps and anchor not in markers[target]:
                 errors.append(f"build/{name}.sthlp: missing help target {target}##{anchor}")
@@ -112,4 +115,84 @@ def documentation_errors():
                     errors.append(f"build/{name}.sthlp: missing {required} marker")
                 if f'"{name}##{required}"' not in text:
                     errors.append(f"build/{name}.sthlp: missing {required} navigation")
+    return errors + guide_errors() + option_errors(helps)
+
+
+# Results on one machine go stale; the published ones are in docs/benchmarks.
+# cfuzzyjoin's table is itself the published copy (docs/performance/README.md).
+MACHINE = re.compile(
+    r"\b(Ryzen|9950X|Threadripper|Xeon|(?:Apple )?M\d (?:Pro|Max|Ultra)|Core i\d)\b"
+)
+SPEEDUPS = re.compile(r"^\|.*\|\s*(?:Speedup|Times as fast)\b", re.I)
+FENCES = {"stata", "stata template", "text", "sh", "sql", "", "mata", "python", "powershell"}
+
+
+def guide_errors():
+    errors = []
+    for path in sorted((ROOT / "docs/commands").glob("*.md")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        fenced = False
+        for number, line in enumerate(lines, 1):
+            place = f"docs/commands/{path.name}:{number}"
+            if line.startswith("```"):
+                if not fenced and line[3:].strip() not in FENCES:
+                    errors.append(f"{place}: unknown fence {line}; see docs/development/STYLE.md")
+                fenced = not fenced
+            if path.stem != "cfuzzyjoin" and (MACHINE.search(line) or SPEEDUPS.search(line)):
+                errors.append(f"{place}: link to the published timings instead of copying them")
+    return errors
+
+
+# Options that a help file leaves out on purpose: internal (the wrapper passes them to itself),
+# accepted only to be refused, or a spelling Stata's own command accepts without documenting it
+HIDDEN = {
+    "cdistinct": {"sort2"},
+    "cfuzzyjoin": {"byvars"},
+    "cimport": {"allstringfmt", "firsttab"},
+    "civreghdfe": {
+        "civrerun",
+        "civcollin",
+        "civecollin",
+        "civdups",
+        "civnofv",
+        "civinstd",
+        "civinexog",
+        "civexexog",
+        "civaux",
+    },
+    "clogistic": {"grouped"},
+    "cprobit": {"grouped"},
+    "cppmlhdfe_p": {"cooksd", "hat"},
+    "creghdfe": {"group_id", "individual_id"},
+    "cregress": {"bstrap", "jacknife", "jknife"},
+    "cregress_p": {"leverage", "nooffset"},
+}
+# Two subcommands spell the option differently; the help shows the shorter form where it applies
+SHORTER = {("cbsample", "weight"), ("cexport", "vallabfile"), ("cimport", "sheet")}
+
+
+def option_errors(helps):
+    """Every option an ado file parses is in its help, with no abbreviation the parser rejects."""
+    from tests import options
+
+    errors = []
+    for command, declared in options.inventory().items():
+        page = command.removesuffix("_p")
+        text = helps.get(page, "")
+        shown = re.sub(
+            r"\{[a-z]+[ :]([^{}]*)\}", lambda m: f" {m[1].replace(':', '')} ", text
+        ).lower()
+        words = set(re.findall(r"\w+", shown))
+        for option, spelling in declared.items():
+            if option not in words and option not in HIDDEN.get(command, ()):
+                errors.append(f"build/{page}.sthlp: option {spelling} is not documented")
+            capitals = [i for i, c in enumerate(spelling) if c.isupper()]
+            shortest = capitals[-1] + 1 if capitals else len(spelling)
+            for match in re.finditer(r"\{(?:opth?|cmdab)[ :]+([A-Za-z_]\w*):(\w+)", text):
+                if (match[1] + match[2]).lower() == option and len(match[1]) < shortest:
+                    if (command, option) not in SHORTER:
+                        errors.append(
+                            f"build/{page}.sthlp: {match[1]} is not accepted for {option}"
+                            f" (minimum {spelling[:shortest].lower()})"
+                        )
     return errors

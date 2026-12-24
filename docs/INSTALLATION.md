@@ -5,9 +5,8 @@
 ctools requires Stata 14.1 or later (plugin interface 3.0) on macOS 11 or later (Apple Silicon or Intel), Windows 10 or later (x86-64), or x86-64 Linux with glibc 2.17 or later (RHEL/CentOS 7 and newer). The OpenMP runtime is built into the plugin. See the [platform requirements](development/PLATFORMS.md) for details.
 
 The plugin supports at most 2,147,483,647 (2^31−1) observations. On larger
-datasets, `cdecode`, `cgenerate`, `creplace`, `ctsfill` and `cappend` can use Stata's own
-commands.
-See `help ctools` and each command's help for input and output limits.
+datasets some commands use Stata's own; see
+[observation limits](COMPATIBILITY.md#observation-limits).
 
 `csql` also requires a DuckDB shared library; `csql, install` downloads it.
 Its Linux requirements are higher than the plugin's baseline. See
@@ -30,7 +29,13 @@ Choose an installation source:
 net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
 ```
 
+`main` can be ahead of the latest release, and between releases its ado files can
+be newer than its plugins. For exactly the latest release, use the ZIP, or type
+`ctools, update` once ctools is installed.
+
 ### Updating an installation
+
+`ctools, version` shows the versions of the installed ado files and plugin.
 
 On Windows, restart Stata and run `ctools, update` before any other ctools
 command. Windows cannot replace a loaded plugin. If installation is needed
@@ -58,14 +63,14 @@ Alternatively, run `net install ctools, from("/absolute/path/to/extracted/archiv
 From a source checkout, verify the extracted package with
 `python3 -m tests.repo.checks package /path/to/extracted/archive --integrity`.
 
-GitHub Actions runs, including those for development branches and pull
-requests, keep the install ZIP in the `ctools-<version>` artifact; the
+GitHub Actions runs on `main`, `dev`, `develop` and pull requests to them keep the install ZIP in the `ctools-<version>` artifact; the
 downloaded artifact is a ZIP that contains it. Pull-request builds have
 unsigned Windows plugins and Mac plugins without Developer ID signing or
 notarization.
 
-A source checkout's `build/` is not necessarily an installable distribution: it
-may contain only the locally compiled binary. After building from source, use
+A source checkout's `build/` is not necessarily consistent: a local build
+replaces one of the four plugins, and the committed plugins can be older than the
+ado files. After building from source, use
 `make package BUILD_REVISION=<revision> PACKAGE_DIR=dist/ctools-<revision>` to
 produce a complete package for the host platform. Install from that staged
 directory. `BUILD_INFO.json` in that directory records the version, date,
@@ -122,11 +127,10 @@ Stata's plugin loader; the command exits with the loader's return code.
 
 ## Building from Source Files
 
-`ctools, version` reports version information for the installed ado files and plugin.
-
-
-Release packages include compiled plugins. To build from source, follow
-the [platform instructions](development/PLATFORMS.md).
+Release packages include compiled plugins. To build from source, install the
+[build tools for your platform](development/PLATFORMS.md#build-tools) and run
+`make`. On a Mac, `make` stops when Homebrew's `libomp` targets a newer macOS
+than 11; see [OpenMP on macOS](development/PLATFORMS.md#macos-runtime-build).
 
 ```bash
 make              # Build for current platform

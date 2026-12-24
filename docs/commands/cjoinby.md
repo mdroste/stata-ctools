@@ -36,7 +36,7 @@ observations. The result replaces the data in memory.
 
 ## Syntax
 
-```stata
+```text
 cjoinby [varlist] using filename [, unmatched(none|both|master|using) update replace ///
     _merge(varname) nolabel threads(#) verbose snapshot fast compat(joinby)]
 ```
@@ -62,16 +62,20 @@ be `strL`.
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the join; also sets `r(time)` |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
-| `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined |
+| `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined. Before Stata 16 it has no effect: `cjoinby` always uses `preserve` |
+| `compat(joinby)` | Run Stata's `joinby`; see [Differences from joinby](#differences-from-joinby). Not allowed with `snapshot` or `fast` |
 
 The words of `unmatched()` may be abbreviated. As in `joinby`, the `_merge`
-variable is created only when `unmatched()` or `_merge()` is specified.
+variable is created only with `unmatched(master)`, `unmatched(using)`,
+`unmatched(both)` or `_merge()`.
 
 ## Examples
 
-```stata
+These are templates for your own datasets. Load the master before each join.
+[Quick start](#quick-start) creates its own data.
+
+```stata template
 * Every child with every parent of the same family
-use child, clear
 cjoinby family_id using parent.dta
 
 * Keep the observations without a match and mark the source
@@ -95,8 +99,9 @@ order of the observations in the using file, and the master observations keep
 their order. Observations kept from the using file only come after them, in
 key order. When the master is sorted, the result is sorted the same way, as
 with `joinby`; using-only observations are placed by their values of the sort
-variables, after the master observations they tie with. A using-only observation holds its key values and
-missing values in the master's other variables.
+variables, after the master observations they tie with. If `update` changes a
+sort variable, the result is sorted by its new values. A using-only observation
+holds its key values and missing values in the master's other variables.
 
 `joinby` leaves tied observations in an order that depends on
 `set sortseed`. `cjoinby`'s order is the same on every run and for every
@@ -183,33 +188,8 @@ variable, plus 8 bytes per master observation. With `fast`, the copy of the
 master observations is freed right after the join instead of being kept for a
 rollback.
 
-The speedup in the README comes from the benchmark profile, which joins the
-profile's 20-variable data at 1M, 10M and 25M observations with a small using
-file: see the [published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md#compare-pairwise-joins).
-
-The table below is a separate set of timings on the same machine (Ryzen 9
-9950X, StataNow 19.5 MP, 16 threads) for joins of two large files: master and
-using data with five variables each, best of three runs for `cjoinby`:
-
-| Join | Master × using → output | `joinby` | `cjoinby` | Speedup |
-|------|------------------------|---------:|----------:|--------:|
-| Integer key, many-to-many | 1M × 1M → 3.0M | 4.0 s | 0.09 s | 47× |
-| … `unmatched(both)` | 1M × 1M → 3.3M | 4.9 s | 0.09 s | 57× |
-| … sorted master | 1M × 1M → 3.0M | 3.8 s | 0.09 s | 45× |
-| … sorted master, `unmatched(both)` | 1M × 1M → 3.3M | 4.8 s | 0.08 s | 63× |
-| `str12` key, many-to-many | 1M × 1M → 3.0M | 5.6 s | 0.10 s | 57× |
-| Non-integer `double` key | 1M × 1M → 3.0M | 4.2 s | 0.10 s | 43× |
-| Lookup (unique using keys), `unmatched(master)` | 1M × 1M → 1.0M | 2.2 s | 0.05 s | 47× |
-| Lookup, matches only | 1M × 1M → 0.8M | 2.0 s | 0.06 s | 36× |
-| Integer key, many-to-many | 10M × 10M → 30.0M | 41 s | 0.82 s | 50× |
-| … `unmatched(both)` | 10M × 10M → 33.1M | 51 s | 0.79 s | 64× |
-| … sorted master | 10M × 10M → 30.0M | 46 s | 0.66 s | 70× |
-| … sorted master, `unmatched(both)` | 10M × 10M → 33.1M | 51 s | 0.75 s | 68× |
-| `str12` key, many-to-many | 10M × 10M → 30.0M | 85 s | 1.2 s | 72× |
-| Non-integer `double` key | 10M × 10M → 30.0M | 53 s | 0.99 s | 53× |
-| Lookup (unique using keys), `unmatched(master)` | 10M × 10M → 10.0M | 30 s | 0.65 s | 46× |
-| Lookup, matches only | 10M × 10M → 8.3M | 28 s | 0.61 s | 46× |
-
-For a join this size, reading the using file and adding the new observations
-in Stata take about as long as the plugin's own work.
+The [README benchmark profile](../benchmarks/readme_profile/results.md) joins its 20-variable data with a
+small using file; see
+[how it is run](../performance/README.md#compare-pairwise-joins). When both files are large, reading
+the using file and adding the new observations in Stata take about as long as
+the plugin's own work.

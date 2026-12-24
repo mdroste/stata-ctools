@@ -1,7 +1,7 @@
 # cdistinct
 
 Report the number of observations and distinct values for each variable,
-using the syntax, table, messages, and saved results of `distinct` by Gary
+using the syntax, table, messages, and stored results of `distinct` by Gary
 Longton and Nicholas J. Cox.
 
 `cdistinct` is pinned to `distinct` 1.4.3 (September 3, 2023), published in the
@@ -19,7 +19,7 @@ cdistinct rep78 foreign, joint
 
 ## Syntax
 
-```stata
+```text
 cdistinct [varlist] [if] [in] [, missing abbrev(#) joint minimum(#) maximum(#)
     sort(specification) width(#) compat(distinct) verbose threads(#)]
 ```
@@ -48,7 +48,7 @@ distinct values in a table and switches to sorting if that table fills.
 Counts are exact, and values and observation order are preserved.
 strL values of any length, and binary ones, are counted exactly: values the plugin cannot read (over 2,045 bytes, or binary) are counted through their ranks in Stata's sort order.
 
-## Saved results
+## Stored results
 
 | Result | Meaning |
 |---|---|
@@ -86,11 +86,11 @@ across variables, use the default or generate a marker such as
 ## Examples
 
 ```stata
-cdistinct firm year
-cdistinct firm year, joint missing
+sysuse auto, clear
+cdistinct foreign rep78, joint missing
 cdistinct, sort(distinct descending)
 cdistinct, maximum(10) sort(alpha)
-bysort industry: cdistinct firm
+bysort foreign: cdistinct rep78
 ```
 
 See `help cdistinct` in Stata.

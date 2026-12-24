@@ -207,19 +207,40 @@ def package_packages():
             (staged / "cppmlhdfe_p.ado").unlink()
             assert packaging.check_package(staged)
         # One file over net install's limit (r(640) "package file too long")
-        # is a manifest error, even when every file is present.
-        staged = packaging.stage(source, directory / "stage-limit", ["mac_arm"], "test-only")
+        # is a manifest error, even when every file is present. The f lines
+        # and one platform's g lines count, not the other platforms' lines.
+        staged = packaging.stage(
+            source, directory / "stage-limit", list(packaging.PLATFORMS), "test-only"
+        )
         manifest = staged / "ctools.pkg"
-        listed = sum(line.startswith("f ") for line in manifest.read_text().splitlines())
+        lines = manifest.read_text().splitlines()
+        listed = sum(line.startswith("f ") for line in lines) + 2
         limit = package_contract.NET_INSTALL_MAX_FILES
         assert listed <= limit, (listed, limit)
         fillers = [f"_ctools_fill{i}.ado" for i in range(limit + 1 - listed)]
         for name in fillers:
             (staged / name).write_text("program define _ctools_fill\nend\n")
-        with manifest.open("a") as handle:
-            handle.write("".join(f"f {name}\n" for name in fillers))
+        manifest.write_text("\n".join([*lines, *(f"f {name}" for name in fillers)]) + "\n")
         errors = packaging.check_package(staged)
         assert any("net install takes at most" in error for error in errors), errors
+        (staged / fillers[-1]).unlink()
+        manifest.write_text("\n".join([*lines, *(f"f {name}" for name in fillers[:-1])]) + "\n")
+        assert not packaging.check_package(staged)
+        for name in fillers[:-1]:
+            (staged / name).unlink()
+        # Each plugin has a g line for every name net gives its platform, and no f line.
+        windows = "g WIN64A ctools_windows.plugin"
+        assert windows in lines
+        for changed, message in (
+            ([line for line in lines if line != windows], "ctools_windows.plugin: g lines for"),
+            ([line.replace("g WIN64A ", "g WIN65 ") for line in lines], "ctools_windows.plugin: g lines for"),
+            ([line.replace("g LINUX64 ", "f ") for line in lines], "plugin on an f line"),
+            ([*lines, windows], "duplicate manifest entries"),
+            ([line.replace("f csort.ado", "g WIN64 csort.ado") for line in lines], "only plugins take"),
+        ):
+            manifest.write_text("\n".join(changed) + "\n")
+            errors = packaging.check_package(staged)
+            assert any(message in error for error in errors), (message, errors)
         (source / "ctools_linux.plugin").unlink()
         with pytest.raises(ValueError):
             packaging.stage(source, directory / "bad", list(packaging.PLATFORMS), "test-only")
@@ -445,7 +466,7 @@ def docs_main(argv=None):
         elif Path(name).suffix in docs_ARTIFACTS:
             errors.append(f"{name}: run artifact; keep drivers in tests/ and output in temp/")
         elif name.startswith("docs/benchmarks/") and not name.startswith(docs_BENCHMARKS):
-            errors.append(f"{name}: not regenerated evidence; see docs/development/README.md")
+            errors.append(f"{name}: not regenerated evidence; see docs/development/STYLE.md")
     if errors:
         raise SystemExit("\n".join(errors))
     from tests.repo.check_docs import documentation_errors
@@ -454,6 +475,14 @@ def docs_main(argv=None):
     if errors:
         raise SystemExit("\n".join(errors))
     print(f"docs tree checked ({len(files)} files)")
+
+
+def docs_generated():
+    """The generated pages, credits and copies are current."""
+    for script in ("sync_release", "sync_architecture", "sync_attribution"):
+        subprocess.run(
+            [sys.executable, str(ROOT / f"scripts/{script}.py"), "--check"], cwd=ROOT, check=True
+        )
 
 
 # The runner executes many named cases in one Stata session, so a case that
@@ -759,6 +788,8 @@ CHECKS = [
     ("options", "tests.repo.check_runner", "options_main"),
     ("benchmark.evidence", "tests.repo.check_runner", "test_performance"),
     ("docs", "tests.repo.checks", "docs_main"),
+    ("docs.names", "tests.repo.check_names", "names_main"),
+    ("docs.generated", "tests.repo.checks", "docs_generated"),
     ("seeds", "tests.repo.checks", "seeds_main"),
 ]
 

@@ -233,11 +233,8 @@ typedef struct
 
 /* The number of decomposition columns for the statistics of plan */
 size_t ci_decomp_columns(const ci_plan *plan);
-void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *out);
-
-/* GE(alpha) of a distribution with relative values r and population shares
- * v (sum v r = 1): the between-group term */
-double ci_ge_between(double alpha, const double *v, const double *r, size_t K);
+/* STATA_OK, or STATA_ERR_MEMORY with nothing usable in out */
+stata_retcode ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *out);
 
 /* ---------------------------------------------------------------------------
    Shared helpers

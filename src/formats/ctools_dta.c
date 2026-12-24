@@ -350,6 +350,7 @@ static int dta_name_ok(const char *s)
 
 static int dta_text_ok(const char *s, size_t max) { return !s || strlen(s) <= max; }
 
+/* A string format ends in s; so may a datetime format (%tcHH:MM:SS.sss) */
 static int dta_format_ok(const char *f, int string)
 {
     if (!f) return 1;
@@ -357,7 +358,8 @@ static int dta_format_ok(const char *f, int string)
     if (n < 2 || n > 56 || f[0] != '%') return 0;
     for (size_t i = 0; i < n; i++)
         if ((unsigned char)f[i] < 0x20 || (unsigned char)f[i] > 0x7e) return 0;
-    return string ? f[n - 1] == 's' : f[n - 1] != 's';
+    const char kind = f[1] == '-' ? f[2] : f[1];
+    return string ? f[n - 1] == 's' && kind != 't' : f[n - 1] != 's' || kind == 't';
 }
 
 static int dta_cmp_str(const void *a, const void *b)

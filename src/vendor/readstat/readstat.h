@@ -178,6 +178,7 @@ typedef struct readstat_label_set_s {
     void                       *variables;
     long                        variables_count;
     long                        variables_capacity;
+    int                         ctools_failed; /* ctools: an allocation for the set failed */
 } readstat_label_set_t;
 
 typedef struct readstat_missingness_s {

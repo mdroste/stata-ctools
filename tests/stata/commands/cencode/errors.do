@@ -35,5 +35,19 @@ capture noisily {
 }
 if _rc test_fail "A15 encoding failure and empty data contracts" "r(`=_rc')"
 else test_pass "A15 encoding failure and empty data contracts"
+* No internal scalar stays in the session
+capture noisily {
+    clear
+    set obs 3
+    gen str2 a = "a" + string(_n)
+    cencode a, gen(b)
+    local left : all scalars "_cencode_*"
+    assert "`left'" == ""
+    capture cencode a, gen(b)
+    local left : all scalars "_cencode_*"
+    assert "`left'" == ""
+}
+if _rc test_fail "cencode leaves no internal scalars" "r(`=_rc')"
+else test_pass "cencode leaves no internal scalars"
 print_summary "errors"
     global CTOOLS_TEST_COMPLETE "checks"

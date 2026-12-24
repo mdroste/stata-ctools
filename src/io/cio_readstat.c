@@ -35,6 +35,69 @@ int cio_metadata_cb(readstat_metadata_t *m, void *ctx)
     return READSTAT_HANDLER_OK;
 }
 
+/* Date and time formats of SPSS variables: native picks one by name, width and
+ * decimals. A width it does not list leaves %10.0g, though the value of every
+ * name but MOYR, QYR and WKYR is still converted to Stata milliseconds. */
+static int cio_spss_date_format(cio_column *c, const char *code, int width, int decimals)
+{
+    enum { ANY = -1, NOT2 = -2 };
+    static const struct { const char *code; int width, decimals; const char *format; } formats[] = {
+        {"ADATE", 8, ANY, "%tcNN/DD/YY"}, {"ADATE", 10, ANY, "%tcNN/DD/CCYY"},
+        {"EDATE", 8, ANY, "%tcDD.NN.YY"}, {"EDATE", 10, ANY, "%tcDD.NN.CCYY"},
+        {"SDATE", 8, ANY, "%tcYY/NN/DD"}, {"SDATE", 10, ANY, "%tcCCYY/NN/DD"},
+        {"JDATE", 5, ANY, "%tcYYJJJ"}, {"JDATE", 7, ANY, "%tcCCYYJJJ"},
+        {"MOYR", 6, ANY, "%tcMon_YY"}, {"MOYR", 8, ANY, "%tcMon_CCYY"},
+        {"QYR", 6, ANY, "%tcq_!Q_YY"}, {"QYR", 8, ANY, "%tcq_!Q_CCYY"},
+        {"WKYR", 8, ANY, "%tcww_!W!K_YY"}, {"WKYR", 10, ANY, "%tcww_!W!K_CCYY"},
+        {"DATETIME", 16, ANY, "%tcCCYY-NN-DD_HH:MM"},
+        {"DATETIME", 17, ANY, "%tcdd-Mon-CCYY_HH:MM"},
+        {"DATETIME", 19, ANY, "%tcCCYY-NN-DD_HH:MM:SS"},
+        {"DATETIME", 20, ANY, "%tcdd-Mon-CCYY_HH:MM:SS"},
+        {"DATETIME", 22, 2, "%tcCCYY-NN-DD_HH:MM:SS.ss"},
+        {"DATETIME", 23, 2, "%tcdd-Mon-CCYY_HH:MM:SS.ss"},
+        {"DTIME", 9, ANY, "%tcjjj_HH:MM"}, {"DTIME", 12, ANY, "%tcjjj_HH:MM:SS"},
+        {"DTIME", 15, 2, "%tcjjj_HH:MM:SS.ss"}};
+    /* The formats shared by TIME, MTIME, DTIME and DATETIME */
+    static const struct { int width, decimals; const char *format; } times[] = {
+        {5, ANY, "%tcmm:SS"}, {8, NOT2, "%tchH:MM:SS"},
+        {8, 2, "%tcmm:SS.ss"}, {11, 2, "%tchH:MM:SS.ss"}};
+#define CIO_FORMAT_FITS(f) ((f).width == width && ((f).decimals == ANY || \
+        ((f).decimals == NOT2 ? decimals != 2 : (f).decimals == decimals)))
+    const char *found = NULL;
+    int known = 0;
+    for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); i++)
+        if (!strcmp(code, formats[i].code))
+        {
+            known = 1;
+            if (CIO_FORMAT_FITS(formats[i]))
+                found = formats[i].format;
+        }
+    const int period = !strcmp(code, "MOYR") || !strcmp(code, "QYR") || !strcmp(code, "WKYR");
+    const int timed = !strcmp(code, "TIME") || !strcmp(code, "MTIME") || !strcmp(code, "DTIME") ||
+                      !strcmp(code, "DATETIME");
+    if (timed)
+    {
+        known = 1;
+        for (size_t i = 0; i < sizeof(times) / sizeof(*times) && !found; i++)
+            if (CIO_FORMAT_FITS(times[i]))
+                found = times[i].format;
+    }
+    else if (!strcmp(code, "DATE") || (known && !period && !found))
+    {
+        /* Widths 9 and 11 are DATE's, whatever the date's own order */
+        known = 1;
+        found = width == 9 ? "%tcDD-Mon-YY" : width == 11 ? "%tcDD-Mon-CCYY" : NULL;
+    }
+#undef CIO_FORMAT_FITS
+    if (!known)
+        return 0;
+    if (found || !period)
+        c->date_kind = !strcmp(code, "DTIME") ? 3 : 2;
+    if (found)
+        cio_copy_text(c->format, sizeof(c->format), found);
+    return 1;
+}
+
 void cio_import_format(cio_column *c, const char *kind)
 {
     const char *f = c->source_format;
@@ -60,37 +123,9 @@ void cio_import_format(cio_column *c, const char *kind)
         code[k] = 0;
         if (sscanf(f + k, "%d.%d", &width, &decimals) < 1)
             width = 9;
-        const char *datefmt = !strcmp(code, "DATE")    ? "%tcDD-Mon-CCYY"
-                              : !strcmp(code, "ADATE") ? "%tcNN/DD/CCYY"
-                              : !strcmp(code, "EDATE") ? "%tcDD.NN.CCYY"
-                              : !strcmp(code, "SDATE") ? "%tcCCYY/NN/DD"
-                              : !strcmp(code, "JDATE") ? "%tcCCYYJJJ"
-                              : !strcmp(code, "MOYR")  ? "%tcMon_CCYY"
-                              : !strcmp(code, "QYR")   ? "%tcq_!Q_CCYY"
-                              : !strcmp(code, "WKYR")  ? "%tcww_!W!K_CCYY"
-                                                       : NULL;
-        if (datefmt)
-        {
-            c->date_kind = 2;
-            cio_copy_text(c->format, sizeof(c->format), datefmt);
-        }
-        else if (!strcmp(code, "DATETIME"))
-        {
-            c->date_kind = 2;
-            cio_copy_text(c->format, sizeof(c->format), "%tcdd-Mon-CCYY_HH:MM:SS.ss");
-        }
-        else if (!strcmp(code, "TIME"))
-        {
-            /* Native converts SPSS TIME using the calendar epoch, but its
-               invalid generated display format leaves the numeric default. */
-            c->date_kind = 2;
-        }
-        else if (!strcmp(code, "DTIME"))
-        {
-            c->date_kind = 3;
-            cio_copy_text(c->format, sizeof(c->format), "%tcjjj_HH:MM:SS");
-        }
-        else if (!strcmp(code, "COMMA"))
+        if (cio_spss_date_format(c, code, width, decimals))
+            return;
+        if (!strcmp(code, "COMMA"))
             snprintf(c->format, sizeof(c->format), "%%%d.%dfc", width, decimals);
         else if (!strcmp(code, "E"))
             snprintf(c->format, sizeof(c->format), "%%%d.%de", width, decimals);
@@ -98,6 +133,12 @@ void cio_import_format(cio_column *c, const char *kind)
            Stata's public metadata interface rejects. Retain the numeric default. */
         else if (!strcmp(code, "F") || !strcmp(code, "DOT") || !strcmp(code, "PCT"))
             snprintf(c->format, sizeof(c->format), "%%%d.%df", width, decimals);
+        else if (!strcmp(code, "DOLLAR") &&
+                 (width == 6 || width == 8 || width == 12 || width == 16))
+            snprintf(c->format, sizeof(c->format), "%%%d.0fc", width);
+        else if ((!strcmp(code, "WKDAY") || !strcmp(code, "MONTH")) &&
+                 (width == 3 || width == 9))
+            cio_copy_text(c->format, sizeof(c->format), code[0] == 'W' ? "%1.0f" : "%2.0f");
     }
     else if (!strcmp(kind, "sas"))
     {
@@ -132,21 +173,68 @@ void cio_import_format(cio_column *c, const char *kind)
                           !strcmp(f, "HHMM") ? "%tcHH:MM" : "%tcHH:MM:SS");
         }
     }
-    else if (!strncmp(f, "DATETIME", 8) || !strncmp(f, "E8601DT", 7))
+    else
     {
-        c->date_kind = 2;
-        cio_copy_text(c->format, sizeof(c->format), "%tc");
-    }
-    else if (!strncmp(f, "DATE", 4) || !strncmp(f, "YYMMDD", 6) || !strncmp(f, "MMDDYY", 6) ||
-             !strncmp(f, "DDMMYY", 6) || !strncmp(f, "JULIAN", 6))
-    {
-        c->date_kind = 1;
-        cio_copy_text(c->format, sizeof(c->format), "%td");
-    }
-    else if (!strncmp(f, "TIME", 4))
-    {
-        c->date_kind = 3;
-        cio_copy_text(c->format, sizeof(c->format), "%tcHH:MM:SS");
+        /* XPORT names carry their width. Values keep their original units, as
+           in native: a SAS file's days suit %td, but its seconds suit no clock
+           format, so only Stata's own width-less DATETIME and TIME, which hold
+           milliseconds, are clocks. */
+        char code[16];
+        size_t n = strlen(f);
+        while (n && (isdigit((unsigned char)f[n - 1]) || f[n - 1] == '.'))
+            n--;
+        const int width = f[n] != 0;
+        snprintf(code, sizeof(code), "%.*s", (int)(n < sizeof(code) ? n : 0), f);
+        /* Names without a width, as export sasxport8 writes them, have these
+         * formats in native. */
+        static const struct
+        {
+            const char *name, *format;
+            int date;
+        } bare[] = {{"D", "%15.4g", 0},
+                    {"E", "%15.4e", 0},
+                    {"COMMA", "%20.0gc", 0},
+                    {"COMMAX", "%20.0gc", 0},
+                    {"DOLLAR", "%10.2gc", 0},
+                    {"PERCENT", "%10.2g", 0},
+                    {"JULIAN", "%8.0f", 0},
+                    {"MONTH", "%tdnn", 1},
+                    {"QTR", "%tdq", 1},
+                    {"MONYY", "%tdMonthCCYY", 1},
+                    {"YEAR", "%tdCCYY", 1},
+                    {"YYMMDD", "%tdYYNNDD", 1},
+                    {"MMDDYY", "%tdNN/DD/YY", 1},
+                    {"DDMMYY", "%tdDD/NN/YY", 1},
+                    {"WEEKDATE", "%td_DAYNAME,_Month_DD,_CCYY", 1}};
+        for (size_t k = 0; !width && k < sizeof(bare) / sizeof(*bare); k++)
+            if (!strcmp(code, bare[k].name))
+            {
+                c->date_kind = bare[k].date;
+                cio_copy_text(c->format, sizeof(c->format), bare[k].format);
+                return;
+            }
+        if (!width && !strcmp(code, "DATETIME"))
+        {
+            c->date_kind = 2;
+            cio_copy_text(c->format, sizeof(c->format), "%tc");
+        }
+        else if (!width && !strcmp(code, "TIME"))
+        {
+            c->date_kind = 3;
+            cio_copy_text(c->format, sizeof(c->format), "%tcHH:MM:SS");
+        }
+        else
+        {
+            /* YYMMDD, MMDDYY and DDMMYY may name their separator (YYMMDDN8.) */
+            if (n == 7 && strchr("BCDNPS", code[6]))
+                code[6] = 0;
+            if (!strcmp(code, "DATE") || !strcmp(code, "YYMMDD") || !strcmp(code, "MMDDYY") ||
+                !strcmp(code, "DDMMYY") || !strcmp(code, "JULIAN"))
+            {
+                c->date_kind = 1;
+                cio_copy_text(c->format, sizeof(c->format), "%td");
+            }
+        }
     }
 }
 
@@ -1580,8 +1668,9 @@ int cio_do_export(const char *kind, const char *selection, int rawdates)
         cio_export_meta(j + 1, "name", name, sizeof(name));
         cio_export_meta(j + 1, "type", type, sizeof(type));
         cio_export_meta(j + 1, "format", format, sizeof(format));
-        /* Left justification does not change the date unit. Native export
-         * writes the legacy %d format as a plain number, so it is not a date. */
+        /* Left justification does not change the date unit. Native SPSS and
+         * version 8 exports write the legacy %d format as a plain number, so
+         * it is a date in version 5 only. */
         if (format[0] == '%' && format[1] == '-' && format[2] == 't')
             memmove(format + 1, format + 2, strlen(format + 2) + 1);
         cio_export_meta(j + 1, "label", label, sizeof(label));
@@ -1642,7 +1731,7 @@ int cio_do_export(const char *kind, const char *selection, int rawdates)
             if (!isstr) for (size_t r = 0; r < rows.n; r++) {
                 double x;
                 if ((rc = (_stata_)->safevdata(j + 1, cio_row(&rows, r), &x))) goto done;
-                if (!SF_is_missing(x) && (!isfinite(x) || fabs(x) >= ldexp(1.0, 252) ||
+                if (!SF_is_missing(x) && (!isfinite(x) || fabs(x) >= ldexp(1.0, 249) ||
                     (x != 0 && fabs(x) < ldexp(1.0, -260)))) {
                     SF_error("cexport sasxport5: numeric value outside SAS transport range\n");
                     rc = 459;
@@ -1678,7 +1767,8 @@ int cio_do_export(const char *kind, const char *selection, int rawdates)
                          "numeric indexes without the calendar\n", kind, j + 1);
                 SF_display(note);
             }
-            if (!strncmp(format, "%td", 3))
+            if (!strncmp(format, "%td", 3) ||
+                (!strcmp(kind, "sasxport5") && format[strspn(format, "%-")] == 'd'))
                 dates[j] = 1;
             else if (!strncmp(format, "%tc", 3) || !strncmp(format, "%tC", 3))
                 dates[j] = 2;
@@ -1724,6 +1814,19 @@ int cio_do_export(const char *kind, const char *selection, int rawdates)
                     cio_copy_text(fmt, sizeof(fmt), !strcmp(kind, "sasxport5") ? "" : "DATETIME");
                 else if (dates[j] >= 3)
                     cio_copy_text(fmt, sizeof(fmt), dates[j] == 3 ? "MONTH" : "QTR");
+                else if (!strcmp(kind, "sasxport8"))
+                {
+                    /* Native's names, without a width: COMMAX for %fc, D for
+                     * %f and %gc, E for %e, and BEST for everything else */
+                    const size_t n = strlen(format), at = strspn(format, "%-");
+                    const char last = n > 1 ? format[n - 1] : 0, prior = n > 1 ? format[n - 2] : 0;
+                    cio_copy_text(fmt, sizeof(fmt),
+                                  format[at] == 't' || format[at] == 'd' ? "BEST"
+                                  : last == 'c' && prior == 'f'          ? "COMMAX"
+                                  : last == 'c' || last == 'f'           ? "D"
+                                  : last == 'e'                          ? "E"
+                                                                         : "BEST");
+                }
                 else
                     cio_copy_text(fmt, sizeof(fmt), "");
             }
@@ -1884,7 +1987,7 @@ int cio_do_export(const char *kind, const char *selection, int rawdates)
     goto done;
 codec_error:
     ctools_error("cexport", "%s", readstat_error_message(err));
-    rc = 610;
+    rc = err == READSTAT_ERROR_MALLOC ? 909 : 610;
 done:
     if (fp)
         fclose(fp);

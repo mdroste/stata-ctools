@@ -7,7 +7,7 @@
 * groups. Nothing here changes how statsby parses its arguments, names and
 * labels the result variables, or posts its results.
 *
-*   fast      count, summarize and regress in the forms the plugin computes
+*   fast      count, summarize, regress and mean in the forms the plugin computes
 *             (src/cstatsby): every group in one pass, without running the
 *             command. The command's first call on the whole sample, which
 *             decides the result variables and the command's validity, is
@@ -282,7 +282,7 @@ program define _cstatsby_impl, rclass
     tempvar touse
     local marker
     if `"`cmdif'`cmdin'"' != "" {
-        mark `touse' `cmdif' `cmdin'
+        _ctools_mark `touse' `macval(cmdif)' `cmdin'
         local marker `touse'
     }
 
@@ -474,7 +474,7 @@ program define _cstatsby_impl, rclass
         * statsby's touse: 1 for the observations it groups, missing for the
         * others
         tempvar stouse
-        mark `stouse' `cmdif' `cmdin'
+        _ctools_mark `stouse' `macval(cmdif)' `cmdin'
         if `"`missing'"' == "" {
             if `"`by'"' != "" {
                 markout `stouse' `by', strok
@@ -803,11 +803,32 @@ program define _cstatsby_impl, rclass
         forval i = 1/`K' {
             mata: _cstatsby_exps[`i'] = st_local("exp`i'")
         }
+        * The sort order statsby runs a group's command in. With tsset data and
+        * a command that takes in, its tsset sorts by panel and time; for a
+        * command without in it sorts back to the order of the data. Otherwise
+        * its groups carry no sort order a command could use.
+        local worksort
+        if "`route'" == "generic" {
+            local tskeys `: char _dta[_TSpanel]' `: char _dta[_TStvar]'
+            if "`inable'" == "" local worksort `sortvars0'
+            else if "`: char _dta[_TStvar]'" != "" {
+                capture confirm numeric variable `tskeys', exact
+                if !_rc local worksort `tskeys'
+                * data already in that order keep their longer sort list
+                if !_rc & strpos("`sortvars0' ", "`tskeys' ") == 1 local worksort `sortvars0'
+            }
+        }
+        * with saving() the data stay, and e(sample) of the last group's
+        * results is marked in them (in a work frame it goes with the frame)
+        local esvar
+        if `"`filetmp'"' == "" & (`fakepost' | `:length local est_hold' == 0) {
+            tempvar esvar
+        }
         mata: st_local("guard", strofreal(_cstatsby_loop("`c(frame)'", "`work'", ///
             "`rframe'", tokens(st_local("uvars")), _cstatsby_cmd, _cstatsby_exps, ///
             tokens(st_local("scal")), tokens(st_local("names")), st_local("statvar"), ///
             "`rowsf'", st_local("sobs"), st_local("sstart"), st_local("srow"), `nstata', ///
-            `progressive', `dotevery')))
+            `progressive', `dotevery', st_local("worksort"), st_local("esvar"))))
         capture mata: mata drop _cstatsby_cmd _cstatsby_exps
         frame drop `work'
         frame drop `rowsf'
@@ -873,7 +894,11 @@ program define _cstatsby_impl, rclass
         }
         label data `"statsby: `cmdname'"'
         if `"`filetmp'"' == "" {
+            local ofile : copy global S_FN
+            local odate : copy global S_FNDATE
             quietly save `"`saving'"', replace
+            global S_FN : copy local ofile
+            global S_FNDATE : copy local odate
         }
     }
 
@@ -881,6 +906,10 @@ program define _cstatsby_impl, rclass
         * saving(): the data stay, sorted as statsby's groups left them
         frame drop `rframe'
         c_local __cstatsby_frames
+        if "`esvar'" != "" {
+            capture confirm variable `esvar', exact
+            if !_rc capture _cstatsby_esample `esvar'
+        }
         if "`subsets'" == "" {
             _cstatsby_resort `"`cmdif'"' `"`cmdin'"' `"`missing'"' `"`by'"' ///
                 `"`sortvars0'"' "`inable'"
@@ -924,9 +953,9 @@ program define _cstatsby_impl, rclass
             quietly generate changed = . in 1
             drop changed
         }
+        global S_FN
+        global S_FNDATE
     }
-    global S_FN
-    global S_FNDATE
     if "`subsets'" != "subsets" return scalar N_groups = `ngroups'
     else return scalar N_subsets = `ngroups'
     return local by `by'
@@ -1150,6 +1179,12 @@ program define _cstatsby_fakepost, eclass
     ereturn local cmd cstatsby_fakepost
 end
 
+* Mark the estimation sample of the results in e() (the variable is dropped)
+program define _cstatsby_esample, eclass
+    args sample
+    ereturn repost, esample(`sample')
+end
+
 * statsby's PostGroups sorts the data by its sample marker and the by()
 * variables: with saving(), the data in memory stay that way
 program define _cstatsby_resort
@@ -1317,7 +1352,8 @@ void _cstatsby_dots(string scalar rframe, string scalar statvar, real scalar fir
    expressions in the main frame, as statsby's PostGroups does: a group
    whose command fails gets missing values, an expression that fails a
    missing value; either counts as failed. The groups' observations are the
-   variables permv, startv and rowv of frame rowsf (cstatsby rows). The
+   variables permv, startv and rowv of frame rowsf (cstatsby rows). Each
+   group is sorted by worksort, if any, before its command runs. The
    results and the status go to the result frame. Returns 0, or -k when the
    command changed group k's observations or variables. */
 real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scalar resf,
@@ -1326,13 +1362,16 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
                            string rowvector resvars, string scalar statvar,
                            string scalar rowsf, string scalar permv, string scalar startv,
                            string scalar rowv, real scalar nstata, real scalar progressive,
-                           real scalar dots)
+                           real scalar dots, string scalar worksort,
+                           string scalar esvar)
 {
-    real colvector P, S, O, obs, B
+    real colvector P, S, O, obs, B, E
     real matrix R, X
     string matrix SX
-    real rowvector numm, strm, numw, strw
-    real scalar k, i, n, rc, rce, K, kw, bad, nw
+    string rowvector types
+    real rowvector numm, strm, numw, strw, retyped
+    real scalar k, i, n, rc, rce, K, kw, bad, nw, moved, extra
+    string scalar idvar
 
     _cstatsby_frame(rowsf)
     S = st_data((1, nstata + 1), startv)
@@ -1342,7 +1381,9 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
     K = cols(exps)
     kw = cols(uvars)
     numm = strm = numw = strw = J(1, 0, .)
+    types = J(1, kw, "")
     for (i = 1; i <= kw; i++) {
+        types[i] = st_vartype(uvars[i])
         if (st_isstrvar(uvars[i])) {
             strm = strm, st_varindex(uvars[i])
             strw = strw, i
@@ -1365,16 +1406,51 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
         else if (nw < n) st_addobs(n - nw)
         if (cols(numw)) st_store(., numw, X)
         if (cols(strw)) st_sstore(., strw, SX)
+        extra = 0
+        if (k == nstata & esvar != "") {
+            /* the rows' observations, which sorts take along */
+            idvar = st_tempname()
+            st_store(., st_addvar("double", idvar, 1), obs)
+            extra = 1
+        }
+        if (worksort != "") {
+            rc = _stata("sort " + worksort + ", stable", 1)
+            if (rc) {
+                _cstatsby_frame(mainf)
+                exit(rc)
+            }
+        }
         rc = _stata(cmd, 1)
         if (rc == 1) {
             _cstatsby_frame(mainf)
             exit(1)
         }
-        if (!rc & (st_nvar() != kw | st_nobs() != n)) {
-            _cstatsby_frame(mainf)
-            return(-k)
+        moved = !rc & (st_nvar() != kw + extra | st_nobs() != n)
+        E = J(0, 1, .)
+        if (extra & !rc & !moved) {
+            /* (generate leaves r() and e() alone) */
+            stata("local __csb_efn : e(functions)", 1)
+            if (strpos(" " + st_local("__csb_efn") + " ", " sample ")) {
+                if (!_stata("quietly generate byte " + esvar + " = e(sample)", 1)) {
+                    E = select(st_data(., idvar), st_data(., esvar) :!= 0)
+                }
+            }
+        }
+        retyped = J(1, 0, .)
+        if (!moved & k < nstata) {
+            /* The next group is stored by column: every variable must be in
+               its place, also after a command that failed, with a type
+               that holds the group's values */
+            moved = st_nvar() < kw
+            if (!moved) moved = st_varname((1..kw)) != uvars
+            for (i = 1; i <= kw & !moved; i++) {
+                if (st_vartype(i) == types[i]) continue
+                moved = st_isstrvar(i) != (substr(types[i], 1, 3) == "str")
+                retyped = retyped, i
+            }
         }
         _cstatsby_frame(mainf)
+        if (moved) return(-k)
         bad = rc != 0
         if (!rc) {
             for (i = 1; i <= K; i++) {
@@ -1383,6 +1459,15 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
                 if (rce) bad = 1
                 else R[k, i] = st_numscalar(scal[i])
             }
+        }
+        if (cols(retyped)) {
+            /* after the expressions, because recast replaces r(); the values
+               it changes are this group's, which are done with */
+            _cstatsby_frame(workf)
+            for (i = 1; i <= cols(retyped); i++) {
+                stata("recast " + types[retyped[i]] + " " + uvars[retyped[i]] + ", force", 1)
+            }
+            _cstatsby_frame(mainf)
         }
         B[k] = bad
         if (progressive) {
@@ -1394,6 +1479,11 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
     if (K) st_store(O, resvars, R)
     st_store(O, statvar, B)
     _cstatsby_frame(mainf)
+    if (rows(E)) {
+        i = st_addvar("byte", esvar, 1)
+        st_store(., i, J(st_nobs(), 1, 0))
+        st_store(E, i, J(rows(E), 1, 1))
+    }
     return(0)
 }
 
@@ -1703,7 +1793,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1759,6 +1849,91 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc {
+            * the plugin's first use; the command reports a load that fails
+            capture _ctools_load
+            if !_rc {
+                capture program ctools_plugin, plugin using("`__ctools_plugin'")
+                capture plugin call ctools_plugin, "mark scan"
+            }
+            if _rc local _ctm_ok
+        }
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" mark `touse' `macval(0)'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

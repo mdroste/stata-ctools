@@ -140,8 +140,9 @@ static int schema_push_char(ctools_dta_schema *s, const char *owner, const char 
         return 920;
     memcpy(ch->text, text, text_len);
     ch->text[text_len] = '\0';
-    snprintf(ch->owner, sizeof(ch->owner), "%s", owner);
-    snprintf(ch->name, sizeof(ch->name), "%s", name);
+    /* cut to fit, as names of at most 128 bytes never are */
+    memcpy(ch->owner, owner, strnlen(owner, sizeof(ch->owner) - 1));
+    memcpy(ch->name, name, strnlen(name, sizeof(ch->name) - 1));
     s->nchars++;
     return 0;
 }

@@ -187,11 +187,17 @@ static double cio_dbf_field(char type, const char *s, size_t len, int point)
             double t;
             if (point && cio_dbf_fast_number(s, len, &t))
                 return t;
+            /* As native, 1D5 is 1e5 and hexadecimal text is no number */
             char text[256], *end;
-            memcpy(text, s, len);
+            int hex = 0;
+            for (size_t k = 0; k < len; k++)
+            {
+                text[k] = s[k] == 'd' || s[k] == 'D' ? 'e' : s[k];
+                hex |= s[k] == 'x' || s[k] == 'X';
+            }
             text[len] = 0;
             t = strtod(text, &end);
-            if (end != text && !*end && isfinite(t))
+            if (!hex && end != text && !*end && isfinite(t))
                 x = t;
         }
     }
@@ -460,6 +466,14 @@ int cio_scan_dbf(cio_dataset *dataset, const char *path)
             else
                 c->numbers[obs] = cio_dbf_field((char)f[11], s, len, point);
         }
+    }
+    if (dataset->nobs < n)
+    {
+        char note[100];
+        const unsigned long skipped = (unsigned long)(n - dataset->nobs);
+        snprintf(note, sizeof(note), "note: %lu record%s marked as deleted skipped\n", skipped,
+                 skipped == 1 ? "" : "s");
+        SF_display(note);
     }
     for (int j = 0; j < dataset->nvar; j++)
         if (dataset->cols[j].is_string)

@@ -779,7 +779,8 @@ static void cexport_cells_free(void *context)
  * %t display format, in __cexport_fmt_<j>, or 2 for a value label, whose
  * mapping (cdecode's wire format) is in __cexport_map_<j> with label texts
  * of at most __cexport_mapwidth_<j> bytes; absent or 0, the plain number.
- * The ado sends only formats that cexport_timefmt_compile() accepts. */
+ * The ado sends only formats that the compilers here accept, so one that does
+ * not compile ran out of memory. */
 static int cexport_load_cells(cexport_context *ctx)
 {
     for (size_t j = 0; j < ctx->nvars; j++) {
@@ -807,7 +808,7 @@ static int cexport_load_cells(cexport_context *ctx)
             if (rc) return rc;
             ctx->numfmt[j] = cexport_numfmt_compile(text);
             free(text);
-            if (!ctx->numfmt[j]) return 198;
+            if (!ctx->numfmt[j]) return 920;
             ctx->cell_reserve[j] = CEXPORT_NUMBER_RESERVE;
         } else if (kind == CEXPORT_CELL_TIME) {
             snprintf(field, sizeof(field), "fmt_%zu", j + 1);
@@ -815,7 +816,7 @@ static int cexport_load_cells(cexport_context *ctx)
             if (rc) return rc;
             ctx->timefmt[j] = cexport_timefmt_compile(text);
             free(text);
-            if (!ctx->timefmt[j]) return 198;
+            if (!ctx->timefmt[j]) return 920;
             ctx->cell_reserve[j] = cexport_timefmt_reserve(ctx->timefmt[j]);
             if (ctx->cell_reserve[j] < CEXPORT_NUMBER_RESERVE) ctx->cell_reserve[j] = CEXPORT_NUMBER_RESERVE;
         } else {
@@ -889,9 +890,11 @@ ST_retcode cexport_main(const char *args)
     t_start = ctools_timer_seconds();
 
     /* Parse arguments */
-    if (cexport_parse_args(&g_ctx, args) != 0) {
+    rc = (ST_retcode)cexport_parse_args(&g_ctx, args);
+    if (rc) {
+        if (rc == 920) SF_error("cexport: memory allocation failed\n");
         cexport_context_cleanup(&g_ctx);
-        return 198;
+        return rc;
     }
 
     /* Get dataset dimensions */
@@ -926,7 +929,7 @@ ST_retcode cexport_main(const char *args)
     }
     rc = (ST_retcode)cexport_load_cells(&g_ctx);
     if (rc) {
-        SF_error("cexport: invalid display metadata\n");
+        SF_error(rc == 198 ? "cexport: invalid display metadata\n" : "cexport: memory allocation failed\n");
         cexport_context_cleanup(&g_ctx);
         return rc;
     }
@@ -1141,7 +1144,7 @@ ST_retcode cexport_main(const char *args)
 }
 
 /* ============================================================================
- * Cleanup function for ctools_cleanup system
+ * Lifecycle cleanup (ctools_runtime.c)
  * ============================================================================ */
 
 void cexport_cleanup_state(void)

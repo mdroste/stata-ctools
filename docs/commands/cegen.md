@@ -18,13 +18,13 @@ list foreign price mean_price in 1/5
 
 ## Syntax
 
-```stata
+```text
 cegen [type] newvar = fcn(arguments) [if] [in] [, by(varlist) fcn_options compat(egen) threads(#) verbose]
-by varlist: cegen [type] newvar = fcn(arguments) [if] [in] [, fcn_options]
+by varlist: cegen [type] newvar = fcn(arguments) [if] [, fcn_options compat(egen) threads(#) verbose]
 ```
 
 `by()` does not require sorted data and does not sort. The `by` prefix
-requires data sorted by `varlist`.
+requires data sorted by `varlist` and may not be combined with `in`.
 
 | Option | Meaning |
 |---|---|
@@ -39,11 +39,17 @@ Functions marked (by) accept `by()` and the `by` prefix.
 
 | Family | Functions |
 |---|---|
-| Statistics of an expression (by) | `count()`, `mean()`, `total()` [`missing`], `sd()`, `min()` and `max()` [`missing`], `median()`, `pctile()` [`p(#)`, `altdef`, `weights(exp)`], `iqr()`, `mad()`, `mdev()`, `skew()`, `kurt()` |
+| Statistics of an expression (by) | `count()`, `mean()`, `total()` [`missing`], `sd()`, `min()` and `max()` [`missing`], `median()` and `iqr()` [`autotype`], `pctile()` [`p(#)`, `autotype`, `altdef` or `weights(exp)`], `mad()`, `mdev()`, `skew()`, `kurt()` |
 | One value per observation (by) | `std()` [`mean(#) sd(#)`], `pc()` [`prop`], `rank()` [`field`, `track`, `unique`], `mode()` [`minmode`, `maxmode`, `nummode(#)`, `missing`], `seq()` [`from(#) to(#) block(#)`], `xtile()` [`nquantiles(#)`, `percentiles(numlist)`, `cutpoints(varname)`, `weights(exp)`, `altdef`] |
 | Across variables | `rowtotal()` [`missing`], `rowmean()`, `rowsd()`, `rowmin()`, `rowmax()`, `rowmedian()`, `rowpctile()` [`p(#)`], `rowfirst()`, `rowlast()`, `rowmiss()`, `rownonmiss()` [`strok`], `anycount()`, `anymatch()`, `anyvalue()` [`values(numlist)`], `diff()` |
-| Groups, bins, and sequences | `group()` [`missing`, `autotype`, `label`, `label(name, replace truncate(#))`], `tag()` [`missing`], `cut()` [`at(numlist)`, `group(#)`, `icodes`, `label`], `fill()`, `ma()` [`t(#) nomiss`] |
+| Groups, bins, and sequences | `group()` [`missing`, `autotype`, `label`, `label(name, replace truncate(#))`, `lname(name)`, `truncate(#)`], `tag()` [`missing`], `cut()` [`at(numlist)`, `group(#)`, `icodes`, `label`], `fill()`, `ma()` [`t(#) nomiss`] |
 | Strings | `concat()` [`punct() decode maxlength(#) format(%fmt)`], `ends()` [`punct() head last tail trim`] |
+
+`autotype` stores the result in the smallest type that holds it exactly. For
+`median()`, `iqr()` and `pctile()` that can be `float`, where `egen` uses
+`double`. `ma()` stops with error 412 if `exp` has a missing value in the
+sample; its result is missing at the ends unless `nomiss` averages the
+observations there are.
 
 The names `egen` kept from before Stata 9 are accepted: `sum()`, `any()`,
 `eqany()`, `neqany()`, `rfirst()`, `rlast()`, `rmax()`, `rmean()`, `rmin()`,
@@ -55,7 +61,7 @@ subscripts, or `sum()`), which takes one extra pass over the data.
 
 ## xtile()
 
-```stata
+```text
 cegen [type] newvar = xtile(exp) [if] [in] [, nquantiles(#) | percentiles(numlist) | cutpoints(varname)
     weights(exp) altdef by(varlist)]
 ```
@@ -69,14 +75,14 @@ the numbers between, so categories are not always consecutive.
 
 | Option | Meaning |
 |---|---|
-| `nquantiles(#)` | # groups of about equal size (cut points at the percentiles 100k/#); the default is 2, the median; at most 16,777,216, the largest count a `float` holds exactly. |
+| `nquantiles(#)` | # groups of about equal size (cut points at the percentiles 100k/#); the default is 2, the median, and the minimum; at most 16,777,216, the largest count a `float` holds exactly. |
 | `percentiles(numlist)` | Cut points at these percentiles, in ascending order, each strictly between 0 and 100; repeats are allowed. The values are those `_pctile` reads from the text as typed: every digit of a number (`numlist` shows only 13), and ranges such as `10(3.3)90` expanded as Stata expands them internally. |
 | `cutpoints(varname)` | Cut points from the nonmissing values of `varname` over all observations, as Stata's `xtile` command takes them (the same for every by-group and whatever `if` and `in` select). Not combined with the other options. A sample without a nonmissing value of `exp` stops with r(2000), as `xtile` does. |
 | `weights(exp)` | Analytic weights for the percentiles (`_pctile [aw=exp]`). Observations with zero or missing weights get a category but do not count in the percentiles; a group without a positive weight is all category 1; a negative weight is an error. |
 | `altdef` | `_pctile`'s alternative percentile definition. Not with `weights()`. |
 
-The result is the type before `newvar` (`float` by default), widened by
-`replace` when an integer type cannot hold the categories, as in `egen`.
+The result has the type before `newvar` (by default the `set type` setting,
+normally `float`), widened by `replace` when an integer type cannot hold the categories, as in `egen`.
 
 Compared with `egenmore`'s `xtile()`, `cegen` also takes an expression (not
 only a variable name) and `cutpoints()`, and allows `nquantiles()` above 1,601 and more than 1,601 percentiles,
@@ -114,15 +120,26 @@ those options within each group; without them it is `egen`'s `pctile()`.
 
 ### Expressions that depend on row position
 
-Suppose `g x`, in order, are (1, 10), (1, 20), (2, 30), (2, 40).
-For group 2, `cegen m = median(x[_n-1]), by(g)` gives 30. The first lag
-in that group is missing. Adding `compat(egen)` calls `egen` and gives 25,
-the median of 20 and 30. To specify the grouping and order independently
-of the function, compute the lag first.
+```stata
+clear
+input g x
+1 10
+1 20
+2 30
+2 40
+end
+cegen m = median(x[_n-1]), by(g)
+cegen m_egen = median(x[_n-1]), by(g) compat(egen)
+```
+
+For group 2, `m` is 30, because the first lag in that group is missing.
+`egen` does the work for `m_egen`, which is 25, the median of 20 and 30. To
+specify the grouping and order independently of the function, compute the lag
+first.
 
 ```stata
 by g (x), sort: generate double lag = x[_n-1]
-cegen m = median(lag), by(g)
+cegen m_lag = median(lag), by(g)
 ```
 
 ## Differences from egen
@@ -134,7 +151,8 @@ accumulation order and messages. Reproduce the input order and sort seed
 when comparing tied assignments.
 
 - `rank(), unique`: `egen` breaks ties in the order its sort leaves them,
-  which changes between runs. `cegen` breaks them in observation order.
+  which changes between runs. `cegen` breaks them in observation order, except
+  with a `byte`, `int` or `long` type, where `egen` does the work.
 - `seq()` with `by()` and `if`: `egen` numbers a group's observations in the
   order its sort leaves them. `cegen` numbers them in observation order,
   which is what `egen` gives on data sorted by the by-variables.
@@ -163,40 +181,25 @@ when comparing tied assignments.
   ``if x < `cutoff'``. Other accelerated qualifiers are materialized before
   the result is computed.
 - These calls are passed to `egen`, with the same arguments: `mtr()`;
-  functions from other packages (such as the other functions of `egenmore`); `rowfirst()` and
-  `rowlast()` of string variables; results or keys that need a `strL` longer
+  functions from other packages (such as the other functions of `egenmore`);
+  `rank()` with a `byte`, `int` or `long` type; `rowfirst()` and
+  `rowlast()` of string variables; results or `group()` and `tag()` keys that need a `strL` longer
   than 2,045 bytes; calls with a word before the new variable that is not a
   storage type; and functions given no arguments (except `seq()` and
   `group()`).
-- `rank(), suffix(text)` supports tied-rank value labels with `field`, `track` or `unique`. Expressions and qualifiers reading `r()` run through `egen` to retain its evaluation sequence.
+- `rank(), suffix(text)` supports tied-rank value labels with `field`, `track` or `unique`, but not with `by`. Expressions and qualifiers reading `r()` run through `egen` to retain its evaluation sequence.
 - `cegen` does not sort the data, so it never changes the sort order or the
   sort marker. `egen` restores the order after its own sorts.
 
 ## Performance
 
-Measured on one Windows machine (16 cores) with other work running, best of
-two runs, 20-observation groups unless noted.
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times a mean by firm (`mean()`),
+`tag()`, `group()` and a median by group, against `egen` and `gegen`, on its
+20-variable data; see [how it is run](../performance/README.md#run-from-stata).
 
-| Call | `egen` 10M | `cegen` 10M | Speedup | vs `gegen` at 2M |
-|---|---:|---:|---:|---:|
-| `mean(x)` | 0.31 s | 0.08 s | 4× | 3× |
-| `median(x)` | 7.5 s | 0.17 s | 44× | 3× |
-| `mean(x), by(g)`, unsorted | 5.0 s | 0.14 s | 36× | 5× |
-| `sd(x), by(g)`, unsorted | 5.1 s | 0.16 s | 32× | 5× |
-| `median(x), by(g)`, unsorted | 5.8 s | 0.24 s | 24× | 5× |
-| `rank(x), by(g)`, unsorted | 6.3 s | 0.25 s | 25× | 5× |
-| `mode(k), minmode by(g)` | 13.5 s | 0.23 s | 59× | 52× |
-| `mean(x), by(g)`, sorted | 0.53 s | 0.12 s | 4× | 3× |
-| `median(x), by(g)`, sorted | 2.0 s | 0.12 s | 17× | 4× |
-| `group(g h)` (8.2M groups) | 7.8 s | 0.72 s | 11× | 1.3× |
-| `tag(g)` | 7.2 s | 0.11 s | 63× | 4× |
-| `rowtotal(a1 a2 a3 a4)` | 0.45 s | 0.17 s | 3× | 3× |
-| `rowmedian(a1 a2 a3 a4)` | 9.6 s | 0.20 s | 48× | 41× |
-| `cut(x), group(10)` | 7.6 s | 0.28 s | 27× | 17× |
-| `concat(k h)` | 6.4 s | 0.15 s | 42× | 27× |
-
-`gegen` passes the functions it does not implement to `egen`; those rows show
-`cegen` against `egen`'s own speed.
+`gegen` passes the functions it does not implement to `egen`, so for those
+(`rowmedian()`, `cut()` with `group()` and `concat()`, for example) its speed is
+`egen`'s.
 
 On data already in key order, `cegen` reads consecutive groups directly.
 For unordered string or mixed keys with repeated combinations, it ranks the
@@ -212,6 +215,7 @@ averaging or interpolation rule.
 ## Examples
 
 ```stata
+sysuse auto, clear
 cegen mean_price = mean(price), by(foreign)
 cegen double share = pc(price * 1.1) if mpg > 15, by(foreign rep78)
 cegen p90 = pctile(price), p(90) by(rep78)

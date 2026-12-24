@@ -71,12 +71,6 @@ void cqreg_invert_cholesky(ST_double * CQREG_RESTRICT Ainv,
  * Utility Functions
  * ============================================================================ */
 
-/*
- * Add regularization to diagonal: A[i,i] += lambda
- * Used when Cholesky fails due to near-singularity.
- */
-void cqreg_add_regularization(ST_double * CQREG_RESTRICT A, ST_int K, ST_double lambda);
-
 
 /* ============================================================================
  * Quantile and Statistics Functions

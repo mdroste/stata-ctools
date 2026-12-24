@@ -153,7 +153,8 @@ replacing them with the cutoffs.
 {phang}
 {opt by(varlist)} specifies that winsorization should be performed separately
 within groups defined by the variables in {it:varlist}. Percentile cutoffs are
-computed independently for each group.
+computed independently for each group. A {cmd:strL} variable may hold text of at
+most 2,045 bytes; longer or binary values cause error 109.
 
 {phang}
 {opt nomissing}, with {opt by()}, leaves out the observations with a missing
@@ -414,8 +415,10 @@ With {opt compat(winsor2)}, {cmd:cuts(0 100)} and {cmd:cuts(100 0)}
 return success with all five scalars set to missing.
 
 {pstd}
-When the {opt verbose} option is specified, timing information is displayed
-but not stored.
+With or without {opt verbose}, the plugin's timings are also left, in seconds,
+in the global scalars {cmd:_cwinsor_time_load}, {cmd:_cwinsor_time_sort},
+{cmd:_cwinsor_time_groups}, {cmd:_cwinsor_time_winsor},
+{cmd:_cwinsor_time_store}, and {cmd:_cwinsor_time_total}.
 
 
 {title:Author}
@@ -458,7 +461,7 @@ University). Its weights, stored results, and several options follow
 {cmd:*! version 1.10.1 05Dec2022}){p_end}
 {p2col:Source}SSC ({cmd:ssc install gtools}), distributed December 5, 2022.
 {cmd:gtools} is developed at
-{browse "https://github.com/mcaceresb/gtools":github.com/mcaceresb/gtools},
+{browse "https://github.com/mcaceresb/stata-gtools":github.com/mcaceresb/stata-gtools},
 which may have a newer development version.{p_end}
 {p2col:Latest version?}Yes, as of November 25, 2026.{p_end}
 {p2colreset}{...}

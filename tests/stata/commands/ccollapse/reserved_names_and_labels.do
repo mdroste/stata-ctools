@@ -30,5 +30,42 @@ capture noisily {
 }
 if _rc test_fail "value labels kept byte for byte: unattached, empty and .a texts" "r(`=_rc')"
 else test_pass "value labels kept byte for byte: unattached, empty and .a texts"
+
+* A labeled by() variable keeps its display format, however long its labels
+local wrong
+foreach type in byte long float {
+    foreach format in %4.0g %8.0g %5.2f {
+        foreach cmd in collapse ccollapse {
+            clear
+            quietly set obs 20
+            gen `type' g = 1 + mod(_n, 2)
+            gen double x = _n
+            label define wide 1 "a label much wider than the format" 2 "b"
+            label values g wide
+            format g `format'
+            quietly `cmd' (mean) x, by(g)
+            local `cmd' : format g
+        }
+        if "`collapse'" != "`ccollapse'" local wrong "`wrong' `type' `format': `ccollapse'"
+    }
+}
+if "`wrong'" != "" test_fail "a labeled by() variable keeps its format, as in collapse" "`wrong'"
+else test_pass "a labeled by() variable keeps its format, as in collapse"
+
+* Macro characters in the data label stay as they are
+global ctools_label_probe 7
+foreach cmd in collapse ccollapse {
+    clear
+    quietly set obs 4
+    gen byte g = mod(_n, 2)
+    gen double x = _n
+    label data "Prices in \$ctools_label_probe and \`x'"
+    quietly `cmd' (mean) x, by(g)
+    local kept_`cmd' : data label
+}
+global ctools_label_probe
+mata: st_local("same", strofreal(st_local("kept_collapse") == st_local("kept_ccollapse") & strpos(st_local("kept_ccollapse"), char(36) + "ctools_label_probe and " + char(96)) > 0))
+if `same' test_pass "macro characters in the data label"
+else test_fail "macro characters in the data label" "label differs"
 print_summary "ccollapse reserved names and labels"
 global CTOOLS_TEST_COMPLETE "checks"

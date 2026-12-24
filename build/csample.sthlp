@@ -84,7 +84,10 @@ sorting or updating the stored scalars.
 {pstd}
 Use {help set seed} to reproduce a draw with the same data, observation order,
 and options. {cmd:csample} and {cmd:sample} use different random-number generators
-and need not select the same observations from the same seed.
+and need not select the same observations from the same seed. A draw takes two
+random numbers from Stata's stream (none for a full sample or an empty
+selection) and {cmd:sample} takes more, so random numbers drawn afterwards differ
+too.
 
 
 {marker options}{...}
@@ -139,7 +142,8 @@ are not updated. {opt verbose} and {opt threads()} have no effect.
 {pstd}
 Numeric and string grouping variables are allowed; missing group values form
 groups. Without {opt by()}, the retained observations keep their original
-order ({cmd:sample} leaves them in random order). Weights are not accepted.
+order, and a sorted dataset stays sorted ({cmd:sample} leaves them in random
+order). Weights are not accepted.
 
 {pstd}
 {cmd:csample} drops observations in place. Use {helpb preserve} first if
@@ -196,7 +200,8 @@ truncation can still leave incomplete data.
 {synopt:{cmd:_csample_kept}}number of eligible observations kept{p_end}
 {synopt:{cmd:_csample_dropped}}number of eligible observations dropped{p_end}
 {synopt:{cmd:_csample_ngroups}}number of groups{p_end}
-{synopt:{cmd:_csample_threads}}number of threads used{p_end}
+{synopt:{cmd:_csample_threads}}threads used to draw, at most one per group{p_end}
+{synopt:{cmd:_csample_time_}{it:phase}}seconds in the plugin; {it:phase} is {cmd:load}, {cmd:sort}, {cmd:sample}, {cmd:store}, or {cmd:total}{p_end}
 
 {pstd}
 If the dataset is empty or the selection is evaluated and no observations

@@ -2,30 +2,31 @@
 
 [Developer guide](README.md) · [Style](STYLE.md)
 
-- [Performance Guidelines](#performance-guidelines)
+- [How creplace works](#how-creplace-works)
+- [Benchmark drivers](#benchmark-drivers)
+- [Measuring changes](#measuring-changes)
+- [Parallelization](#parallelization)
+- [Memory access](#memory-access)
+- [Allocation and timing checks](#allocation-and-timing-checks)
 
-## Performance Guidelines
+## Performance guidelines
 
-### Exploratory replace
+### How creplace works
 
 `creplace` accepts `replace` syntax and forwards unrecognized cases unchanged
-to native `replace`, using the caller's version. Its closed C grammar accelerates
-row-local numeric arithmetic/comparisons, eleven common numeric functions and
-fixed-string literal assignments. Subscripts, other functions, user scalar
-references, by groups, promotions, strL and other string expressions retain
-native evaluation. Decimal/exponent literals are parsed once by Stata into
-temporary scalars and bound to C constants on the calling thread, avoiding a
-second implementation of Stata's number parser. Only numeric literal tokens
-are evaluated during binding; arbitrary user expressions are never evaluated.
-See `help creplace` for the precise accelerated subset and size thresholds.
+to native `replace`, using the caller's version. One plugin call (`creplace scan`)
+splits the statement in local `0`, lists its names and literals and reports the
+protocol. The wrapper checks the names, lets Stata convert each literal into a
+temporary scalar, and calls `creplace run <type>`, which is `cgenerate`'s engine
+with a store in place (`cgenerate_replace()`), always in exact mode.
 
-The implementation streams disjoint observations, uses checked numeric stores,
-counts actual changes in the write loop, and holds Break during the write.
-It creates no sample column, dataset copy or observation map. Only referenced
-columns enter the plugin. A recognized expression must neither promote the
-target nor change another observation's input; unsupported syntax is rejected
-before any write. Never retry native replace after a streaming write error.
-Sorted targets stay native so sort metadata is invalidated as Stata expects.
+The C side refuses before any write what it cannot do. It writes disjoint
+segments, counts the real changes, and holds Break. An integer result that does
+not fit stops it: the values written so far are put back from an undo log, and
+`replace` runs the statement and widens the variable. String results that may be
+too long are measured before the first write. A sort
+key whose values changed loses its sort marker as after `replace`. Never retry
+native `replace` after a write error.
 Common assignments fuse evaluation and stores. Other expressions use a
 topologically ordered, 256-row tiled evaluator with one read per unique source
 per expression, rather than recursive interpretation per row. Each worker has
@@ -40,14 +41,18 @@ specialized outside the row loop, and numeric store bookkeeping is inlined.
 Unchecked stores remain prohibited: the shared transfer implementation records
 real Stata corruption with concurrent unchecked stores.
 
-The four-thread crossover is 500k rows for floats, integers and fixed strings,
-and 1M for doubles. Smaller datasets take a short native path before parsing.
+C starts at 10,000 rows for integer and fixed-string targets, which `replace`
+works through one row at a time. For floats and doubles, which it spreads over its
+processors, C starts at 50,000 rows with a function or condition, 150,000 with
+plain arithmetic and 20,000 with `by`. At 1M rows of 20 variables
+`count = count + 1` takes 2.6 ms in C and 28 ms in `replace`, `y = ln(abs(y))` 2.7
+and 8.5 ms.
 Literal binding skips ordinary integers, function scans run only when needed,
 and an already-loaded plugin verifies its protocol directly before dispatch;
 missing or incompatible plugins still use the shared loader and diagnostics.
 
 Run `pytest tests/stata/commands/creplace` for exact
-differential checks. The three tests are in `tests/stata/commands/creplace/`:
+differential checks. The tests are in `tests/stata/commands/creplace/`:
 `parity` compares values, storage types, output, errors, sort metadata, RNG
 state and saved results; `numerics` adds decimal rounding, all missing
 codes, function nesting/arity, extreme finite values and direct C tile-boundary
@@ -63,8 +68,6 @@ AB/BA timings at 1,000 through 10 million rows; it writes
 The fourth argument sets ctools workers; compare both the default and Stata's
 licensed core count. Optional fifth/sixth arguments select an ado build directory
 and case list, allowing old/new implementations to use identical fixtures.
-This is an exploration, not a claim that every replace
-statement is faster. Rebuild the plugin from the current sources before use.
 `benchmarks/creplace_numeric.do` measures the four-thread float/double
 crossover on compact and padded layouts, from 1k to 10M rows. The default is six
 alternating measured trials plus a warm-up, with identical physical target
@@ -74,8 +77,8 @@ columns, resets and comparisons outside timing, and exact value/type assertions.
 
 `src/ctools_expr.c` parses a Stata expression into nodes in topological
 order and evaluates them for tiles of 256 observations, one node at a time.
-`creplace` uses its original grammar (`CE_GRAMMAR_REPLACE`); `cgenerate` adds
-`^`, subscripts, `sum()`, more functions and strings (`CE_GRAMMAR_GENERATE`).
+Both commands use the full grammar (`CE_GRAMMAR_GENERATE`), with `^`, subscripts,
+`sum()` and strings; `CE_GRAMMAR_REPLACE` is a subset without them.
 The parser reads nothing but bound scalars and variable types, and refuses
 anything outside its grammar, so both commands decide before their first
 write. The inline functions in `ctools_expr.h` are Stata's definitions,
@@ -138,14 +141,15 @@ The algorithms:
 - `expm1` uses a degree-14 series after reduction by ln 2.
 - `sinh` and `cosh` use their series below 1 and the table `exp` above.
 
-Each kernel is within 2 ulp of the correctly rounded value (mpmath references)
-and within 3.2e-16 relative of exact mode over 170M arguments. Missing values,
+Each kernel except `logit()` is within 2 ulp of the correctly rounded value
+(mpmath references). `logit()` takes the log of the rounded quotient `p/(1-p)`,
+as Stata does. All are within 3.2e-16 relative of exact mode over 170M arguments. Missing values,
 domains, signed zeros and the C library's results outside the fast ranges are
 those of the matching `ce_*` function. The fast ranges exclude subnormal `exp`
 results, |x| > 1.5e6 for `sin` and `cos`, |x| > 708 for `expm1`, `sinh` and
 `cosh`, and `atan2(0, 0)`. The C library also keeps three cases in both modes:
 
-- non-integer powers, `exp(y*ln(x))` in Stata, where a last-bit difference in
+- powers other than integers up to 64 in magnitude, `exp(y*ln(x))` in Stata, where a last-bit difference in
   `ln` grows by `|y ln x|` (1e-13 for `x^30.5`);
 - `invcloglog()`, where `1 - exp(-exp(x))` cancels (about 2e-12 at x = -10);
 - random-number functions, their arguments, and the `if` condition of a
@@ -218,20 +222,63 @@ broke even near 30,000 observations (1.02-1.08 times `generate`'s speed),
 `rnormal()` and `runiformint()` near 15,000-20,000 (1.24 at 20,000), reaching
 5 and 3.5 times at 1M.
 
+### Benchmark drivers
+
+`python3 benchmarks/bench.py <action> --help` lists the arguments of an action.
+Timings that are published are described in the
+[benchmark instructions](../performance/README.md); these drivers publish nothing.
+
+| Action or file in `benchmarks/` | Times |
+|---|---|
+| `bench.py commands`, `readme` | `cinterpolate`, `csplit` and `crangejoin` against the original commands |
+| `bench.py all-commands` | 28 cases of the older commands, two builds |
+| `bench.py io`, `compare_io.py`, `io_import_steps.py`, `io_investigation.py` | Text and Excel import and export, by build |
+| `bench.py encode`, `group`; `string_conversion_overhead.do` | `cencode`, `cdecode`, `cdestring` and the grouping helper |
+| `bench.py sort`; `sorting.do` (`csort_hold_breakeven`, `csort_integer_range`, `csort_esample`) | `csort`, the size from which it holds observations in the plugin, the key range up to which it counts, and the cost of `e(sample)` |
+| `bench.py matching` | `cpsmatch` |
+| `bench.py transport`, `transport-campaign`, `bigdata` | Reads and writes through Stata's plugin interface; see [data transfer](DATA_TRANSFER_TILES.md) |
+| `sampling.do`, `csample_compaction_lifetime.do` | `csample` and `cbsample` |
+| `creplace.do`, `creplace_numeric.do`, `cgenerate.do`, `csummarize.do` | The command in the name |
+| `cegen_improvements.py`, `cegen_investigation.py` | `cegen`, two builds or one |
+| `hdfe_ado_overhead.do` | Ado code of the fixed-effects estimators |
+| `numeric_paths.py`, `release_numerics.py`, `core_release_paths.do`, `core_release_ado_paths.do` | Numerical paths of several commands, two builds |
+| `speed.do`, `diagnostics.do` | Every command on synthetic data; single probes |
+
+Run a workload in `speed.do`, `sorting.do`, `io.do`, `groups.do`, `commands.do` or
+`diagnostics.do` by its name, the text compared with `__workload` in the file:
+`python3 benchmarks/bench.py do cappend_thresholds --output temp/cappend`.
+
 ### Measuring changes
 
 Measure changes with the same data and options in both builds. The
 three-command benchmark compares `cinterpolate`, `csplit` and `crangejoin` with
-Stata or SSC commands at 1M, 5M and 20M rows. Use
-`python3 benchmarks/bench.py readme` with a saved build,
-then `python3 benchmarks/bench.py summarize-readme` to check the
-logs and summarize all trials. The scripts alternate execution order, use a clock
-that cannot jump backward, and check every output cell outside the timed code.
+Stata or SSC commands at 1M, 5M and 20M rows (`--sizes` selects others). It
+needs a built copy of the source tree and a folder with the original
+`ipolate.ado`, `split.ado` and `rangejoin.ado`:
 
-`python3 benchmarks/bench.py all-commands` compares public commands on 40
-mixed-type columns. Run baseline and candidate builds in B-C-C-B order, each in
-a separate Stata process. The script copies the plugin and ado files for each
-run and checks that every planned timing and output comparison is present.
+```sh
+python3 benchmarks/bench.py readme --snapshot <source tree> --reference <folder> \
+    --output temp/readme_commands
+# run the Stata commands it prints, then
+python3 benchmarks/bench.py summarize-readme temp/readme_commands \
+    --csv temp/readme_commands/timings.csv
+```
+
+The runs alternate execution order, use a clock that cannot jump backward, and
+check every output cell outside the timed code.
+
+`python3 benchmarks/bench.py all-commands` times 28 cases of the older commands
+on 40 mixed-type columns. Run the two builds in B-C-C-B order, each in a
+separate Stata process, then summarize:
+
+```sh
+python3 benchmarks/bench.py all-commands --build <build B> --label b1 --output temp/all_commands
+# the same with --build <build C> --label c1 and c2, then <build B> --label b2
+python3 benchmarks/bench.py all-commands --output temp/all_commands --summarize
+```
+
+The script copies the plugin and ado files for each run and checks that every
+planned timing and output comparison is present.
 
 For `cinterpolate` and `csplit`, pass the original observation selection to the
 plugin. Use `skipif` only when there is no `if` condition to evaluate. Write
@@ -292,7 +339,7 @@ commit or a different command. A successful apply keeps the undo copy.
 
 2. **Choose OpenMP or the persistent pool**: see [Choosing OpenMP or the Thread Pool](RUNTIME.md#choosing-openmp-or-the-thread-pool).
 
-### Memory Access
+### Memory access
 
 1. **Process data in cache-friendly order** (sequential access):
    ```c
@@ -317,10 +364,7 @@ commit or a different command. A successful apply keeps the undo copy.
 
 ### Allocation and timing checks
 
-Allocate and free as described in [Memory Management](RUNTIME.md#memory-management) and
-[Check Macros](RUNTIME.md#check-macros): matching allocation and free functions (a
-mismatch crashes on Windows), `CTOOLS_CHECK_ALLOC`, and `ctools_safe_malloc2/3`
-for sizes from user data. Free in reverse order of allocation, and support the
+Allocate and free as described in [Memory management](RUNTIME.md#memory-management):
+matching allocation and free functions (a mismatch crashes on Windows), and
+`ctools_safe_malloc2/3` for sizes from user data. Free in reverse order of allocation, and support the
 `verbose` option for timing output.
-
----

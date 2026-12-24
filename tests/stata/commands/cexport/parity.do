@@ -2563,6 +2563,36 @@ else test_fail "excel missing(): numbers and text as native" "cf rc=`rc'"
 capture erase "temp/audit_miss_n.xlsx"
 capture erase "temp/audit_miss_c.xlsx"
 
+* In a %t column a missing() number is a date value, so its cell shows that
+* date. (%tC is left out: export excel writes its clocks without cofC().)
+foreach ext in xlsx xls {
+    foreach m in -9 99 1.5 20000 {
+        clear
+        set obs 3
+        gen d = 1000*_n if _n > 1
+        gen m = 700 + _n if _n > 1
+        gen y = 2000 + _n if _n > 1
+        gen double c = 1.9e12 + 1000*_n if _n > 1
+        gen x = _n if _n > 1
+        format d %td
+        format m %tm
+        format y %ty
+        format c %tc
+        capture noisily {
+            export excel using "temp/audit_miss_n.`ext'", missing(`m') replace
+            cexport excel using "temp/audit_miss_c.`ext'", missing(`m') replace
+            import excel using "temp/audit_miss_n.`ext'", clear
+            save `audit_miss', replace
+            import excel using "temp/audit_miss_c.`ext'", clear
+            cf _all using `audit_miss', all
+        }
+        if _rc test_fail "excel missing(`m') in date columns, `ext'" "r(`=_rc')"
+        else test_pass "excel missing(`m') in date columns, `ext'"
+        capture erase "temp/audit_miss_n.`ext'"
+        capture erase "temp/audit_miss_c.`ext'"
+    }
+}
+
 * A sheet name equal to another only ignoring the case of non-ASCII letters
 * fails as natively (r(9901)) and adds no second sheet
 clear
@@ -2576,6 +2606,16 @@ import excel using "temp/audit_case.xlsx", describe
 if `rc' == 9901 & r(N_worksheet) == 1 test_pass "excel sheet names differing only in case"
 else test_fail "excel sheet names differing only in case" "rc=`rc', sheets `=r(N_worksheet)'"
 capture erase "temp/audit_case.xlsx"
+capture erase "temp/audit_case.xls"
+export excel using "temp/audit_case.xls", sheet("Données") firstrow(variables)
+foreach action in "" ", modify" ", replace" {
+    capture cexport excel using "temp/audit_case.xls", sheet("DONNÉES"`action')
+    local rc = _rc
+    import excel using "temp/audit_case.xls", describe
+    if `rc' == 9901 & r(N_worksheet) == 1 test_pass "excel .xls sheet names differing only in case`action'"
+    else test_fail "excel .xls sheet names differing only in case`action'" "rc=`rc', sheets `=r(N_worksheet)'"
+}
+capture erase "temp/audit_case.xls"
 
 * A carriage return is written as export excel writes it (as such), so a
 * reader takes CR and CR LF for LF in both workbooks
@@ -2809,6 +2849,29 @@ else test_fail "IO-18 export sasxport5 val(none)" "cexport rc=`rc_c', native rc=
 capture erase "temp/gap_val_n.xpt"
 capture erase "temp/gap_val_c.xpt"
 capture erase "temp/formats.xpf"
+clear
+
+* XPORT 5 holds magnitudes below 2^249 (9.046e74); larger ones are r(459), as
+* in export sasxport5
+foreach x in 9e74 -9e74 9.1e74 7e75 -7e75 {
+    foreach w in n c {
+        clear
+        quietly set obs 1
+        gen double d = `x'
+        local cmd = cond("`w'" == "n", "export", "cexport")
+        capture erase "temp/gap_range.xpt"
+        capture `cmd' sasxport5 d using "temp/gap_range.xpt", vallabfile(none)
+        local rc_`w' = _rc
+        local back_`w' ""
+        if !_rc {
+            import sasxport5 "temp/gap_range.xpt", clear
+            local back_`w' : display %21x d[1]
+        }
+    }
+    if `rc_c' == `rc_n' & "`back_c'" == "`back_n'" & `rc_n' == cond(abs(`x') > 9.05e74, 459, 0) test_pass "XPORT5 value `x'"
+    else test_fail "XPORT5 value `x'" "cexport rc=`rc_c' `back_c', native rc=`rc_n' `back_n'"
+}
+capture erase "temp/gap_range.xpt"
 clear
 
 * SECTION: display formats and value labels written by the plugin

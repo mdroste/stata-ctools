@@ -71,7 +71,7 @@ program define _crangestat_impl
     * Freeze incoming-r() qualifiers before parsing helpers replace r().
     if `"`if'"' != "" {
         tempvar __incoming_sample
-        mark `__incoming_sample' `if' `in'
+        _ctools_mark `__incoming_sample' `macval(if)' `in'
         local if "if `__incoming_sample'"
     }
     if !inrange(`threads', 0, 256) {
@@ -167,8 +167,7 @@ program define _crangestat_impl
             di as error "crangestat: invalid interval low bound '`int_low''"
             exit 198
         }
-        local int_low_val : display %24.17g `int_low'
-        local int_low_val = strtrim("`int_low_val'")
+        local int_low_val = strtrim(strofreal(`int_low', "%24.17g"))
     }
 
     if "`int_high'" == "." {
@@ -181,8 +180,7 @@ program define _crangestat_impl
             di as error "crangestat: invalid interval high bound '`int_high''"
             exit 198
         }
-        local int_high_val : display %24.17g `int_high'
-        local int_high_val = strtrim("`int_high_val'")
+        local int_high_val = strtrim(strofreal(`int_high', "%24.17g"))
     }
 
     * Start timing
@@ -555,7 +553,7 @@ program define _crangestat_impl
         * mark, not marksample: a row whose weight is missing or zero still
         * gets results
         tempvar touse
-        mark `touse' `if' `in'
+        _ctools_mark `touse' `macval(if)' `in'
         tempvar sample_key
         quietly generate double `sample_key' = `keyvar' if `touse'
         local keyvar `sample_key'
@@ -670,7 +668,8 @@ program define _crangestat_impl
 
     * Build argument string for plugin
     * Format: nstats nsource nby key_idx source_indices... result_indices... by_indices... stat_types... source_var_map... excl_indices... [options]
-    local plugin_args "`nstats' `nsource' `nby' `key_idx' `source_indices' `result_indices' `by_indices' `stat_codes' `source_var_map' `excl_indices' `opts'"
+    * (through a local: long lists exceed Stata's limit on the plugin argument)
+    local __ctools_args "`threads_opt' `nstats' `nsource' `nby' `key_idx' `source_indices' `result_indices' `by_indices' `stat_codes' `source_var_map' `excl_indices' `opts'"
 
     * Call plugin
     if `__do_timing' {
@@ -679,7 +678,7 @@ program define _crangestat_impl
         if "`__ct_elapsed92'" == "" local __ct_elapsed92 = 0
         quietly _ctools_clock __ct_start92
     }
-    if `nstats' > 0 plugin call ctools_plugin `all_vars', "crangestat `threads_opt' `plugin_args'"
+    if `nstats' > 0 plugin call ctools_plugin `all_vars', "crangestat argslocal"
     if `nstats' > 0 & `need_general' {
         * An older plugin ignores excludeby() and weights
         capture confirm scalar _crangestat_general
@@ -736,11 +735,10 @@ program define _crangestat_impl
                     local multi_idx `multi_idx' `=`nv'+`j''
                 }
                 mata: (void) st_addvar("double", tokens(st_local("multi_out")), 1)
-                local multi_args "`fname' `nout' `nin' `nby' `key_idx' `multi_src' `multi_idx' `by_indices' `excl_indices'"
+                local __ctools_args "`threads_opt' `fname' `nout' `nin' `nby' `key_idx' `multi_src' `multi_idx' `by_indices' `excl_indices' `multi_opts'"
                 local crs_pair_state
                 * Older plugins reject unsupported prefixes or layouts with r(198).
-                capture plugin call ctools_plugin `all_vars' `multi_out', ///
-                    "crangestat `threads_opt' `multi_args' `multi_opts'"
+                capture plugin call ctools_plugin `all_vars' `multi_out', "crangestat argslocal"
                 local multi_rc = _rc
                 if !inlist(`multi_rc', 0, 198) exit `multi_rc'
                 if inlist("`crs_pair_state'", "ok", "repair") {
@@ -1196,7 +1194,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1252,6 +1250,91 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc {
+            * the plugin's first use; the command reports a load that fails
+            capture _ctools_load
+            if !_rc {
+                capture program ctools_plugin, plugin using("`__ctools_plugin'")
+                capture plugin call ctools_plugin, "mark scan"
+            }
+            if _rc local _ctm_ok
+        }
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" mark `touse' `macval(0)'
 end
 
 * Failure-handling mode in a ctools wrapper's options.

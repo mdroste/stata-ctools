@@ -667,6 +667,23 @@ local same = `same' & !_rc & r(checksum) == `ck2'
 _csql_ok "csql [saving] a failing query leaves an existing .dta / .parquet file intact" ///
     `=cond(`rc1' == 0 | `rc2' == 0, 1, !`same')' "r(`rc1') r(`rc2') same `same'"
 
+* replacing a file: compressed as its name says, also when the query reads
+* it or a pattern finds everything in its folder
+capture mkdir `"`__dir'/over"'
+csql, query("SELECT range AS r FROM range(5)") saving(`"`__dir'/over/z.csv.gz"', replace)
+quietly checksum `"`__dir'/over/z.csv.gz"'
+local ck1 = r(checksum)
+csql, query("SELECT range AS r FROM range(900)") saving(`"`__dir'/over/z.csv.gz"', replace)
+csql, query("SELECT * FROM '`__dir'/over/z.csv.gz' WHERE r < 5 ORDER BY r") saving(`"`__dir'/over/z.csv.gz"', replace)
+quietly checksum `"`__dir'/over/z.csv.gz"'
+_csql_ok "csql [saving] a replaced .csv.gz stays compressed" `=!(r(checksum) == `ck1')' "`ck1' `=r(checksum)'"
+erase `"`__dir'/over/z.csv.gz"'
+csql, query("SELECT 1 AS a") saving(`"`__dir'/over/p.parquet"', replace)
+capture csql, query("SELECT a + 1 AS a FROM read_parquet('`__dir'/over/*')") saving(`"`__dir'/over/p.parquet"', replace)
+local rc1 = _rc
+capture csql, query("SELECT a FROM '`__dir'/over/p.parquet'") local(a)
+_csql_ok "csql [saving] a file pattern finds no temporary file" `=!(`rc1' == 0 & "`a'" == "2")' "r(`rc1') a `a'"
+
 * option errors
 capture csql, query("SELECT 1 AS x") strl(0)
 local r1 = _rc
@@ -759,6 +776,135 @@ capture csql, ver
 local rc = _rc
 capture quietly csql, vers
 _csql_ok "csql ver is ambiguous; vers is version" `=!(`rc' == 198 & _rc == 0 & "`r(version)'" != "")' "rc `rc' `=_rc'"
+
+* fractional daily dates in a .dta file stop as those in memory do
+clear
+set obs 3
+generate double d = 20000 + _n / 4
+format d %td
+quietly save `"`__dir'/frac.dta"', replace
+capture csql, query("SELECT * FROM stata")
+local rc1 = _rc
+capture csql using `"`__dir'/frac.dta"', query("SELECT * FROM data") clear
+local rc2 = _rc
+capture csql, query(`"SELECT * FROM read_dta('`__dir'/frac.dta')"') clear
+local rc3 = _rc
+capture csql using `"`__dir'/frac.dta"', query("SELECT * FROM data") nodatetime clear
+_csql_ok "csql [nodatetime] fractional %td values of a .dta file: the error of the data in memory" ///
+    `=!(`rc1' != 0 & `rc2' == `rc1' & `rc3' == `rc1' & _rc == 0 & d[1] == 20000.25)' "rc `rc1' `rc2' `rc3' `=_rc' `=d[1]'"
+
+* periods stop as days do, and so does a date SQL cannot hold
+foreach how in "%tm 662.25" "%tq 200.5" "%th 100.5" "%tw 2000.5" "%tq 5e8" "%tm 1e8" "%td 1e12" "%tc 5e16" {
+    gettoken fmt value : how
+    clear
+    set obs 3
+    generate double d = _n
+    replace d = `value' in 2
+    format d `fmt'
+    quietly save `"`__dir'/frac.dta"', replace
+    capture csql, query("SELECT * FROM stata") clear
+    local rc1 = _rc
+    capture csql using `"`__dir'/frac.dta"', query("SELECT * FROM data") clear
+    local rc2 = _rc
+    capture csql using `"`__dir'/frac.dta"', query("SELECT * FROM data") nodatetime clear
+    _csql_ok "csql [nodatetime] no date in SQL: `how'" ///
+        `=!(`rc1' != 0 & `rc2' == `rc1' & _rc == 0 & d[2] == `value')' "rc `rc1' `rc2' `=_rc' `=d[2]'"
+}
+
+* a leading ~ is the home directory in every file name (here the test folder,
+* reached from there)
+if c(os) != "Windows" {
+    local home : environment HOME
+    local up
+    local rest `"`home'"'
+    gettoken part rest : rest, parse("/")
+    while `"`part'"' != "" {
+        if `"`part'"' != "/" local up "`up'/.."
+        gettoken part rest : rest, parse("/")
+    }
+    local tilde `"~`up'`__dir'"'
+    clear
+    set obs 3
+    generate byte x = _n
+    quietly save `"`__dir'/home.dta"', replace
+    tempname __fh
+    file open `__fh' using `"`__dir'/home.sql"', write text replace
+    file write `__fh' "SELECT sum(x) AS s FROM stata;" _n
+    file close `__fh'
+    local rcs
+    capture csql using `"`tilde'/home.dta"', query("SELECT sum(x) AS s FROM data") scalar(s1)
+    local rcs "`rcs' `=_rc'"
+    capture csql, query(`"SELECT sum(x) AS s FROM '`tilde'/home.dta'"') scalar(s2)
+    local rcs "`rcs' `=_rc'"
+    capture csql, file(`"`tilde'/home.sql"') scalar(s3)
+    local rcs "`rcs' `=_rc'"
+    capture csql, query("SELECT x FROM stata") saving(`"`tilde'/home_out.dta"', replace)
+    local rcs "`rcs' `=_rc'"
+    capture csql, query(`"COPY (SELECT x FROM stata) TO '`tilde'/home_copy.dta'"')
+    local rcs "`rcs' `=_rc'"
+    capture confirm file `"`__dir'/home_out.dta"'
+    local rcs "`rcs' `=_rc'"
+    capture confirm file `"`__dir'/home_copy.dta"'
+    local rcs "`rcs' `=_rc'"
+    capture csql, query("SELECT x FROM stata") saving(`"`tilde'/home_out.dta"')
+    local rcs "`rcs' `=_rc'"
+    _csql_ok "csql reads a leading ~ as the home directory in using, SQL, file() and saving()" ///
+        `=!("`rcs'" == " 0 0 0 0 0 0 0 602" & s1 == 6 & s2 == 6 & s3 == 6)' "rc`rcs'"
+}
+
+* a damaged .dta file: an error, not other values
+capture mata: mata drop _cx_damage()
+mata:
+void _cx_damage(string scalar from, string scalar to, string scalar how)
+{
+    real scalar fh, p
+    string scalar s, part
+
+    fh = fopen(from, "r")
+    s = ""
+    while ((part = fread(fh, 65536)) != J(0, 0, "")) s = s + part
+    fclose(fh)
+    if (how == "insert") {
+        p = strpos(s, "<data>") + 10
+        s = substr(s, 1, p) + "x" + substr(s, p + 1, .)
+    }
+    else if (how == "delete") {
+        p = strpos(s, "<data>") + 10
+        s = substr(s, 1, p) + substr(s, p + 2, .)
+    }
+    else {
+        /* the second strL's header */
+        p = strpos(s, "<strls>") + 7
+        p = p + strpos(substr(s, p + 3, .), "GSO") + 2
+        s = substr(s, 1, p - 1) + "XXX" + substr(s, p + 3, .)
+    }
+    fh = fopen(to, "rw")
+    fwrite(fh, s)
+    fclose(fh)
+}
+end
+clear
+set obs 6
+generate long id = _n
+generate double x = _n / 3
+generate strL s = "text " + string(_n)
+quietly save `"`__dir'/whole.dta"', replace
+foreach how in insert delete strl {
+    capture erase `"`__dir'/hurt.dta"'
+    mata: _cx_damage(st_local("__dir") + "/whole.dta", st_local("__dir") + "/hurt.dta", "`how'")
+    use `"`__dir'/whole.dta"', clear
+    capture use `"`__dir'/hurt.dta"'
+    local rc0 = _rc
+    use `"`__dir'/whole.dta"', clear
+    capture csql using `"`__dir'/hurt.dta"', query("SELECT * FROM data") clear
+    local rc1 = _rc
+    capture csql, query(`"SELECT * FROM '`__dir'/hurt.dta'"') clear
+    local rc2 = _rc
+    _csql_ok "csql refuses a damaged .dta file and keeps the data [`how']" ///
+        `=!(`rc0' != 0 & `rc1' == 610 & `rc2' == 610 & _N == 6 & s[6] == "text 6")' "rc `rc0' `rc1' `rc2' N `=_N'"
+}
+csql using `"`__dir'/whole.dta"', query("SELECT * FROM data") clear
+_csql_ok "csql reads the same file undamaged" `=!(_N == 6 & s[6] == "text 6" & id[6] == 6)' ""
 
 print_summary "csql_extra"
 global CTOOLS_TEST_COMPLETE "checks"

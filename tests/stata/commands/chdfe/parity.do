@@ -416,6 +416,50 @@ capture noisily {
 }
 if _rc test_fail "chdfe rejects response underflow before clear publication" "r(`=_rc')"
 else test_pass "chdfe rejects response underflow before clear publication"
+* A slope named twice is one slope
+clear
+set obs 400
+set seed 12
+generate pid=ceil(_n/8)
+generate double x1=rnormal()
+generate double x2=rnormal()
+generate double y=rnormal()
+foreach a in "pid##c.(x1 x1)" "pid#c.(x1 x1)" "pid##c.(x1 x2 x1)" {
+    capture noisily {
+        quietly hdfe y, absorb(`a') gen(h_)
+        local df=e(df_a)
+        local ext `e(extended_absvars)'
+        quietly chdfe y, absorb(`a') gen(c_)
+        assert e(df_a)==`df' & "`e(extended_absvars)'"=="`ext'"
+        assert reldif(c_y,h_y)<1e-6
+    }
+    if _rc test_fail "chdfe repeated slope: `a'" "r(`=_rc')"
+    else test_pass "chdfe repeated slope: `a'"
+    capture drop h_* c_*
+}
+* The base level of a lagged factor variable is left out, as in hdfe
+clear
+set obs 400
+set seed 12
+generate id=ceil(_n/20)
+bysort id: generate t=_n
+xtset id t
+generate g=mod(_n+floor(_n/7),3)
+generate double y=rnormal()
+foreach v in "L.i.g" "ib2L.g" "L(0/1).i.g" "L2.ib1.g" "i.g#L.i.g" "L.ibn.g" {
+    capture noisily {
+        quietly hdfe y `v', absorb(id) gen(q_)
+        quietly ds q_*
+        local expected `r(varlist)'
+        drop q_*
+        quietly chdfe y `v', absorb(id) gen(q_)
+        quietly ds q_*
+        assert "`r(varlist)'"=="`expected'"
+    }
+    if _rc test_fail "chdfe base levels of `v'" "r(`=_rc')"
+    else test_pass "chdfe base levels of `v'"
+    capture drop q_*
+}
 * Rejected options say why
 do "tests/stata/lib/message_helpers.do"
 sysuse auto, clear
@@ -426,6 +470,9 @@ _ct_says "transform() must be" 198 : chdfe price, absorb(rep78) generate(r_) tra
 _ct_says "acceleration() must be" 198 : chdfe price, absorb(rep78) generate(r_) acceleration(foo)
 _ct_says "tolerance() must be" 198 : chdfe price, absorb(rep78) generate(r_) tolerance(2)
 _ct_says "needs a categorical variable" 198 : chdfe price, absorb(c.weight) generate(r_)
+_ct_says "no observations" 2000 : chdfe price if price<0, absorb(rep78) generate(r_)
+generate long __alone = _n
+_ct_says "no observations left after dropping singletons" 2000 : chdfe price, absorb(__alone) generate(r_)
 * A projection that stops at maxiter() says so, as hdfe does, not a generic failure
 _ct_says "convergence not achieved in 2 iterations" 430 : chdfe price weight, absorb(rep78 turn foreign) generate(r_) maxiter(2)
 noisily print_summary "chdfe"

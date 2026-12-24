@@ -12,7 +12,7 @@ See [Attribution](../ATTRIBUTION.md#cwinsor).
 `compat()` mode to create new variables. Plain `cwinsor x` changes `x`
 in place and displays a note before doing so.
 
-```stata
+```stata template
 cwinsor x, compat(winsor2)       // creates x_w
 cwinsor x, compat(gstats) trim   // creates x_tr
 cwinsor x, replace               // changes x
@@ -44,7 +44,7 @@ label, or its name when it has none.
 
 ## Syntax
 
-```stata
+```text
 cwinsor varlist [if] [in] [weight] [, cuts(# #) p(#) q(#) trim by(varlist) nomissing ///
     suffix(string) prefix(string) generate(namelist) replace label ///
     compat(name) snapshot fast threads(#) verbose]
@@ -62,7 +62,7 @@ cwinsor varlist [if] [in] [weight] [, cuts(# #) p(#) q(#) trim by(varlist) nomis
 | `p(#)` | Lower percentile (default 1). `p()` is also the abbreviation of `prefix()`, as in `gstats winsor`: a number is the percentile, a name the prefix |
 | `q(#)` | Upper percentile (default 99); may equal, but not be less than, the lower one |
 | `trim` | Set values outside the cutoffs to missing instead of to the cutoffs |
-| `by(varlist)` | Compute the cutoffs separately within each group |
+| `by(varlist)` | Compute the cutoffs separately within each group. A `strL` variable may hold text of at most 2,045 bytes (longer or binary values: error 109) |
 | `nomissing` | With `by()`, leave out observations with a missing value of any `by()` variable: they are neither used nor changed (new variables are missing there). Without it, missing values form groups of their own |
 | `suffix(string)` | Create new variables named *varname* followed by `string` |
 | `prefix(name)` | Prepend `name` to each source name. Also accepts `pr(name)` or `p(name)`. With `suffix()` too, the result is *prefix* *varname* *suffix* |
@@ -142,7 +142,10 @@ cwinsor price mpg weight, threads(4) verbose
 **Without weights**, the rule is `winsor2`'s. For sorted nonmissing values
 x[1], …, x[N] and a percentile p, let h = N·p/100. If h is an integer, the
 cutoff is (x[h] + x[h+1])/2; otherwise it is x[ceil(h)]. The endpoints are the
-minimum and maximum. Without `by()`, the cutoffs pass through Stata local
+minimum and maximum. Whether h is an integer is judged as in `winsor2`: with
+`by()` by `egen pctile()`'s exact comparison, which rounding in N·p can decide,
+and without `by()` with `_pctile`'s small tolerance. The two can differ for
+percentiles such as 33.3. Without `by()`, the cutoffs pass through Stata local
 macros, which can round them. With `by()`, each group's cutoffs are first
 stored in the source's type, as `winsor2` stores them: truncated for `byte`,
 `int` and `long`, rounded for `float`. With `compat(gstats)`, the cutoffs
@@ -206,7 +209,9 @@ finishes. When `replace` is combined with `generate()`, `suffix()` or
 With `compat(winsor2)`, `cuts(0 100)` and `cuts(100 0)` leave the data
 unchanged, create no targets and return all five scalars as missing.
 
-With `verbose`, the timings are displayed but not stored.
+With or without `verbose`, the plugin's timings are also left, in seconds, in the
+global scalars `_cwinsor_time_load`, `_cwinsor_time_sort`, `_cwinsor_time_groups`,
+`_cwinsor_time_winsor`, `_cwinsor_time_store` and `_cwinsor_time_total`.
 
 ## Differences from winsor2
 
@@ -235,24 +240,10 @@ With `verbose`, the timings are displayed but not stored.
 
 ## Performance
 
-The README speedups come from the benchmark profile, which runs
-`cwinsor x1 x2 x3, cuts(1 99) replace` against
-`winsor2 x1 x2 x3, cuts(1 99) replace` and
-`gstats winsor x1 x2 x3, cuts(1 99) replace` on its 20-variable datasets,
-where `x1` is a `double` and `x2` and `x3` are `float` (see the
-[published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md#run-from-stata)).
-One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
-with 4 processors for the Stata commands, 12 threads for ctools, on an Apple M4 Pro:
-
-| Stata command | Observations | Stata | `cwinsor` | Speedup |
-|---------------|-------------:|------:|----------:|--------:|
-| `winsor2` | 1M | 0.798 s | 0.021 s | 38.0× |
-| `winsor2` | 10M | 11.241 s | 0.121 s | 92.9× |
-| `winsor2` | 25M | 33.499 s | 0.302 s | 110.9× |
-| `gstats winsor` | 1M | 0.190 s | 0.020 s | 9.5× |
-| `gstats winsor` | 10M | 1.133 s | 0.127 s | 8.9× |
-| `gstats winsor` | 25M | 2.297 s | 0.282 s | 8.1× |
+The [README benchmark profile](../benchmarks/readme_profile/results.md) runs
+`cwinsor x1 x2 x3, cuts(1 99) replace` against `winsor2` and `gstats winsor` on
+its 20-variable data, where `x1` is a `double` and `x2` and `x3` are `float`; see
+[how it is run](../performance/README.md#run-from-stata).
 
 ## Explicit reference behavior
 

@@ -6,8 +6,6 @@ if "`__workload'" == "" {
 
 if "`__workload'" == "hdfe_datasets" {
 /*******************************************************************************
- * validate_hdfe_datasets.do
- *
  * creghdfe vs reghdfe on Sergio Correia's HDFE benchmark collection
  * (https://www.scorreia.com/data/hdfe/): 15 real and synthetic two-way graphs,
  * from complete bipartite to path-like, several with extra identifiers.
@@ -245,8 +243,9 @@ program define hdfe_case
             local options_c "$HDFE_CONVERGED_CREGHDFE"
         }
         else if "`groups'" != "" {
-            local options_r "groupvar(__hdfe_group_r)"
-            local options_c "groupvar(__hdfe_group_c)"
+            * (not __hdfe*: both commands drop variables of that name)
+            local options_r "groupvar(_mobility_r)"
+            local options_c "groupvar(_mobility_c)"
         }
         foreach cmd in r c {
             local pass_`cmd' ""
@@ -283,18 +282,18 @@ program define hdfe_case
             "  reghdfe " %6.2f `v_t_reghdfe' "s  creghdfe " %6.2f `v_t_creghdfe' "s"
     }
 
-    capture confirm variable __hdfe_group_r __hdfe_group_c
-    if "`groups'" != "" & _rc == 0 {
-        hdfe_same_partition __hdfe_group_r __hdfe_group_c
-        if r(different) == 0 & r(groups) == `group_count' {
+    if "`groups'" != "" {
+        capture noisily hdfe_same_partition _mobility_r _mobility_c
+        if _rc test_fail "`testname' groupvar()" "r(`=_rc'): an identifier is missing"
+        else if r(different) == 0 & r(groups) == `group_count' {
             test_pass "`testname' groupvar()"
         }
         else {
             test_fail "`testname' groupvar()" "`=r(different)' rows disagree; `=r(groups)' groups, expected `group_count'"
         }
     }
-    capture drop __hdfe_group_r
-    capture drop __hdfe_group_c
+    capture drop _mobility_r
+    capture drop _mobility_c
 end
 
 /*******************************************************************************
@@ -411,6 +410,8 @@ foreach package in reghdfe ftools creghdfe {
 _ctools_load
 capture findfile `__ctools_plugin'
 di `"HDFE_ENV plugin=`r(fn)'"'
+quietly ctools, version
+di "HDFE_ENV revision=`r(plugin_revision)'"
 
 capture postclose hdfe_results
 postfile hdfe_results str12 section str28 dataset str40 varlist str32 absorb str16 vce str10 settings ///
@@ -477,18 +478,32 @@ hdfe_case y x1 x2, absorb(id2)
 quietly egen long cell = group(id1 id2)
 hdfe_oracle y x1, absorb(id1 id2) oracle(areg y x1, absorb(cell)) tolerance(1e-10)
 
-* Documented difference: reghdfe posts estimates with zero residual degrees of
-* freedom and a missing covariance; creghdfe returns r(498).
+* With x1 and x2 the model is saturated: no residual degrees of freedom. Both
+* commands post coefficients and a zero covariance. creghdfe's coefficients must
+* be the exact ones (the regression on the cells); reghdfe's stop about one
+* percent short of them on this graph, so they are not compared.
+quietly areg y x1 x2, absorb(cell)
+matrix exact = e(b)
 capture quietly reghdfe y x1 x2, absorb(id1 id2)
-local saturated_rc = _rc
-local saturated_df_r = e(df_r)
+local reference = cond(_rc, "rc=`=_rc'", "df_r=`e(df_r)'")
 capture quietly creghdfe y x1 x2, absorb(id1 id2)
-if `saturated_rc' == 0 & `saturated_df_r' == 0 & _rc == 498 {
-    test_pass "synthetic-zigzag: saturated model returns r(498)"
+local rc = _rc
+local candidate = cond(`rc', "rc=`rc'", "df_r=`e(df_r)'")
+local digits = 0
+if `rc' == 0 {
+    matrix saturated = e(b)
+    matrix_min_sigfigs exact saturated
+    local digits = r(min_sigfigs)
+    matrix saturated = e(V)
+    local variance = saturated[1, 1] + saturated[2, 2]
+}
+if "`reference'" == "df_r=0" & "`candidate'" == "df_r=0" & "`variance'" == "0" & ///
+    `digits' >= $DEFAULT_SIGFIGS {
+    test_pass "synthetic-zigzag: saturated model posts the exact coefficients"
 }
 else {
-    test_fail "synthetic-zigzag: saturated model returns r(498)" ///
-        "reghdfe rc=`saturated_rc' df_r=`saturated_df_r', creghdfe rc=`=_rc'"
+    test_fail "synthetic-zigzag: saturated model posts the exact coefficients" ///
+        "reghdfe `reference', creghdfe `candidate', digits `digits', variance `variance'"
 }
 
 /*******************************************************************************

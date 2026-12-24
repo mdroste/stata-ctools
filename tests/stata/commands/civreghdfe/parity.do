@@ -1631,9 +1631,9 @@ foreach o in "gmm2s cue" "liml gmm2s" "fuller(1) cue" "kclass(0.5) cue" "kclass(
     else test_fail "conflicting options refused: `o'" "rc=`=_rc'"
 }
 * The combinations ivreg2 accepts give its estimator: fuller() and kclass()
-* take precedence over gmm2s, kclass() over liml, and a negative fuller()
+* take precedence over gmm2s and liml, and a negative fuller()
 * is LIML
-foreach o in "fuller(1) gmm2s" "kclass(0.5) gmm2s" "liml kclass(0.5)" "fuller(-1)" ///
+foreach o in "fuller(1) gmm2s" "kclass(0.5) gmm2s" "liml kclass(0.5)" "liml fuller(1)" "fuller(-1)" ///
     "fuller(1) gmm2s robust" "fuller(-1) cluster(id)" {
     _civreghdfe_cmp, ref(ivreghdfe y w (x = z1 z2 z3), absorb(id) `o') ///
         ct(civreghdfe y w (x = z1 z2 z3), absorb(id) `o') scalars(`ivstats' j kclass lambda) ///
@@ -2092,6 +2092,40 @@ foreach spec in "" "vce(cluster idcode)" "[aw=w]" "residuals(civ_res)" {
     else test_fail "e(sample) with singletons: `spec'" ///
         "e(N)=`n' e(sample)=`marked' singletons=`singletons' _N=`=_N' singleton rows in sample=`single_in' data changed=`=("`before'" != "`after'")'"
 }
+
+* e(N_full) with fweights counts observations: a singleton, alone and with a
+* collinear regressor (a second pass), and a weight expression
+clear
+set obs 400
+gen id = cond(_n <= 3, 1000 + _n, ceil(_n / 8))
+gen fw = 1 + mod(_n, 2)
+gen double z1 = rnormal()
+gen double z2 = rnormal()
+gen double w = rnormal()
+gen double w2 = 2 * w
+gen double x = z1 + z2 + rnormal()
+gen double y = x + w + rnormal()
+foreach spec in "w (x = z1 z2) [fw=fw]" "w w2 (x = z1 z2) [fw=fw]" "w (x = z1 z2) [fw=fw*2]" "w (x = z1 z2)" {
+    capture {
+        ivreghdfe y `spec', absorb(id)
+        local ref_N = e(N)
+        local ref_full = e(N_full)
+        local ref_single = e(num_singletons)
+        civreghdfe y `spec', absorb(id)
+        assert e(N) == `ref_N' & e(N_full) == `ref_full' & e(num_singletons) == `ref_single'
+    }
+    if _rc test_fail "e(N_full): `spec'" "r(`=_rc') N_full `=e(N_full)', reference `ref_full'"
+    else test_pass "e(N_full): `spec'"
+}
+* kclass() so large that X'(I - k M_Z)X is not positive definite
+capture civreghdfe y w (x = z1 z2), kclass(50)
+if _rc == 198 test_pass "kclass(50) refused"
+else test_fail "kclass(50) refused" "r(`=_rc')"
+* a factor-variable outcome: ivreg2's r(198), previous results kept
+regress y x
+capture civreghdfe i.fw w (x = z1 z2)
+if _rc == 198 & "`e(cmd)'" == "regress" test_pass "factor-variable outcome refused"
+else test_fail "factor-variable outcome refused" "r(`=_rc') `e(cmd)'"
 
 * Cleanup to prevent state corruption before next validation script
 capture estimates drop _all

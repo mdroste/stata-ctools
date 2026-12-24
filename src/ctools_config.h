@@ -55,12 +55,10 @@
     #define CTOOLS_PREFETCH(addr)   __builtin_prefetch((addr), 0, 1)
     #define CTOOLS_PREFETCH_W(addr) __builtin_prefetch((addr), 1, 1)
     #define CTOOLS_LIKELY(x)        __builtin_expect(!!(x), 1)
-    #define CTOOLS_UNLIKELY(x)      __builtin_expect(!!(x), 0)
 #else
     #define CTOOLS_PREFETCH(addr)   ((void)0)
     #define CTOOLS_PREFETCH_W(addr) ((void)0)
     #define CTOOLS_LIKELY(x)        (x)
-    #define CTOOLS_UNLIKELY(x)      (x)
 #endif
 
 /* ============================================================================
@@ -124,7 +122,7 @@
      prefix - scalar name prefix (e.g., "_csort" produces "_csort_threads_max")
 
    Saves the following scalars:
-     <prefix>_threads_max     - Maximum threads available (omp_get_max_threads)
+     <prefix>_threads_max     - Maximum threads available (ctools_get_max_threads)
      <prefix>_openmp_enabled  - 1 if OpenMP is enabled, 0 otherwise
    ============================================================================ */
 

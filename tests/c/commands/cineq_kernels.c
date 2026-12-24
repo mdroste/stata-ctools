@@ -514,7 +514,7 @@ static void check_boot_support(const double *x, size_t n, const uint32_t *cnt, i
         }
         ci_decomp_input in = {0};
         in.K = active; in.mom = moments; in.sub = sub; in.whole = expected; in.total = total;
-        ci_decomp_compute(&plan, &in, expected + K);
+        assert(ci_decomp_compute(&plan, &in, expected + K) == STATA_OK);
     }
     for (size_t j = 0; j < K + nd; j++)
     {

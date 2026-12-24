@@ -620,7 +620,7 @@ windows-docker: $(BUILD_DIR)
 	@echo ""
 	@echo " Building Windows plugin via Docker"
 	@echo "    Preparing container..."
-	@printf 'FROM ubuntu:22.04\nRUN apt-get update -qq && apt-get install -y -qq gcc-mingw-w64-x86-64 make > /dev/null 2>&1\n' | \
+	@printf 'FROM ubuntu:22.04\nRUN apt-get update -qq && apt-get install -y -qq gcc-mingw-w64-x86-64 make python3 > /dev/null 2>&1\n' | \
 		$(DOCKER) build -q -t $(DOCKER_WINDOWS_IMAGE) - > /dev/null
 	@echo "    Compiling (cross-compile)..."
 	@$(DOCKER) run --rm -v "$$(pwd)":/src -w /src $(DOCKER_WINDOWS_IMAGE) make windows

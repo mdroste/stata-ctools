@@ -188,6 +188,12 @@
 | `generate` | `cgenerate` | random | 1,000,000 | 0.266 | 0.084 | 3.17× |
 | `generate` | `cgenerate` | random | 10,000,000 | 2.601 | 0.783 | 3.32× |
 | `generate` | `cgenerate` | random | 25,000,000 | 6.545 | 1.945 | 3.37× |
+| `summarize` | `csummarize` |  | 1,000,000 | 0.290 | 0.040 | 7.25× |
+| `summarize` | `csummarize` |  | 10,000,000 | 3.603 | 0.385 | 9.36× |
+| `summarize` | `csummarize` |  | 25,000,000 | 8.073 | 0.707 | 11.42× |
+| `summarize, detail` | `csummarize` | detail | 1,000,000 | 2.892 | 0.060 | 48.20× |
+| `summarize, detail` | `csummarize` | detail | 10,000,000 | 44.323 | 0.219 | 202.39× |
+| `summarize, detail` | `csummarize` | detail | 25,000,000 | 96.391 | 0.443 | 217.59× |
 | `distinct` | `cdistinct` |  | 1,000,000 | 0.714 | 0.048 | 14.87× |
 | `distinct` | `cdistinct` |  | 10,000,000 | 12.347 | 0.492 | 25.10× |
 | `distinct` | `cdistinct` |  | 25,000,000 | 33.366 | 1.235 | 27.02× |

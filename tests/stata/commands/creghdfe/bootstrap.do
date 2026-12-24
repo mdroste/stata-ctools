@@ -119,6 +119,24 @@ capture creghdfe
 if !_rc & "`e(vce)'" == "bootstrap" test_pass "replay after vce(bootstrap)"
 else test_fail "replay" "rc=`=_rc'"
 
+* A caller under version 14.1 or 15, where Stata refuses matrix functions of
+* e() in expressions, gets the same results (written out: with the prefix
+* in a foreach loop Stata does not refuse them)
+creghdfe price mpg weight, absorb(foreign) vce(bootstrap, reps(20) seed(12) nodots)
+matrix Vnow = e(V)
+capture noisily {
+    version 14.1: creghdfe price mpg weight, absorb(foreign) vce(bootstrap, reps(20) seed(12) nodots)
+    assert e(k_eexp) == 3 & mreldif(e(V), Vnow) == 0
+}
+if !_rc test_pass "vce(bootstrap) under version 14.1"
+else test_fail "vce(bootstrap) under version 14.1" "r(`=_rc')"
+capture noisily {
+    version 15: creghdfe price mpg weight, absorb(foreign) vce(bootstrap, reps(20) seed(12) nodots)
+    assert e(k_eexp) == 3 & mreldif(e(V), Vnow) == 0
+}
+if !_rc test_pass "vce(bootstrap) under version 15"
+else test_fail "vce(bootstrap) under version 15" "r(`=_rc')"
+
 * mse: V about e(b), divided by the number of replicates, as the prefix's
 * mse option computes it from the same draws
 sysuse auto, clear

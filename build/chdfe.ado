@@ -206,11 +206,14 @@ program define chdfe, eclass
                 di as error "absorb(): {bf:`item'}: ## needs a continuous variable"
                 exit 198
             }
+            * a slope named twice is one slope, as in factor-variable syntax
+            local continuous : list uniq continuous
             * Marked out lazily: before any statement that reads the marker
             * (_ctools_group, fvrevar of an operator term), else by the
             * plugin's screen of every variable it loads
             local __pend_fe `__pend_fe' `categories' `continuous'
             local key : subinstr local categories " " "#", all
+            local idkey_`original' `key'
             local name `key'
             if "`continuous'"!="" {
                 local op = cond(`intercept',"##","#")
@@ -293,6 +296,7 @@ program define chdfe, eclass
         }
         local clusters `clusters' `cid'
         local ++nc
+        local clkey_`nc' `keys'
     }
     * Use fvrevar only for syntax expansion. Base and omitted indicators are
     * omitted from the output, as in hdfe.
@@ -316,8 +320,8 @@ program define chdfe, eclass
             local name `v'
             local label `v'
             if "`fv'`ts'"!="" & substr("`v'",1,2)=="__" {
-                if regexm("`fv'","[0-9]+o[.]") continue
-                if regexm("`fv'","[0-9]+b[n]?[.]") & !strpos("`fv'","c.") continue
+                if regexm("`fv'","[0-9]+o[LFDS0-9]*[.]") continue
+                if regexm("`fv'","[0-9]+bn?[LFDS0-9]*[.]") & !strpos("`fv'","c.") continue
                 local label `fv'`ts'
                 local terms : subinstr local label "#" " ", all
                 foreach expandedterm of local terms {
@@ -356,6 +360,22 @@ program define chdfe, eclass
         }
     }
     if !`k' exit 102
+    * clear keepids creates __ID#__ and __CL#__; a result or a variable to be
+    * kept may not have such a name, unless it is the effect's or cluster's own
+    if "`clear'`keepids'" == "clearkeepids" {
+        foreach __p in ID CL {
+            local __n = cond("`__p'" == "ID", `original', `nc')
+            forvalues j = 1/`__n' {
+                local __new __`__p'`j'__
+                local __own = cond("`__p'" == "ID", "`idkey_`j''", "`clkey_`j''")
+                if `: list __new in destinations' | ///
+                    (`: list __new in keepvars' & "`__own'" != "`__new'") {
+                    di as error "option keepids creates {bf:`__new'}, which is also requested as a result or in keepvars()"
+                    exit 110
+                }
+            }
+        }
+    }
     * The rows missing in an input, or in an effect, slope or cluster
     * variable not yet marked out, are dropped by the plugin (screen), which
     * loads all of them; that is the sample these markouts would leave
@@ -890,7 +910,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

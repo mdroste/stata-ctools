@@ -10,16 +10,24 @@
 
 /* ------------------------------------------------------------ buffers */
 
+static int csql_buf_fail(csql_buf *b)
+{
+    csql_buf_free(b);
+    b->failed = 1;
+    return 920;
+}
+
 int csql_buf_add(csql_buf *b, const char *text, size_t n)
 {
+    if (b->failed) return 920;
     /* a length no buffer can hold (a reversed range) fails cleanly rather
        than overflow the size arithmetic below */
-    if (n > (SIZE_MAX >> 2) - b->len) return 920;
+    if (n > (SIZE_MAX >> 2) - b->len) return csql_buf_fail(b);
     if (b->len + n + 1 > b->cap) {
         size_t cap = b->cap ? b->cap : 256;
         while (cap < b->len + n + 1) cap *= 2;
         char *p = realloc(b->p, cap);
-        if (!p) return 920;
+        if (!p) return csql_buf_fail(b);
         b->p = p;
         b->cap = cap;
     }
@@ -59,6 +67,7 @@ void csql_buf_free(csql_buf *b)
     free(b->p);
     b->p = NULL;
     b->len = b->cap = 0;
+    b->failed = 0;
 }
 
 /* ------------------------------------------------------------ statements */

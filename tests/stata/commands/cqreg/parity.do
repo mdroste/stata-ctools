@@ -1226,10 +1226,51 @@ foreach q in .1 .5 .9 {
     _cqreg_nonunique_case y x z, quantile(`q') expect(0) testname("e(nonunique): continuous y x z, q=`q' (unique)")
 }
 
+* ib(freq). takes the level with the largest sum of weights, as qreg
+clear
+set seed 9
+set obs 60
+gen g = cond(_n <= 30, 1, cond(_n <= 45, 2, 3))
+gen w = cond(g == 3, 9, 1)
+gen double x = rnormal()
+gen double y = g + x + rnormal()
+foreach t in fw iw pw {
+    foreach c in qreg cqreg {
+        `c' y ib(freq).g x [`t'=w], quantile(.37)
+        matrix b_`c' = e(b)
+        local n_`c' : colnames e(b)
+    }
+    if "`n_cqreg'" == "`n_qreg'" & mreldif(b_cqreg, b_qreg) < 1e-7 noi test_pass "ib(freq). with `t'"
+    else noi test_fail "ib(freq). with `t'" "`n_cqreg' against `n_qreg'"
+}
+
 * Summary
 
 * End of cqreg validation
-noi print_summary "cqreg"
+noi * A base level without density: which coefficient gets the zero row can depend
+* on rounding in qreg, so only the rank and the constant's row are compared
+capture noisily {
+    foreach vce in "robust" "cluster c" {
+        local qvce = cond("`vce'" == "robust", "robust", "excluster c")
+        foreach seed in 2 4 7 12 {
+            clear
+            set seed `seed'
+            quietly set obs 241
+            gen byte g = runiformint(1, 5)
+            gen double x = rnormal() * 50
+            gen double y = cond(g == 1, 2, rnormal() + g)
+            gen byte c = mod(_n, 24)
+            quietly qreg y i.g x, vce(`qvce')
+            scalar expected_rank = e(rank)
+            assert _se[_cons] > 0
+            quietly cqreg y i.g x, vce(`vce')
+            assert e(rank) == expected_rank & _se[_cons] > 0
+        }
+    }
+}
+if _rc test_fail "base level without density: rank and the constant's row as qreg's" "r(`=_rc')"
+else test_pass "base level without density: rank and the constant's row as qreg's"
+print_summary "cqreg"
 }
 
 * Reached only after the complete component script.

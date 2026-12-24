@@ -105,3 +105,16 @@ static const double fm_pio2_hi = 0x1.921fb54442d18p+0;
 static const double fm_pio2_lo = 0x1.1a62633145c07p-54;
 static const double fm_pi_hi = 0x1.921fb54442d18p+1;
 static const double fm_pi_lo = 0x1.1a62633145c07p-53;
+
+/* erfcx: (1 + 2a) exp(a^2) erfc(a) for a >= 0 as a polynomial in
+   t = (a - 3) / (a + 3), lowest power first. */
+#define FM_ERFCX_C 3.0
+static const double fm_erfcx_p[25] = {
+    0x1.40c522d7e4987p+0, -0x1.15c084bb9e8f2p-3, -0x1.85a15c58aa4f5p-5, 0x1.098366a5b4640p-3,
+    -0x1.e88b803a4a881p-4, 0x1.17ca2877f2e0ap-4, -0x1.8574c40b69c6ap-6, 0x1.4b884e411d2b0p-9,
+    0x1.ef1bdd0e61218p-10, -0x1.98db50c1995dap-11, -0x1.b912639d3c363p-14, 0x1.065a32b51fa50p-13,
+    0x1.4c228d0f252afp-18, -0x1.513b2bf2e7a13p-16, -0x1.885c4173e8118p-21, 0x1.d20dc1d6f2168p-19,
+    0x1.7dfecd6d595a4p-22, -0x1.4b09042715313p-21, -0x1.2dabcbdb3b408p-23, 0x1.b56217b9146ccp-24,
+    0x1.60bcb894e79d1p-25, -0x1.c96dae03284b5p-27, -0x1.1a5abb05ab718p-27, 0x1.0f1968e597de2p-30,
+    0x1.cd7350f20ad1ap-31,
+};

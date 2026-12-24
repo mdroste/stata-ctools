@@ -316,5 +316,110 @@ quietly cregress price mpg weight, depname(cost) level(90)
 if "`e(depvar)'" == "`ref_dep'" & mreldif(e(b), ref_b) < 1e-12 test_pass "depname()"
 else test_fail "depname()" "e(depvar) `e(depvar)' against `ref_dep'"
 
+* -------------------------------------------------------------------------
+* hc2/hc3 with a very influential row: 1 - h is about 1e-10, but the row is
+* not fitted exactly and counts. 1 - h then has about six digits: regress's
+* hc3 se(z) is 5e-6 from the one the 120 leave-one-out fits give (cregress's
+* 2e-7), so the bound is 1e-5
+* -------------------------------------------------------------------------
+clear
+set seed 77
+quietly set obs 120
+generate double x = rnormal()
+generate double z = runiform()
+generate double y = 2 * x - z + rnormal()
+quietly replace x = 1e6 in 3
+foreach v in hc2 hc3 {
+    foreach c in regress cregress {
+        quietly `c' y x z, vce(`v')
+        local se_`c' = _se[x]
+        local sz_`c' = _se[z]
+    }
+    if reldif(`se_cregress', `se_regress') < 1e-5 & reldif(`sz_cregress', `sz_regress') < 1e-5 ///
+        test_pass "`v', very influential row"
+    else test_fail "`v', very influential row" "se(x) `se_cregress' against `se_regress', se(z) `sz_cregress' against `sz_regress'"
+}
+
+* -------------------------------------------------------------------------
+* Negative iweights: regress drops their rows when the covariance is robust,
+* hc2, hc3 or clustered by one variable
+* -------------------------------------------------------------------------
+sysuse auto, clear
+generate double iw = cond(mod(_n, 9) == 0, -2, 1.5)
+foreach v in "" "vce(robust)" "vce(hc2)" "vce(hc3)" "vce(cluster rep78)" {
+    _cr_same price mpg weight [iw=iw], opts(`v') testname("negative iweights `v'")
+}
+_cr_same price mpg i.foreign [iw=iw], opts(vce(robust)) testname("negative iweights, i.foreign, robust")
+_cr_same price mpg weight if turn > 34 [iw=iw * 2], opts(vce(robust)) testname("negative iweight expression, if, robust")
+
+* -------------------------------------------------------------------------
+* ib(freq). takes the level with the largest sum of weights
+* -------------------------------------------------------------------------
+clear
+set seed 9
+quietly set obs 60
+generate g = cond(_n <= 30, 1, cond(_n <= 45, 2, 3))
+generate gg = cond(_n <= 40, 1, 2)
+generate w = cond(g == 3, 9, 1)
+generate double x = rnormal()
+generate double y = g + x + rnormal()
+foreach w in "" "[aw=w]" "[fw=w]" "[pw=w]" "[iw=w]" {
+    _cr_same y ib(freq).g x `w', testname("ib(freq). `w'")
+}
+_cr_same y ib(freq).g##c.x ib(freq).gg [aw=w], testname("ib(freq). in an interaction [aw=w]")
+
+* -------------------------------------------------------------------------
+* Factor variables: a later regressor is omitted when the earlier ones leave
+* less than 1e-8 of its variance
+* -------------------------------------------------------------------------
+clear
+set seed 5
+quietly set obs 400
+generate g = mod(_n, 3)
+generate double p = rnormal()
+generate double u = rnormal()
+generate double y = p + g + rnormal()
+foreach s in 3e-5 7e-5 3e-4 {
+    generate double q = p + `s' * u
+    quietly regress y p q i.g
+    local ref = _se[q] == 0
+    quietly cregress y p q i.g
+    if (_se[q] == 0) == `ref' test_pass "nearly collinear, noise `s'"
+    else test_fail "nearly collinear, noise `s'" "omitted `=_se[q] == 0' against `ref'"
+    drop q
+}
+
+* -------------------------------------------------------------------------
+* noconstant with hascons (hascons wins); hascons with as few clusters as
+* regressors less one; base and empty cells of ## models; saturated fits;
+* mse1 without a constant and with iweights
+* -------------------------------------------------------------------------
+sysuse auto, clear
+foreach v in "" "vce(robust)" "vce(hc3)" {
+    _cr_same price mpg weight, opts(noconstant hascons `v') testname("noconstant hascons `v'")
+    _cr_same price mpg ibn.foreign, opts(noconstant hascons `v') testname("noconstant hascons, dummies, `v'")
+}
+_cr_same price i.rep78##i.foreign mpg, testname("## with empty cells")
+_cr_same price mpg in 1/2, testname("saturated")
+_cr_same price mpg in 1/2, opts(vce(robust)) testname("saturated, robust")
+foreach o in "noconstant" "noconstant tsscons" "hascons" {
+    _cr_same price weight, opts(mse1 `o') testname("mse1 `o'")
+    _cr_same price weight [iw=gear_ratio], opts(mse1 `o') testname("mse1 `o', iweights")
+}
+_cr_same price weight [iw=gear_ratio], opts(mse1) testname("mse1, iweights")
+_cr_same price weight [aw=turn], opts(mse1 noconstant vce(robust)) testname("mse1 noconstant, aweights, robust")
+clear
+set seed 21
+quietly set obs 300
+generate g = 1 + mod(_n, 3)
+generate c4 = runiformint(1, 4)
+generate c5 = runiformint(1, 5)
+generate double x = rnormal()
+generate double z = rnormal()
+generate double y = g + x + rnormal()
+_cr_same y ibn.g x, opts(vce(cluster c4) hascons) testname("hascons, 4 regressors, 4 clusters")
+_cr_same y ibn.g x z, opts(vce(cluster c5) hascons) testname("hascons, 5 regressors, 5 clusters")
+_cr_same y ibn.g x z, opts(vce(cluster c4) hascons) testname("hascons, 5 regressors, 4 clusters")
+
 print_summary "cregress parity"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -345,6 +345,98 @@ quietly save `"`D'/cf_stale.dta"', replace
 csql, query(`"SELECT count(*) AS n FROM '`D'/cf_stale.dta'; COPY (SELECT * FROM '`D'/cf_stale.dta' WHERE price > 6000) TO '`D'/cf_stale.dta'; SELECT count(*) AS n FROM '`D'/cf_stale.dta'"') local(n)
 _csql_ok "csql reads a .dta rewritten earlier in the same call as it is now" `=!("`n'" == "23")' "n `n'"
 
+* Format-117 files whose text is UTF-8 already (saveold writes it as it is)
+clear
+set obs 1
+generate str5 s = "caf" + uchar(233)
+generate strL t = "caf" + uchar(233) + " " + uchar(8364)
+quietly saveold `"`D'/cf_utf13.dta"', version(13) replace
+csql, query(`"SELECT * FROM '`D'/cf_utf13.dta'"') clear
+_csql_ok "csql read_dta keeps UTF-8 strings of format-117 files" ///
+    `=!(s[1] == "caf" + uchar(233) & t[1] == "caf" + uchar(233) + " " + uchar(8364))' `"`=s[1]' `=t[1]'"'
+
+* Labels of older files are converted as their strings are
+foreach enc in latin1 utf8 {
+    local e = cond("`enc'" == "latin1", char(233), uchar(233))
+    clear
+    set obs 1
+    generate byte id = 1
+    generate byte b = 1
+    label data `"data `e'"'
+    label variable b `"var `e'"'
+    label define cf_lat 1 `"no`e'"'
+    label values b cf_lat
+    char b[note1] `"char `e'"'
+    quietly saveold `"`D'/cf_lab13.dta"', version(13) replace
+    csql, query(`"SELECT * FROM '`D'/cf_lab13.dta'"') clear
+    local ok = `"`: variable label b'"' == "var " + uchar(233) & `"`: label cf_lat 1'"' == "no" + uchar(233) & ///
+        `"`: data label'"' == "data " + uchar(233) & `"`: char b[note1]'"' == "char " + uchar(233)
+    _csql_ok "csql read_dta gives the labels of format-117 files as UTF-8 [`enc']" `=!`ok'' ///
+        `"`: variable label b' | `: label cf_lat 1' | `: data label' | `: char b[note1]'"'
+    capture csql, query(`"SELECT id, b FROM '`D'/cf_lab13.dta'"') saving(`"`D'/cf_lab13.parquet"', replace)
+    local rc1 = _rc
+    capture csql, query(`"SELECT upper(b) AS u, b FROM read_dta('`D'/cf_lab13.dta', decode := true)"') clear
+    local rc2 = _rc
+    _csql_ok "csql saves and decodes the labels of format-117 files [`enc']" ///
+        `=!(`rc1' == 0 & `rc2' == 0 & b[1] == "no" + uchar(233) & u[1] == "NO" + uchar(201))' "rc `rc1' `rc2'"
+}
+
+* Dates that come back as periods: the scalars, macros, r() and the matrix hold the periods too
+clear
+set obs 1
+generate int mm = 663
+generate int qq = 222
+generate int hh = 111
+generate int ww = 2889
+generate int dd = 20179
+format mm %tm
+format qq %tq
+format hh %th
+format ww %tw
+format dd %td
+quietly save `"`D'/cf_per.dta"', replace
+foreach how in list clear nodatetime {
+    use `"`D'/cf_per.dta"', clear
+    local opt = cond("`how'" == "list", "", cond("`how'" == "clear", "clear", "nodatetime"))
+    quietly csql, query("SELECT mm, qq, hh, ww, dd FROM stata") scalar(p1 p2 p3 p4 p5) local(l1 l2 l3 l4 l5) `opt'
+    local got = "`=p1' `=p2' `=p3' `=p4' `=p5' `l1' `l2' `l3' `l4' `l5' `r(mm)' `r(qq)' `r(hh)' `r(ww)' `r(dd)'"
+    local want "663 222 111 2889 20179"
+    _csql_ok "csql scalar(), local() and r() hold periods as the variables do [`how']" ///
+        `=!("`got'" == "`want' `want' `want'")' "`got'"
+}
+quietly csql, query("SELECT mm, qq, hh, ww, dd FROM stata") matrix(P)
+_csql_ok "csql matrix() holds periods as the variables do" ///
+    `=!(P[1,1] == 663 & P[1,2] == 222 & P[1,3] == 111 & P[1,4] == 2889 & P[1,5] == 20179)' "`=P[1,1]' `=P[1,2]'"
+clear
+set obs 1
+generate int dd = 20179
+generate int mm = .
+format mm %tm
+quietly csql, query("SELECT _n, CAST('2015-04-01' AS DATE) AS mm FROM stata_n") replace scalar(p0 p1)
+_csql_ok "csql replace: scalar() holds the period stored into a %tm variable" `=!(mm[1] == 663 & p1 == 663)' "`=mm[1]' `=p1'"
+
+* a PIVOT whose values come from the data: to every destination, lists as text
+sysuse auto, clear
+rename foreign o
+local pivot "PIVOT stata ON o USING avg(price) GROUP BY rep78 ORDER BY rep78 DESC"
+csql, query("`pivot'") saving(`"`D'/pv.dta"', replace)
+foreach ext in csv parquet {
+    csql, query("`pivot'") saving(`"`D'/pv.`ext'"', replace)
+    local n `r(N)' `r(k)'
+    preserve
+    csql using `"`D'/pv.`ext'"', query("SELECT * FROM data") clear
+    capture cf _all using `"`D'/pv.dta"'
+    _csql_ok "csql a dynamic PIVOT saves to .`ext'" `=!(_rc == 0 & "`n'" == "6 3")' "rc `=_rc' `n'"
+    restore
+}
+preserve
+csql, query("PIVOT stata ON o USING list(price) GROUP BY rep78 ORDER BY rep78") clear
+quietly ds, has(type string)
+_csql_ok "csql a dynamic PIVOT of lists loads them as text" `=!(_N == 6 & `: word count `r(varlist)'' == 2)' "`=_N' `r(varlist)'"
+restore
+quietly csql, query("SELECT count(*) AS n FROM duckdb_tables() WHERE table_name LIKE '%csql_pivot%'") local(left)
+_csql_ok "csql leaves no table of a PIVOT" `=!("`left'" == "0")' "`left'"
+
 quietly csql, close
 print_summary "csql_features"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -172,9 +172,9 @@ program define _creghdfe_impl, eclass
     _creghdfe_undoc_opts `__undoc'
     local __abort = `s(abort)'
     * technique(), transform(), acceleration(), preconditioner() and
-    * parallel() checked as reghdfe checks them; none given: the defaults
-    * _creghdfe_solver_opts returns (MAP, symmetric Kaczmarz, conjugate
-    * gradient), without its 0.3 ms of parsing
+    * parallel() checked as reghdfe checks them; none given: what
+    * _creghdfe_solver_opts returns for the default solver, which the plugin
+    * chooses (src/hdfe/hdfe_solver.h), without its 0.3 ms of parsing
     if `"`technique'`transform'`acceleration'`preconditioner'`parallel'"' == "" {
         local __technique map
         local __transform_code = 0
@@ -304,8 +304,8 @@ program define _creghdfe_impl, eclass
     }
 
     * Plain inputs screen after loading, also with a weight variable whose
-    * rows marksample has checked. Weight expressions, individual() and
-    * factors use the streaming native pass before sample-dependent
+    * rows marksample has checked. Weight expressions and factors
+    * use the streaming native pass before sample-dependent
     * preparation. marksample still validates weights and handles if/in/by
     * restrictions.
     local __ctools_plugin_hdfe_screen = 0
@@ -359,6 +359,19 @@ program define _creghdfe_impl, eclass
     * point and leave the previous results, as reghdfe does; from here on a
     * failure leaves e() empty (__creghdfe_cleared tells the caller).
     if !`__noabsorb' _ctools_absorb_check `absorb_vars'
+    * As in reghdfe, a factor-variable depvar must name one indicator
+    * (1.foreign, not i.foreign); r() stays for the if and weight expressions
+    gettoken __dv : varlist
+    if strpos("`__dv'", ".") {
+        tempname __dvhold
+        _return hold `__dvhold'
+        fvexpand `__dv'
+        if `: word count `r(varlist)'' > 1 {
+            di as error "more than one depvar specified: `r(varlist)'"
+            exit 9
+        }
+        _return restore `__dvhold'
+    }
     c_local __creghdfe_cleared 1
     if !ustrregexm(`"`__creghdfe_args'"', "(^|[^A-Za-z0-9_])(e[(]|_b\[|_se\[|_coef\[)") {
         ereturn clear
@@ -570,12 +583,13 @@ program define _creghdfe_impl, eclass
     * The command's level() sets vce(bootstrap)'s, as for bootstrap; the
     * table at estimation shows the bootstrap's level
     if `__bs' {
-        _ctools_hdfe_boot level, cmd(creghdfe) bslevel(`bs_level') bsgiven(`bs_lgiven') diopts(`"`diopts'"')
+        _ctools_hdfe_boot level, cmd(creghdfe) bslevel(`bs_level') bsgiven(`bs_lgiven') diopts(`"`diopts'"') ///
+            cmdopts(`__options')
         local bs_level = r(level)
         local diopts `"`r(diopts)'"'
     }
     * fevce(bootstrap): bootstrap standard errors of the saved fixed effects
-    * (plan 4.3, 5.7). With vce(bootstrap) it shares its replicates; options
+    *. With vce(bootstrap) it shares its replicates; options
     * given to both must agree.
     local __fe = 0
     local fe_nreps = 0
@@ -642,7 +656,7 @@ program define _creghdfe_impl, eclass
         exit 198
     }
     * wildbootstrap(): p-values and intervals of the coefficients by the wild
-    * (cluster) bootstrap, after the analytic fit (plan 4.7, 5.9, 7.5)
+    * (cluster) bootstrap, after the analytic fit
     if `__wild' {
         if `__bs' {
             di as error "creghdfe: wildbootstrap() and vce(bootstrap) are two bootstraps of the coefficients; choose one"
@@ -664,19 +678,36 @@ program define _creghdfe_impl, eclass
         local wb_dots = r(dots)
         local wb_projected = r(projected)
     }
+    * group()/individual(): rows with a missing group or individual leave the
+    * sample before the factor variables are expanded, as reghdfe marks them
+    * out with the regression variables (their levels and bases follow it)
+    if `__teams' markout `touse' `group_id' `individual_id'
+    * The resampling variables may not narrow the sample of the fit: they are
+    * marked out in a copy of the marker, compared once touse is final
+    local rs_vars
+    if `__bsrun' | `__wild' {
+        tempvar rs_ok
+        quietly generate byte `rs_ok' = `touse'
+    }
     if `__bsrun' {
         if `"`bs_cluster'"' != "" {
-            _ctools_hdfe_vce, spec(`"cluster `bs_cluster'"') touse(`touse') cmd(creghdfe)
+            _ctools_hdfe_vce, spec(`"cluster `bs_cluster'"') touse(`rs_ok') cmd(creghdfe)
             local bs_cluster_name `r(name_1)'
+            local rs_vars `r(name_1)'
             tempvar bs_unit
-            if r(group_1) quietly _ctools_group `r(vars_1)' if `touse', generate(`bs_unit')
+            if r(group_1) quietly _ctools_group `r(vars_1)' if `rs_ok', generate(`bs_unit')
             else quietly generate double `bs_unit' = `r(vars_1)' if `touse'
             local bs_unitvar `bs_unit'
         }
         if "`bs_strata'" != "" {
-            markout `touse' `bs_strata', strok
+            * vce(bootstrap) leaves rows without a stratum out of the fit too
+            if `__bs' _ctools_hdfe_boot strata, touse(`touse') strata(`bs_strata') cmd(creghdfe)
+            else {
+                markout `rs_ok' `bs_strata', strok
+                local rs_vars `rs_vars' `bs_strata'
+            }
             tempvar bs_str
-            quietly _ctools_group `bs_strata' if `touse', generate(`bs_str')
+            quietly _ctools_group `bs_strata' if `touse'`=cond(`__bs', "", " & `rs_ok'")', generate(`bs_str')
             local bs_stratavar `bs_str'
         }
     }
@@ -815,14 +846,15 @@ program define _creghdfe_impl, eclass
             exit 198
         }
         if `"`wb_bootcluster'"' != "" {
-            _ctools_hdfe_vce, spec(`"cluster `wb_bootcluster'"') touse(`touse') cmd(creghdfe)
+            _ctools_hdfe_vce, spec(`"cluster `wb_bootcluster'"') touse(`rs_ok') cmd(creghdfe)
             if r(ndims) != 1 {
                 di as error "creghdfe: wildbootstrap(bootcluster()) takes one variable"
                 exit 198
             }
             local wb_bootname `r(name_1)'
+            local rs_vars `rs_vars' `r(name_1)'
             tempvar wb_boot
-            if r(group_1) quietly _ctools_group `r(vars_1)' if `touse', generate(`wb_boot')
+            if r(group_1) quietly _ctools_group `r(vars_1)' if `rs_ok', generate(`wb_boot')
             else quietly generate double `wb_boot' = `r(vars_1)' if `touse'
             local wb_bootvar `wb_boot'
         }
@@ -831,6 +863,11 @@ program define _creghdfe_impl, eclass
             di as error "creghdfe: wildbootstrap() draws one weight per observation under vce(robust); with fweights a row stands for several observations. Use bootcluster()"
             exit 198
         }
+    }
+
+    if "`rs_vars'" != "" {
+        local rs_vars : list uniq rs_vars
+        _ctools_hdfe_boot complete, touse(`touse') complete(`rs_ok') vars(`rs_vars') cmd(creghdfe)
     }
 
     * Parse variable list
@@ -842,23 +879,12 @@ program define _creghdfe_impl, eclass
     if regexm("`depvar_orig'", "^i([0-9]+[bno]*[.].+)$") local depvar_orig = regexs(1)
 
     * Expand factor-variable and time-series operators on depvar (creates
-    * a temporary variable if needed); as in reghdfe, a factor-variable
-    * depvar must name one indicator (1.foreign, not i.foreign)
+    * a temporary variable if needed); it names one indicator (checked above)
     * (syntax has spelled out a plain name)
     if strpos("`depvar'", ".") {
-        fvexpand `depvar'
-        if `: word count `r(varlist)'' > 1 {
-            di as error "more than one depvar specified: `r(varlist)'"
-            exit 9
-        }
         fvrevar `depvar'
         local depvar "`r(varlist)'"
     }
-
-    * group()/individual(): rows with a missing group or individual leave the
-    * sample before the factor variables are expanded, as reghdfe marks them
-    * out with the regression variables (their levels and bases follow it)
-    if `__teams' markout `touse' `group_id' `individual_id'
 
     * Factor-variable or time-series operators among the regressors; plain
     * names are their own expansion
@@ -1061,6 +1087,7 @@ program define _creghdfe_impl, eclass
                 if `fe_ci' local fe_ubvars `fe_ubvars' `fe_sestub'`a'`sfx'_ub
             }
             else {
+                * named after savefe's variables and replaced like them
                 local fe_sevars `fe_sevars' __fese`a'__`sfx'
                 if `fe_nreps' local fe_nrepvars `fe_nrepvars' __fenrep`a'__`sfx'
                 if `fe_ci' local fe_lbvars `fe_lbvars' __felb`a'__`sfx'
@@ -1068,6 +1095,12 @@ program define _creghdfe_impl, eclass
             }
         }
         local output_names `output_names' `fe_sevars' `fe_nrepvars' `fe_lbvars' `fe_ubvars' `fe_dse'
+        if "`fe_sestub'" == "" {
+            foreach __t in `fe_sevars' `fe_nrepvars' `fe_lbvars' `fe_ubvars' {
+                capture confirm variable `__t', exact
+                if !_rc local __replaced `__replaced' `__t'
+            }
+        }
     }
     if "`output_names'" != "" {
         * duplicates and names that must be new, then what is replaced
@@ -1138,6 +1171,8 @@ program define _creghdfe_impl, eclass
     scalar __creghdfe_dof_adjust_type = `dof_adjust_type'
     scalar __creghdfe_dof_clusters = `dof_clusters'
     scalar __creghdfe_savefe = `savefe'
+    * without _cons in e(b), the saved effects include the constant
+    scalar __creghdfe_savefe_cons = ("`constant'" == "noconstant")
     scalar __creghdfe_compute_groupvar = ("`groupvar'" != "")
     scalar __creghdfe_use_quad = ("`quad'" != "")
     scalar __creghdfe_num_cluster = `ncl'
@@ -1690,20 +1725,12 @@ program define _creghdfe_impl, eclass
     if `__lap' _ctools_lap __time_build __ct_lap98 `__ct_lap98'
 
     * Post results. With factor variables, buildfvinfo lets margins check
-    * estimability, as after reghdfe.
-    * buildfvinfo costs a pass over the data and is only
-    * needed when a coefficient is omitted (an o. operator, which plain base
-    * levels such as 1b.x do not carry; an omitted interaction with a base
-    * part, such as 1b.x#1o.z, does); with a full-rank design every margin
-    * is estimable.
+    * estimability, as after reghdfe. Without it the coefficient table also
+    * lists base levels as "0 (empty)" and pwcompare takes the design as
+    * balanced, so a full-rank design needs it too.
     local bfv
     _ms_op_info `b'
-    if r(fvops) {
-        local __bfv_names : colnames `b'
-        foreach __bfv_name of local __bfv_names {
-            if strpos("`__bfv_name'", "o.") local bfv buildfvinfo
-        }
-    }
+    if r(fvops) local bfv buildfvinfo
     * HDFE-27: a trial post (no e(sample)) tells whether Stata keeps
     * reghdfe's indefinite e(V); when it would be set to zero, the PSD version
     * is posted instead. Without a constant the coefficient block is PSD.
@@ -1730,7 +1757,7 @@ program define _creghdfe_impl, eclass
     if "`nosample'" != "" local __esample
     * (an overlapped fit has posted e(sample) already: _creghdfe_async)
     if `__async' ereturn repost b = `b' V = `V', rename
-    else if ("`constant'" == "noconstant" | !`any_intercept') & colsof(`b') == 1 & `K_keep' == 0 {
+    else if ("`constant'" == "noconstant" | !`any_intercept') & "`coef_names_all'" == "" & `K_keep' == 0 {
         ereturn post, `__esample' depname(`depvar_orig') obs(`N_final')
     }
     else if "`bfv'" != "" & "`nosample'" == "" & `__ctools_plugin_hdfe_fvlevels' {
@@ -1887,7 +1914,9 @@ program define _creghdfe_impl, eclass
         local __parts : subinstr local __n "#" " ", all
         local __t
         foreach __p of local __parts {
-            if regexm("`__p'", "^([0-9]+)[bno]*[.](.+)$") local __p = regexs(1) + "bn." + regexs(2)
+            if regexm("`__p'", "^([0-9]+)[bno]*([LFDS0-9]*)[.](.+)$") {
+                local __p = regexs(1) + "bn" + regexs(2) + "." + regexs(3)
+            }
             local __t = cond("`__t'" == "", "`__p'", "`__t'#`__p'")
         }
         local __indep `__indep' `__t'
@@ -2557,7 +2586,7 @@ program define _creghdfe_wild, rclass
     return scalar path = `path'
 end
 
-* wildbootstrap(): its e() results (plan 4.7), with the prefix wb_
+* wildbootstrap(): its e() results, with the prefix wb_
 program define _creghdfe_wild_post, eclass
     version 14.1
     syntax, TEST(numlist) NAMES(string) METHOD(name) TYPE(name) PTYPE(name) REPS(integer) ///
@@ -2603,7 +2632,7 @@ program define _creghdfe_wild_post, eclass
     ereturn local wb_rngstate `"`rngstate'"'
 end
 
-* wildbootstrap(): the table after the coefficient table (plan 4.7)
+* wildbootstrap(): the table after the coefficient table
 program define _creghdfe_wild_table
     version 14.1
     tempname t p ci st
@@ -2670,10 +2699,10 @@ program define _creghdfe_wild_table
     if "`e(wb_fe_path)'" == "partialled" {
         di as text "{p 0 6 2}Note: absorbed effects not nested in the bootstrap clusters enter the bootstrap as partialled out (fedgp(partialled)).{p_end}"
     }
-    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of`open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
-    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of`disjoint' is not an interval; the bounds enclose it.{p_end}"
-    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of`empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
-    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for`trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
+    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of `open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
+    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of `disjoint' is not an interval; the bounds enclose it.{p_end}"
+    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of `empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
+    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for `trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
     if e(wb_misreps) > 0 & e(wb_misreps) < . {
         di as text "Note: " e(wb_misreps) " replicates had no defined statistic and were left out."
     }
@@ -2697,8 +2726,11 @@ program define _creghdfe_bootstrap_post, eclass
     }
     matrix colnames `vmb' = `names'
     matrix rownames `vmb' = `names'
-    tempname reps counts
-    matrix `reps' = J(1, colsof(e(b)), scalar(__creghdfe_bs_N_reps))
+    * Under a caller's version 14 or 15 Stata refuses matrix functions of
+    * e(b) in expressions: a copy is used
+    tempname reps counts eb
+    matrix `eb' = e(b)
+    matrix `reps' = J(1, colsof(`eb'), scalar(__creghdfe_bs_N_reps))
     matrix colnames `reps' = `names'
     matrix rownames `reps' = y1
     matrix `counts' = __creghdfe_bs_counts
@@ -2718,7 +2750,7 @@ program define _creghdfe_bootstrap_post, eclass
     ereturn scalar level = `level'
     ereturn scalar bs_version = 3
     ereturn scalar k_exp = 0
-    ereturn scalar k_eexp = colsof(e(b))
+    ereturn scalar k_eexp = colsof(`eb')
     ereturn scalar k_extra = 0
     ereturn scalar k_eq = 1
     mata: _creghdfe_bs_wald()
@@ -2743,7 +2775,7 @@ program define _creghdfe_bootstrap_post, eclass
     if `mse' ereturn local mse mse
 end
 
-* fevce(bootstrap): e() for the fixed effects' bootstrap (plan 4.4)
+* fevce(bootstrap): e() for the fixed effects' bootstrap
 program define _creghdfe_fe_post, eclass
     version 14.1
     syntax, SEVARS(string) ABSVARS(string) [NREPVARS(string) DSE(string) ///
@@ -2776,7 +2808,7 @@ program define _creghdfe_fe_post, eclass
 end
 
 * With two or more absorbed effects, the caveat on per-level fixed-effect
-* standard errors (plan 4.8)
+* standard errors
 program define _creghdfe_fe_warning
     version 14.1
     local G : word count `e(absvars)'
@@ -4593,10 +4625,10 @@ end
 *     (omitted and base levels). Floats unless double.
 *
 * _ctools_hdfe_boot level, cmd(name) bslevel(#) bsgiven(0|1) [diopts(string)
-*     cmdlevel(string)]
+*     cmdlevel(string) cmdopts(string)]
 *     The level of vce(bootstrap)'s results when the command's own level()
-*     can also be given (in diopts(), the display options, or as
-*     cmdlevel()), as Stata's bootstrap treats them: the command's level()
+*     can also be given (in cmdopts(), the options before _get_diopts saw
+*     them, or as cmdlevel()), as Stata's bootstrap treats them: the command's level()
 *     sets the bootstrap's unless vce(bootstrap, level()) gave another, an
 *     error (r(198)). Returns r(level) (bslevel when the command gave none)
 *     and r(diopts), diopts with level(r(level)), so that the table at
@@ -4628,6 +4660,19 @@ end
 *     the 2 * reps * units values; variables left by an earlier call are
 *     reused. Returns r(varlist), the variables of this call's values. The
 *     plugin applies bsample's mapping to them.
+*
+* _ctools_hdfe_boot strata, touse(varname) strata(varlist) cmd(name)
+*     [model(varlist)]
+*     vce(bootstrap, strata()): takes the rows with a missing stratum out of
+*     touse, so that fit and replicates use the same rows (the bootstrap
+*     prefix leaves them out of the replicates alone), and says how many
+*     there were, not counting those with a missing model() variable.
+*
+* _ctools_hdfe_boot complete, touse(varname) complete(varname) vars(names)
+*     cmd(name)
+*     r(459) when an observation of the final sample touse is not in
+*     complete, the rows with values of the resampling variables vars: the
+*     replicates would come from another sample than the fit.
 *
 * _ctools_hdfe_boot wildparse, spec(string)
 *     spec is the text of wildbootstrap() (its options, or empty). Returns
@@ -4672,11 +4717,40 @@ program define _ctools_hdfe_boot, rclass
     else if "`sub'" == "run" Run `0'
     else if "`sub'" == "savefinish" SaveFinish `0'
     else if "`sub'" == "level" BootLevel `0'
+    else if "`sub'" == "strata" BootStrata `0'
+    else if "`sub'" == "complete" BootComplete `0'
     else {
         di as error "_ctools_hdfe_boot: unknown subcommand `sub'"
         exit 198
     }
     return add
+end
+
+program define BootStrata
+    version 14.1
+    syntax, TOUSE(varname) STRATA(varlist) CMD(name) [MODEL(varlist)]
+    tempvar kept lost
+    quietly generate byte `kept' = `touse'
+    markout `kept' `strata', strok
+    quietly generate byte `lost' = `touse' & !`kept'
+    if "`model'" != "" markout `lost' `model'
+    quietly count if `lost'
+    if r(N) {
+        di as text "note: " as result r(N) as text " observation" cond(r(N) == 1, "", "s") ///
+            " with missing values in `strata' left out of the sample"
+    }
+    quietly replace `touse' = `kept'
+end
+
+program define BootComplete
+    version 14.1
+    syntax, TOUSE(varname) COMPLETE(varname) VARS(string) CMD(name)
+    capture assert `complete' if `touse', fast
+    if _rc == 9 {
+        di as error "`cmd': missing values in `vars' not allowed: the bootstrap would resample other observations than the fit uses"
+        exit 459
+    }
+    else if _rc exit _rc
 end
 
 program define Parse, rclass
@@ -4743,7 +4817,7 @@ program define Parse, rclass
         }
         local draws supplied
     }
-    * draws(stata), bsample's draws, by default (plan 14, question 2): the
+    * draws(stata), bsample's draws, by default: the
     * results reproduce bootstrap ...: cmd for the same seed
     if "`draws'" == "" local draws stata
     if !inlist("`draws'", "fast", "stata", "supplied") {
@@ -4977,7 +5051,13 @@ program define SaveFinish
 end
 
 program define BootLevel, rclass
-    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string)]
+    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string) CMDOPTS(string asis)]
+    if `"`cmdopts'"' != "" {
+        * _get_diopts drops a level() equal to c(level), so diopts lacks it
+        local 0 `", `cmdopts'"'
+        syntax [, Level(string) *]
+        local cmdlevel `"`level'"'
+    }
     local 0 `", `diopts'"'
     syntax [, Level(string) *]
     if `"`cmdlevel'"' == "" local cmdlevel `"`level'"'
@@ -5586,7 +5666,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

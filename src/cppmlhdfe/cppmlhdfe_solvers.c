@@ -261,11 +261,6 @@ static void ppml_transform_slot(HDFE_State *S, const double *y, double *ans, int
         ans[i] = y[i] - ans[i];
 }
 
-void ppml_transform(HDFE_State *S, const double *y, double *ans)
-{
-    ppml_transform_slot(S, y, ans, 0);
-}
-
 /* Rounding floor of the conjugate-gradient loops below, as in
  * cg_solve_column_threaded() (hdfe_solver.c, where the margin is derived):
  * no step is taken from a residual within PPML_CG_ROUNDING^2 of the sum of

@@ -5,7 +5,8 @@
     The expression evaluator (ctools_expr.h) computes exp(), ln(), sin()
     and the other C-library functions of the generate grammar here unless
     the statement asks for exact mode. Each kernel is within 2 ulp of the
-    correctly rounded result (about 4.4e-16 relative), has no data-dependent
+    correctly rounded result (about 4.4e-16 relative; logit() of the log of
+    the rounded quotient p/(1-p), as in Stata), has no data-dependent
     branches and works on 2 values at a time (NEON or SSE2), or 4 with AVX2
     on x86 CPUs that have it. No step uses fused multiply-add, so every
     platform and lane width computes the same bits. Values outside a
@@ -17,7 +18,7 @@
     finite results at or above missing), so the two modes differ only in the
     last bits of in-domain values. out must not overlap the inputs.
 
-    Non-integer powers, exp(y * ln x) in Stata, and invcloglog(x) = 1 -
+    Powers other than integers up to 64, exp(y * ln x) in Stata, and invcloglog(x) = 1 -
     exp(-exp(x)) magnify a last-bit difference of ln or exp (by |y ln x|,
     and by about exp(-x) for negative x), so the evaluator keeps them exact
     in both modes, as it does the random-number functions.

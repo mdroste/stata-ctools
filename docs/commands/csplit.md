@@ -16,13 +16,14 @@ Delimiters match literal bytes: quoted CSV fields are not interpreted (use
 
 ## Syntax
 
-```stata
+```text
 csplit strvar [if] [in] [, generate(stub) parse(parse_strings) notrim ///
     limit(#) destring force float ignore(strings) percent threads(#) verbose]
 ```
 
 Observations outside `if`/`in` get empty strings (missing values after
-`destring`). If no observation is selected, `csplit` exits with error 2000.
+`destring`). If no selected observation has a nonempty
+string, `csplit` exits with error 2000.
 
 ## Options
 
@@ -54,8 +55,10 @@ Stata's `destring` converts them one at a time.
   before splitting (unless `notrim`), and no other spaces are removed.
 - Where several delimiters match at the same position, the last one listed is
   used.
-- Adjacent delimiters give an empty field. A trailing delimiter does not
-  create another variable unless another observation needs it.
+- With `parse()`, adjacent delimiters give an empty field. Without it, a run of
+  spaces counts as one delimiter.
+- A trailing delimiter does not create another variable unless another
+  observation needs it.
 
 ## Examples
 
@@ -66,9 +69,10 @@ sysuse auto, clear
 generate address = make + ", " + cond(foreign, "Foreign", "Domestic") + ", " + string(price)
 csplit address, generate(part) parse(",")
 
-* Two delimiters, at most four fields
+* Two delimiters, at most four fields. Where several match, the last one
+* listed wins, so list the longer one last
 generate codes = string(rep78) + "::" + string(mpg) + ":" + string(trunk)
-csplit codes, parse("::" ":") limit(4)
+csplit codes, parse(":" "::") limit(4)
 
 * Convert the fields to numbers
 generate values = string(headroom) + "," + string(turn)
@@ -91,19 +95,10 @@ For a `strL` variable, the results are those of `split`.
 
 - A `strL` variable is split by Stata's `split` itself; the plugin handles
   fixed-width strings.
-- `threads()` and `verbose` are additions.
+- `threads()`, `verbose` and `r(nvars)` are additions.
 
 ## Performance
 
-Seconds from the README benchmark profile (the profile's 20-variable data;
-StataNow/MP 19.5 on a Ryzen 9 9950X with 16 ctools threads; the smaller time
-of two passes):
-
-| Observations | `split` | `csplit` | Speedup |
-|---:|---:|---:|---:|
-| 1,000,000 | 3.147 | 0.022 | 143× |
-| 10,000,000 | 25.305 | 0.149 | 170× |
-| 25,000,000 | 79.286 | 0.389 | 204× |
-
-See the [published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md).
+The [README benchmark profile](../benchmarks/readme_profile/results.md) splits a string variable at a
+delimiter, against `split`, on its 20-variable data; see
+[how it is run](../performance/README.md#run-from-stata).

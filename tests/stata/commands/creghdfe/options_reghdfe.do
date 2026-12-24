@@ -906,6 +906,18 @@ capture noisily {
     local ind `e(indepvars)'
     quietly creghdfe price weight i.rep78 i.foreign#c.length, absorb(turn)
     assert "`e(indepvars)'" == "`ind'"
+    preserve
+    generate pid = ceil(_n/10)
+    bysort pid: generate pt = _n
+    quietly xtset pid pt
+    generate g3 = mod(_n + floor(_n/7), 3)
+    foreach rhs in "i.g3 L.i.g3" "F2.i.g3" "L.i.g3#c.weight" {
+        quietly reghdfe price `rhs', absorb(foreign)
+        local ind `e(indepvars)'
+        quietly creghdfe price `rhs', absorb(foreign)
+        assert "`e(indepvars)'" == "`ind'"
+    }
+    restore
     quietly reghdfe price, absorb(turn)
     local ind `e(indepvars)'
     quietly creghdfe price, absorb(turn)

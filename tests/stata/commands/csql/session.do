@@ -70,6 +70,86 @@ local att = n[1]
 csql, database(`"`__dir'/w.duckdb"') query("SELECT x FROM a") clear
 _csql_ok "csql [database] the file is attached for its call only" `=!(`att' == 0 & x[1] == 7)' "attached `att'"
 
+* stata, stata_n and data are the data of the call beside tables so named, in
+* database() or in the session; these are read with their database.
+* _csql_s <csql arguments>: leaves the query's r(s), or r(#), in local s.
+capture program drop _csql_s
+program define _csql_s
+    capture csql `0'
+    if _rc c_local s "r(`=_rc')"
+    else c_local s `r(s)'
+end
+capture erase `"`__dir'/names.duckdb"'
+clear
+quietly set obs 3
+gen z = _n
+quietly export delimited using `"`__dir'/names.csv"', replace
+quietly replace z = z * 10
+local d `"database(`"`__dir'/names.duckdb"')"'
+csql, `d' query("CREATE TABLE stata AS SELECT 500 AS z; CREATE TABLE names.data AS SELECT 1000 AS z; CREATE TABLE names.stata_vars AS SELECT 1 AS z")
+local got ""
+foreach t in stata stata_n data names.stata names.data {
+    _csql_s, `d' query("SELECT sum(z) AS s FROM `t'")
+    local got `got' `s'
+}
+_csql_s, `d' query("SELECT count(name) AS s FROM stata_vars")
+local got `got' `s'
+_csql_s using `"`__dir'/names.csv"', `d' query("SELECT sum(z) AS s FROM data")
+local got `got' `s'
+_csql_s using `"`__dir'/names.csv"', `d' query("SELECT sum(z) AS s FROM names.data")
+local got `got' `s'
+_csql_ok "csql [database] stata and data are the data of the call, not tables of the file" ///
+    `="`got'" != "60 60 60 500 1000 1 6 1000"' "`got'"
+
+* a view of the file keeps reading the file's own table
+csql, `d' query("CREATE VIEW own AS SELECT z FROM names.data")
+local got ""
+foreach t in own names.data data {
+    _csql_s, `d' query("SELECT sum(z) AS s FROM `t'")
+    local got `got' `s'
+}
+_csql_ok "csql [database] a view of the file over its table data reads that table" `="`got'" != "1000 1000 60"' "`got'"
+
+csql, close
+csql, query("CREATE TEMP VIEW early AS SELECT z FROM stata")
+csql, query("CREATE TABLE memory.data AS SELECT 11 AS z; CREATE TABLE memory.stata AS SELECT 12 AS z")
+local got ""
+foreach t in stata data memory.stata memory.data early {
+    _csql_s, query("SELECT sum(z) AS s FROM `t'")
+    local got `got' `s'
+}
+_csql_s using `"`__dir'/names.csv"', query("SELECT sum(z) AS s FROM data")
+local got `got' `s'
+_csql_ok "csql stata and data are the data of the call, not tables of the session" ///
+    `="`got'" != "60 60 12 11 60 6"' "`got'"
+
+* an attached database holding such tables
+csql, close
+csql, query(`"ATTACH '`__dir'/names.duckdb' AS ref"')
+local got ""
+foreach t in stata data ref.stata ref.data {
+    _csql_s, query("SELECT sum(z) AS s FROM `t'")
+    local got `got' `s'
+}
+_csql_ok "csql an attached database's tables stata and data leave the names alone" ///
+    `="`got'" != "60 60 500 1000"' "`got'"
+
+* a temporary table of the user's keeps the name, in any case
+csql, close
+preserve
+clear
+csql, query("CREATE TEMP TABLE Data AS SELECT 13 AS z")
+restore
+local got ""
+_csql_s, query("SELECT sum(z) AS s FROM data")
+local got `got' `s'
+_csql_s, query("SELECT sum(z) AS s FROM stata")
+local got `got' `s'
+capture csql, query("DROP TABLE data")
+_csql_s, query("SELECT sum(z) AS s FROM data")
+local got `got' `s'
+_csql_ok "csql the user's own temporary table data keeps its name until it is dropped" `="`got'" != "13 60 60"' "`got'"
+
 * threads() can change between calls of one session
 csql, threads(1) query("SELECT current_setting('threads') AS t") clear
 local t1 = t[1]
@@ -285,6 +365,20 @@ if c(stata_version) >= 16 {
     csql, query("SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'frames'") clear
     _csql_ok "csql [frame] the copies of frames go when the call ends" `=n[1] != 0' "`=n[1]' left"
 
+    * frames named like csql's own tables
+    sysuse auto, clear
+    local got ""
+    foreach t in data stata {
+        capture frame drop `t'
+        frame create `t'
+        frame `t': quietly set obs 2
+        frame `t': gen y = _n
+        capture csql, query("SELECT count(*) AS n, sum(b.y) AS s FROM `t' a, frames.`t' b")
+        local got `got' `=cond(_rc, "r(`=_rc')", "`r(n)' `r(s)'")'
+        frame drop `t'
+    }
+    _csql_ok "csql [frame] frames named data and stata leave these names alone" `="`got'" != "148 222 148 222"' "`got'"
+
     frame create empty
     sysuse auto, clear
     capture csql, query("SELECT * FROM frames.empty")
@@ -294,6 +388,26 @@ if c(stata_version) >= 16 {
     frame drop out
     _csql_ok "csql [frame] a frame without variables is refused" `=`r1' != 111' "r(`r1')"
 }
+
+* the numbers of the first row reach the caller only through the results
+sysuse auto, clear
+quietly csql, query("SELECT count(*) AS n, sum(price) AS p FROM stata") scalar(sn sp)
+quietly csql, query("SELECT price, mpg FROM stata") local(l1 l2)
+quietly csql, query("SELECT price, mpg FROM stata") matrix(SM)
+capture csql, query("SELECT price, make FROM stata") scalar(s1 s2)
+local rc = _rc
+local left : all scalars "*csql_*"
+_csql_ok "csql leaves no scalars of its own" `=!("`left'" == "" & `rc' == 109 & sn == 74 & sp == 456229)' "`left' rc `rc'"
+
+* a file named like a reserved database name, in any case
+tempfile stub
+foreach name in Temp Main MEMORY System {
+    capture mkdir "`stub'_d"
+    capture csql, query("CREATE TABLE t AS SELECT 7 AS x; SELECT x FROM t") database("`stub'_d/`name'.duckdb") local(x)
+    _csql_ok "csql [database] `name'.duckdb" `=!(_rc == 0 & "`x'" == "7")' "rc `=_rc'"
+    capture erase "`stub'_d/`name'.duckdb"
+}
+capture rmdir "`stub'_d"
 
 quietly csql, close
 print_summary "csql_session"

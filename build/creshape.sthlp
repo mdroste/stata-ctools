@@ -35,13 +35,13 @@ Convert data from long form to wide form
 Convert data back to long form after using {cmd:creshape wide} (or {cmd:reshape wide})
 
 {p 12 16 2}
-{cmd:creshape} {cmd:long} [{cmd:,} {opt v:erbose} {opt thr:eads(#)}]
+{cmd:creshape} {cmd:long} [{cmd:,} {opt compat(reshape)} {opt v:erbose} {opt thr:eads(#)}]
 
 {phang2}
 Convert data back to wide form after using {cmd:creshape long} (or {cmd:reshape long})
 
 {p 12 16 2}
-{cmd:creshape} {cmd:wide} [{cmd:,} {opt v:erbose} {opt thr:eads(#)}]
+{cmd:creshape} {cmd:wide} [{cmd:,} {opt compat(reshape)} {opt v:erbose} {opt thr:eads(#)}]
 
 {phang2}
 List problem observations when {cmd:creshape} fails
@@ -182,8 +182,14 @@ Use {opt compat(reshape)} to reproduce the original return code and settings aft
 information: in the wide form the {cmd:i} variables must identify the
 observations; in the long form {cmd:i} and {cmd:j} together must, {cmd:j} may
 not be missing, and every variable that is not reshaped must be constant within
-{cmd:i}. These checks run before the data are changed. {cmd:creshape error}
-then lists the problem observations.
+{cmd:i}. These checks run before the observations and variables are changed.
+{cmd:creshape error} then lists the problem observations. As with {cmd:reshape},
+the settings of the failed request replace earlier ones.
+
+{pstd}
+As with {cmd:reshape}, {cmd:mi set} data are not allowed (error 119); use
+{helpb mi reshape}. Nor are frame alias variables (error 109); use
+{helpb frunalias} first.
 
 {pstd}
 {bf:Settings.} The names given in the basic syntax are recorded as
@@ -239,14 +245,32 @@ has no observations, and leaves out their variables. {cmd:creshape} leaves
 out only the values that have no observations.
 
 {phang2}
+o  Numeric values listed in {cmd:j()} with leading zeros name the variables as
+they are typed: {cmd:j(t 07 08)} stands for {cmd:v07} and {cmd:v08}, as in
+{cmd:reshape} with {cmd:favor(memory)}. {cmd:reshape} with {cmd:favor(speed)},
+the default, looks for {cmd:v7} and {cmd:v8}.
+
+{phang2}
+o  When the wide names of a stub take more than 67,784 bytes, the longest a
+characteristic can be, {cmd:creshape} leaves out the characteristics
+{cmd:_dta[ReS_Xij_n]}, {cmd:_dta[ReS_Xij_long}{it:#}{cmd:]} and
+{cmd:_dta[ReS_Xij_wide}{it:#}{cmd:]}; {cmd:reshape} exits with error 1004
+after it has reshaped the data.
+
+{phang2}
 o  When a check fails, {cmd:reshape} leaves the data sorted by
 {cmd:i}; {cmd:creshape} leaves them unchanged.
 
 {phang2}
-o  {cmd:creshape wide} on data that are already wide displays
-"(data are already wide)" and returns 0, as {cmd:reshape} with
+o  {cmd:creshape wide} without arguments, on data that are already wide,
+displays "(data are already wide)" and returns 0, as {cmd:reshape} with
 {cmd:favor(memory)} does; {cmd:reshape} with {cmd:favor(speed)}, the default,
-exits with error 111.
+exits with error 111. With stubs, {opt i()} and {opt j()}, both commands exit
+with error 111.
+
+{phang2}
+o  With no observations, {cmd:creshape} returns the empty dataset in the new
+form; {cmd:reshape} with {cmd:favor(speed)} exits with a Mata error.
 
 {phang2}
 o  {cmd:if}, {cmd:in} and weights are not allowed (error 101), and no setting

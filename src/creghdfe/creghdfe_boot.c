@@ -57,12 +57,13 @@ typedef struct
     ST_double **slope;
     ST_int is_intercept[10]; /* factor g is an intercept */
     ST_int n_intercepts;
+    creghdfe_cons_place cons_place; /* the effects' constant, as in the fit's savefe */
     /* Slope factor g: the intercept factor of its absorbed term, or -1;
      * slope_est (L_total, slope nodes only): the full fit estimates the
      * level's slope (its variable varies within the level) */
     ST_int slope_intercept[10];
     unsigned char *slope_est;
-    /* fevce(bootstrap): the saved fixed effects (plan 5.7) */
+    /* fevce(bootstrap): the saved fixed effects */
     ST_int *obs_of_row;   /* N: 1-based Stata observation of each compact row */
     ST_int *offset;       /* G + 1: first node of each effect among L_total levels */
     ST_int L_total;
@@ -71,7 +72,7 @@ typedef struct
     ST_int **pair_comp;   /* G: for g >= 1, the set of each level of g - 1 and g */
     ST_int *n_pair;
     int fe_target, dse_target;
-    /* wildbootstrap() (plan 7.5): the partialled kept regressors in the
+    /* wildbootstrap(): the partialled kept regressors in the
      * units of the data, residuals, A = (X'WX)^-1, cluster ids */
     ST_int *wb_vce, *wb_boot; /* N dense ids, or NULL: each row */
     ST_int wb_G, wb_C;
@@ -354,7 +355,7 @@ static ST_retcode full_sample_sets(boot_model *m)
 
 /* Marks split[j] for every full-sample joint set j that the replicate's rows
  * (kept[0..n)) leave in more than one piece, for all effects together or for
- * any consecutive pair (plan 5.7). present[node] flags the drawn levels. */
+ * any consecutive pair. present[node] flags the drawn levels. */
 static ST_retcode replicate_splits(const boot_model *m, const ST_int *kept, ST_int n,
                                    const unsigned char *present, unsigned char *split)
 {
@@ -432,6 +433,7 @@ ST_retcode creghdfe_boot_retain(const creghdfe_boot_source *src)
     m->tolerance = src->tolerance;
     m->collinear_tol = src->collinear_tol;
     m->fe_recover_tol = src->fe_recover_tol > 0 ? src->fe_recover_tol : src->tolerance;
+    m->cons_place = src->in ? creghdfe_fe_cons_place(src->in, src->G) : CREGHDFE_CONS_OUT;
     m->raw = copy_doubles(src->raw, NK);
     m->tilde = copy_doubles(src->tilde, NK);
     m->stdevs = copy_doubles(src->stdevs, (size_t)src->K);
@@ -597,6 +599,7 @@ static ST_retcode replicate_effects(const boot_model *m, HDFE_State *S, const ST
     }
     /* d = y - _cons - Xb - residual on the kept rows (savefe's formula) */
     const ST_int Kk = ols->K_keep;
+    const ST_double cons = m->cons_place == CREGHDFE_CONS_SWEEP ? 0.0 : out->b[Kk];
     for (ST_int r2 = 0; r2 < N2; r2++)
     {
         ST_int i = kept[r2];
@@ -604,7 +607,7 @@ static ST_retcode replicate_effects(const boot_model *m, HDFE_State *S, const ST
         for (ST_int k = 0; k < Kk; k++)
             fit_s += ols->data_keep[(size_t)(k + 1) * N2 + r2] * ols->beta_keep[k];
         ST_double resid = (ols->data_keep[r2] - fit_s) * m->stdevs[0];
-        ST_double e = m->raw[i] - out->b[Kk] - resid;
+        ST_double e = m->raw[i] - cons - resid;
         for (ST_int k = 0; k < Kk; k++)
             e -= out->b[k] * m->raw[(size_t)ols->keep_idx[k] * N + i];
         error[r2] = e;
@@ -638,6 +641,8 @@ static ST_retcode replicate_effects(const boot_model *m, HDFE_State *S, const ST
     }
     if (rc)
         goto done;
+    for (ST_int l = 0; m->cons_place == CREGHDFE_CONS_FIRST && l < S->factors[0].num_levels; l++)
+        alpha[0][l] += cons;
     for (ST_int r2 = 0; r2 < N2; r2++)
     {
         for (ST_int g = 0; g < G; g++)
@@ -1247,7 +1252,7 @@ ST_retcode creghdfe_boot_finish(const char *args)
 }
 
 /* ========================================================================
- * wildbootstrap(): the wild bootstrap of the coefficients (plan 5.9, 7.5)
+ * wildbootstrap(): the wild bootstrap of the coefficients
  * ======================================================================== */
 
 typedef struct

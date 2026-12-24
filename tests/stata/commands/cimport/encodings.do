@@ -54,5 +54,28 @@ local rc = _rc
 capture cf _all using `expected', all
 if `rc' == 198 & !_rc test_pass "unknown encoding still fails without changing existing data"
 else test_fail "unknown encoding still fails without changing existing data" "r(`rc'), data changed: `=_rc != 0'"
+* SPSS text with bytes that are not UTF-8: each reads as U+FFFD, in values
+* (also the last character) and in variable labels
+forvalues case = 1/3 {
+    clear
+    set obs 3
+    gen s = "ok"
+    gen x = _n
+    if `case' == 1 replace s = "na" + char(239) + "ve" in 2
+    if `case' < 3 replace s = "caf" + char(233) in 3
+    else label variable x "caf`=char(233)' x"
+    capture noisily {
+        cexport spss using "temp/invalid_bytes.sav", replace
+        import spss using "temp/invalid_bytes.sav", clear
+        local want : variable label x
+        save `expected', replace
+        cimport spss using "temp/invalid_bytes.sav", clear
+        assert `"`: variable label x'"' == `"`want'"'
+        cf _all using `expected', all
+    }
+    if _rc test_fail "SPSS text with invalid bytes, case `case'" "r(`=_rc')"
+    else test_pass "SPSS text with invalid bytes, case `case'"
+}
+capture erase "temp/invalid_bytes.sav"
 print_summary "cimport encoding capability"
 global CTOOLS_TEST_COMPLETE "checks"

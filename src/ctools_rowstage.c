@@ -32,6 +32,9 @@ static void rowstage_stream_copy(char *dst, const char *src, size_t n)
 #define ROWSTAGE_TILE_BYTES ((size_t)64 * 1024)
 #define ROWSTAGE_TILE_MAX_ROWS 256
 #define ROWSTAGE_TILE_MIN_ROWS 16
+/* Tiles a worker takes at a time as it finishes, not an equal share of all:
+ * with cores of different speeds the fast ones would wait for the slow. */
+#define ROWSTAGE_CHUNK_TILES 16
 /* SPI calls a worker should have before another worker is worth waking. */
 #ifndef ROWSTAGE_CELLS_PER_THREAD
 #define ROWSTAGE_CELLS_PER_THREAD 65536
@@ -56,6 +59,8 @@ void ctools_rowstage_free(ctools_rowstage *rs)
     if (!rs)
         return;
     free(rs->rows);
+    free(rs->rows2);
+    free(rs->part2);
     free(rs->var_idx);
     free(rs->width);
     free(rs->offset);
@@ -67,7 +72,8 @@ void ctools_rowstage_release(ctools_rowstage *rs)
     if (!rs)
         return;
     ctools_release_later(rs->rows);
-    rs->rows = NULL;
+    ctools_release_later(rs->rows2);
+    rs->rows = rs->rows2 = NULL;
     ctools_rowstage_free(rs);
 }
 
@@ -79,6 +85,14 @@ static size_t rowstage_tile_rows(size_t stride)
     if (rows < ROWSTAGE_TILE_MIN_ROWS)
         rows = ROWSTAGE_TILE_MIN_ROWS;
     return rows;
+}
+
+/* Tiles a worker takes at a time: ROWSTAGE_CHUNK_TILES, fewer when that would
+ * leave less than eight chunks a thread (wide records have few tiles). */
+static size_t rowstage_chunk_tiles(size_t nobs, size_t tile_rows, int threads)
+{
+    size_t chunk = (nobs + tile_rows - 1) / tile_rows / ((size_t)threads * 8);
+    return chunk < 1 ? 1 : chunk > ROWSTAGE_CHUNK_TILES ? ROWSTAGE_CHUNK_TILES : chunk;
 }
 
 static int rowstage_threads(size_t nobs, size_t nvars)
@@ -99,19 +113,11 @@ static int rowstage_threads(size_t nobs, size_t nvars)
 #endif
 }
 
-/* Contiguous share of [0, n) for one worker of a team. */
-static void rowstage_share(size_t n, size_t team, size_t tid, size_t *start, size_t *end)
-{
-    size_t base = n / team, extra = n % team;
-    *start = tid * base + (tid < extra ? tid : extra);
-    *end = *start + base + (tid < extra);
-}
-
 /* Lay out one staged row for the listed variables and nobs observations.
  * Allocates the column metadata only; on failure nothing is left allocated. A
  * NULL str_widths reads the caller's _ctools_strw metadata. */
 static stata_retcode rowstage_plan(ctools_rowstage *rs, const int *var_indices, size_t nvars,
-                                   const int *str_widths, size_t nobs)
+                                   const unsigned char *repeats, const int *str_widths, size_t nobs)
 {
     ctools_rowstage_init(rs);
     if (!var_indices || nvars == 0)
@@ -121,11 +127,13 @@ static stata_retcode rowstage_plan(ctools_rowstage *rs, const int *var_indices, 
     rs->var_idx = (int *)ctools_safe_malloc2(nvars, sizeof(int));
     rs->width = (int *)ctools_safe_malloc2(nvars, sizeof(int));
     rs->offset = (size_t *)ctools_safe_malloc2(nvars, sizeof(size_t));
-    if (!rs->var_idx || !rs->width || !rs->offset)
+    if (repeats)
+        rs->part2 = (unsigned char *)ctools_safe_malloc2(nvars, 1);
+    if (!rs->var_idx || !rs->width || !rs->offset || (repeats && !rs->part2))
         rc = STATA_ERR_MEMORY;
 
     /* Numeric columns come first so every staged double is 8-byte aligned. */
-    size_t stride = 0;
+    size_t strides[2] = {0, 0};
     for (int strings = 0; strings <= 1 && !rc; strings++)
     {
         for (size_t j = 0; j < nvars && !rc; j++)
@@ -156,11 +164,14 @@ static stata_retcode rowstage_plan(ctools_rowstage *rs, const int *var_indices, 
                 rs->width[j] = width;
                 bytes = (size_t)width + 1;
             }
+            size_t *stride = &strides[repeats && repeats[j]];
+            if (repeats)
+                rs->part2[j] = repeats[j] != 0;
             rs->var_idx[j] = idx;
-            rs->offset[j] = stride;
-            if (stride > SIZE_MAX - bytes - 8)
+            rs->offset[j] = *stride;
+            if (*stride > SIZE_MAX / 2 - bytes - 8)
                 rc = STATA_ERR_MEMORY;
-            stride += bytes;
+            *stride += bytes;
         }
     }
     free(owned_widths);
@@ -169,7 +180,8 @@ static stata_retcode rowstage_plan(ctools_rowstage *rs, const int *var_indices, 
         ctools_rowstage_free(rs);
         return rc;
     }
-    rs->stride = (stride + 7) & ~(size_t)7;
+    rs->stride = (strides[0] + 7) & ~(size_t)7;
+    rs->stride2 = (strides[1] + 7) & ~(size_t)7;
     rs->nvars = nvars;
     return STATA_OK;
 }
@@ -178,25 +190,47 @@ int ctools_rowstage_supported(const int *var_indices, size_t nvars, const int *s
                               size_t nobs)
 {
     ctools_rowstage plan;
-    stata_retcode rc = rowstage_plan(&plan, var_indices, nvars, str_widths, nobs);
+    stata_retcode rc = rowstage_plan(&plan, var_indices, nvars, NULL, str_widths, nobs);
     ctools_rowstage_free(&plan);
     return rc == STATA_OK;
+}
+
+size_t ctools_rowstage_chunk_rows(const int *var_indices, size_t nvars,
+                                  const unsigned char *repeats, const int *str_widths, size_t nobs)
+{
+    ctools_rowstage plan;
+    if (rowstage_plan(&plan, var_indices, nvars, repeats, str_widths, nobs) != STATA_OK)
+        return 0;
+    const size_t tile_rows = rowstage_tile_rows(plan.stride + plan.stride2);
+    const size_t rows =
+        tile_rows * rowstage_chunk_tiles(nobs, tile_rows, rowstage_threads(nobs, nvars));
+    ctools_rowstage_free(&plan);
+    return rows;
 }
 
 stata_retcode ctools_rowstage_load(ctools_rowstage *rs, const int *var_indices, size_t nvars,
                                    const int *str_widths, size_t obs1, size_t nobs)
 {
+    return ctools_rowstage_load_scan(rs, var_indices, nvars, NULL, str_widths, obs1, nobs, NULL,
+                                     NULL);
+}
+
+stata_retcode ctools_rowstage_load_scan(ctools_rowstage *rs, const int *var_indices, size_t nvars,
+                                        const unsigned char *repeats, const int *str_widths,
+                                        size_t obs1, size_t nobs, ctools_rowstage_scan_fn scan,
+                                        void *ctx)
+{
     if (!rs)
         return STATA_ERR_INVALID_INPUT;
     ctools_rowstage_init(rs);
-    if (nobs == 0)
+    if (nobs == 0 || (repeats && !scan))
         return STATA_ERR_INVALID_INPUT;
     stata_retcode rc = ctools_io_validate_range(obs1, nobs);
     if (!rc)
-        rc = rowstage_plan(rs, var_indices, nvars, str_widths, nobs);
+        rc = rowstage_plan(rs, var_indices, nvars, repeats, str_widths, nobs);
     if (rc)
         return rc;
-    const size_t stride = rs->stride;
+    const size_t stride = rs->stride, stride2 = rs->stride2;
 
     /* The guard keeps a direct string read at the last rows inside the buffer. */
     size_t bytes;
@@ -206,46 +240,59 @@ stata_retcode ctools_rowstage_load(ctools_rowstage *rs, const int *var_indices, 
         return STATA_ERR_MEMORY;
     }
     rs->rows = (char *)malloc(bytes + IO_SLOT_GUARD);
-    if (!rs->rows)
+    if (stride2 && ctools_safe_mul_size(nobs, stride2, &bytes) == 0)
+        rs->rows2 = (char *)malloc(bytes);
+    if (!rs->rows || (stride2 && !rs->rows2))
     {
         ctools_rowstage_free(rs);
         return STATA_ERR_MEMORY;
     }
     rs->nobs = nobs;
 
-    const size_t tile_rows = rowstage_tile_rows(stride);
+    const size_t tile_rows = rowstage_tile_rows(stride + stride2);
     const int threads = rowstage_threads(nobs, nvars);
+    const size_t chunk_tiles = rowstage_chunk_tiles(nobs, tile_rows, threads);
     atomic_int error = 0;
     (void)threads;
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
-        size_t team = 1, tid = 0, start, end;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        rowstage_share(nobs, team, tid, &start, &end);
         /* Each tile is read into a cache-resident buffer (with a guard for
          * direct string reads) and streamed to its staged rows; without the
-         * buffer the tile is read in place and only the last worker may read
+         * buffer the tile is read in place and only the last tile may read
          * into the guard. */
         char *tbuf = (char *)malloc(tile_rows * stride + IO_SLOT_GUARD);
-        const char *safe_end = rs->rows + end * stride + (end == nobs ? IO_SLOT_GUARD : 0);
-        for (size_t tile = start; tile < end && !atomic_load(&error); tile += tile_rows)
+        /* the second part, with a flag per row for the parts to keep */
+        char *tbuf2 = stride2 ? (char *)malloc(tile_rows * stride2 + IO_SLOT_GUARD) : NULL;
+        unsigned char *keep = stride2 ? (unsigned char *)malloc(tile_rows) : NULL;
+        size_t kept = 0; /* in the chunk so far */
+        if (stride2 && (!tbuf2 || !keep))
+            ctools_io_record_io_error(&error, STATA_ERR_MEMORY);
+        int worker = 0;
+#ifdef _OPENMP
+        worker = omp_get_thread_num();
+#endif
+#pragma omp for schedule(dynamic, chunk_tiles)
+        for (size_t tile = 0; tile < nobs; tile += tile_rows)
         {
-            size_t count = end - tile < tile_rows ? end - tile : tile_rows;
+            if (atomic_load(&error))
+                continue;
+            size_t count = nobs - tile < tile_rows ? nobs - tile : tile_rows;
+            const size_t end = tile + count;
+            const char *safe_end = rs->rows + end * stride + (end == nobs ? IO_SLOT_GUARD : 0);
             char *base = tbuf ? tbuf : rs->rows + tile * stride;
             const char *tile_end = tbuf ? tbuf + tile_rows * stride + IO_SLOT_GUARD : safe_end;
             for (size_t j = 0; j < nvars; j++)
             {
                 ST_int idx = (ST_int)rs->var_idx[j];
                 ST_int obs = (ST_int)(obs1 + tile);
-                char *slot = base + rs->offset[j];
+                const int second = stride2 && rs->part2[j];
+                const size_t step = second ? stride2 : stride;
+                char *slot = (second ? tbuf2 : base) + rs->offset[j];
                 int io_rc = 0;
                 if (rs->width[j] == 0)
                 {
                     ST_IIIDp read_fn = IO_VDATA_FN;
-                    for (size_t i = 0; i < count; i++, slot += stride)
+                    for (size_t i = 0; i < count; i++, slot += step)
                     {
                         int read_rc = read_fn(idx, obs + (ST_int)i, (double *)(void *)slot);
                         if (read_rc)
@@ -259,14 +306,32 @@ stata_retcode ctools_rowstage_load(ctools_rowstage *rs, const int *var_indices, 
                 {
                     ST_IIIS read_fn = (_stata_)->sdata;
                     size_t width = (size_t)rs->width[j];
-                    for (size_t i = 0; i < count && !io_rc; i++, slot += stride)
+                    const char *limit =
+                        second ? tbuf2 + tile_rows * stride2 + IO_SLOT_GUARD : tile_end;
+                    for (size_t i = 0; i < count && !io_rc; i++, slot += step)
                         io_rc = ctools_io_read_string_slot_direct(read_fn, idx, obs + (ST_int)i,
-                                                                  slot, width, tile_end);
+                                                                  slot, width, limit);
                 }
                 if (io_rc)
                 {
                     ctools_io_record_io_error(&error, io_rc);
                     break;
+                }
+            }
+            if (scan && !atomic_load(&error))
+            {
+                const ctools_rowstage_tile seen = {tile, count, base, tbuf2, keep};
+                scan(ctx, worker, &seen);
+                if (stride2)
+                {
+                    /* a worker takes whole chunks, so kept starts at each one */
+                    const size_t chunk = tile - tile % (chunk_tiles * tile_rows);
+                    if (tile == chunk)
+                        kept = 0;
+                    for (size_t i = 0; i < count; i++)
+                        if (keep[i])
+                            rowstage_stream_copy(rs->rows2 + (chunk + kept++) * stride2,
+                                                 tbuf2 + i * stride2, stride2);
                 }
             }
             if (tbuf)
@@ -276,6 +341,8 @@ stata_retcode ctools_rowstage_load(ctools_rowstage *rs, const int *var_indices, 
         _mm_sfence();
 #endif
         free(tbuf);
+        free(tbuf2);
+        free(keep);
     }
     ctools_memory_barrier();
     rc = (stata_retcode)atomic_load(&error);
@@ -289,7 +356,7 @@ stata_retcode ctools_rowstage_load(ctools_rowstage *rs, const int *var_indices, 
 
 stata_retcode ctools_rowstage_column(const ctools_rowstage *rs, size_t col, stata_variable *out)
 {
-    if (!rs || !out || !rs->rows || col >= rs->nvars)
+    if (!rs || !out || !rs->rows || col >= rs->nvars || (rs->stride2 && rs->part2[col]))
         return STATA_ERR_INVALID_INPUT;
     memset(out, 0, sizeof(*out));
     const size_t nobs = rs->nobs, stride = rs->stride;
@@ -344,7 +411,7 @@ stata_retcode ctools_rowstage_column(const ctools_rowstage *rs, size_t col, stat
 stata_retcode ctools_rowstage_store(const ctools_rowstage *rs, const perm_idx_t *source,
                                     size_t n_out, size_t obs1)
 {
-    if (!rs || !rs->rows || rs->nvars == 0 || (!source && n_out > rs->nobs))
+    if (!rs || !rs->rows || rs->nvars == 0 || rs->stride2 || (!source && n_out > rs->nobs))
         return STATA_ERR_INVALID_INPUT;
     if (n_out == 0)
         return STATA_OK;
@@ -382,32 +449,29 @@ stata_retcode ctools_rowstage_store(const ctools_rowstage *rs, const perm_idx_t 
     }
 
     const size_t tile_rows = rowstage_tile_rows(stride);
+    const size_t chunk_tiles = rowstage_chunk_tiles(n_out, tile_rows, threads);
     const size_t prefetch_bytes =
         stride < ROWSTAGE_PREFETCH_BYTES ? stride : ROWSTAGE_PREFETCH_BYTES;
     atomic_int error = 0;
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
-        size_t team = 1, tid = 0, start, end;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        rowstage_share(n_out, team, tid, &start, &end);
         /* Gather a tile of staged rows, then hand each variable to SPI from
          * it: one random row fetch per observation, regular strides after. */
         char *tile_rows_buf = source ? (char *)ctools_safe_malloc2(tile_rows, stride) : NULL;
         if (source && !tile_rows_buf)
             ctools_io_record_io_error(&error, STATA_ERR_MEMORY);
-        for (size_t tile = start; (tile_rows_buf || !source) && tile < end && !atomic_load(&error);
-             tile += tile_rows)
+#pragma omp for schedule(dynamic, chunk_tiles)
+        for (size_t tile = 0; tile < n_out; tile += tile_rows)
         {
-            size_t count = end - tile < tile_rows ? end - tile : tile_rows;
+            if ((source && !tile_rows_buf) || atomic_load(&error))
+                continue;
+            size_t count = n_out - tile < tile_rows ? n_out - tile : tile_rows;
             char *base = source ? tile_rows_buf : rs->rows + tile * stride;
             for (size_t i = 0; source && i < count; i++)
             {
                 size_t row = source[tile + i];
 #if defined(__GNUC__) || defined(__clang__)
-                if (tile + i + ROWSTAGE_PREFETCH_ROWS < end)
+                if (tile + i + ROWSTAGE_PREFETCH_ROWS < n_out)
                 {
                     perm_idx_t ahead = source[tile + i + ROWSTAGE_PREFETCH_ROWS];
                     if (ahead != CTOOLS_ROW_NONE)

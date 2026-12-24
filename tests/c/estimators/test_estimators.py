@@ -48,7 +48,12 @@ def test_binary_engine_native(parallel):
     iterate(0) and a tighter stopping rule, the perfect-prediction rules (a term that predicts
     one outcome, a subsample kept, separation, a constant term skipped, indicators by level),
     the collinearity rule (the later term omitted, the constant, the gray zone) and the
-    Cholesky inverse, serially and with OpenMP.
+    Cholesky inverse, serially and with OpenMP. Then what the engine leaves out or vectorizes,
+    against the plain computation: the kernels against 60-digit values and a hash of their
+    bits, the evaluation at the start from the collinearity check's sums, 606 fits of ml's
+    step search with every trial point evaluated, the screen against its definition on 1,500
+    designs, the blocked factorization across its block edges, and the same bits at 1 to 8
+    threads.
     """
     with tempfile.TemporaryDirectory(prefix='ctools-binary-') as tmp:
         run_test(Path(tmp), 'binary_engine_' + str(parallel), harness('binary_engine'), openmp=parallel)

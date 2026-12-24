@@ -1,9 +1,10 @@
-/* Retired label-save protocol; both entry points reject stale ado wrappers. */
 #ifndef CDECODE_IMPL_H
 #define CDECODE_IMPL_H
 #include "stplugin.h"
+/* The decoder (cdecode.ado) */
 ST_retcode cdecode_main(const char *args);
 void cdecode_cleanup_state(void);
+/* The scan of older ado files: always refused, with a message to reinstall */
 ST_retcode cdecode_scan_main(const char *args);
 
 /* A value-label mapping in cdecode's wire format (see cdecode_impl.c), for

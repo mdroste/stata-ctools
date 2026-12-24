@@ -4,7 +4,7 @@
  * The Stata side of the pairs bootstrap shared by the HDFE estimators: a
  * chunk's draws read from the plugin call's variables, and the replicates'
  * coefficients stored for saving(). Design:
- * docs/development/README.md, "Bootstrap for the HDFE estimators".
+ * docs/development/REGRESSION.md, "Bootstrap for the HDFE estimators".
  * Part of the ctools Stata plugin suite
  */
 

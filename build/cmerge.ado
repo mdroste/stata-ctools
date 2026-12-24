@@ -15,7 +15,226 @@ capture mata: mata drop _cmerge_tpl_meta_save()
 capture mata: mata drop _cmerge_tpl_addvars()
 capture mata: mata drop _cmerge_tpl_meta_apply()
 capture mata: mata drop _cmerge_tpl_check()
+capture mata: mata drop _cmerge_meta_collect()
+capture mata: mata drop _cmerge_meta_apply()
+capture mata: mata drop _cmerge_strw()
+capture mata: mata drop _cmerge_force_missing()
 mata:
+/* Run in the using data. Keeps in external _cmerge_M what merge passes on
+   from them:
+     "new"     name, storage type, format, variable label and value-label name
+               of each new variable
+     "shared"  name, variable label and value-label name of each key and
+               shared variable
+     "chars"   owner, name and text of the characteristics (notes included,
+               unless nonotes) of the new and shared variables and of _dta
+     "labels"  the value labels to define, their values ("V:" + name) and
+               texts ("T:" + name) */
+void _cmerge_meta_collect(string rowvector newvars, string rowvector shared,
+    string rowvector labels, real scalar nonotes)
+{
+    transmorphic A
+    string matrix N, K, C
+    string rowvector owners
+    string colvector names, text
+    real colvector values
+    real scalar j, i, at
+    pointer(string colvector) rowvector P
+    pointer() scalar p
+
+    A = asarray_create()
+    N = J(cols(newvars), 5, "")
+    for (j = 1; j <= cols(newvars); j++) {
+        N[j, 1] = newvars[j]
+        N[j, 2] = st_vartype(newvars[j])
+        N[j, 3] = st_varformat(newvars[j])
+        N[j, 4] = st_varlabel(newvars[j])
+        N[j, 5] = st_varvaluelabel(newvars[j])
+    }
+    K = J(cols(shared), 3, "")
+    for (j = 1; j <= cols(shared); j++) {
+        K[j, 1] = shared[j]
+        K[j, 2] = st_varlabel(shared[j])
+        K[j, 3] = st_varvaluelabel(shared[j])
+    }
+    owners = (newvars, shared, "_dta")
+    P = J(1, cols(owners), NULL)
+    at = 0
+    for (j = 1; j <= cols(owners); j++) {
+        P[j] = &(st_dir("char", owners[j], "*"))
+        at = at + rows(*P[j])
+    }
+    C = J(at, 3, "")
+    at = 0
+    for (j = 1; j <= cols(owners); j++) {
+        names = *P[j]
+        for (i = 1; i <= rows(names); i++) {
+            if (nonotes) {
+                if (regexm(names[i], "^note[0-9]+$")) continue
+            }
+            at++
+            C[at, 1] = owners[j]
+            C[at, 2] = names[i]
+            C[at, 3] = st_global(owners[j] + "[" + names[i] + "]")
+        }
+    }
+    for (j = 1; j <= cols(labels); j++) {
+        st_vlload(labels[j], values, text)
+        asarray(A, "V:" + labels[j], values)
+        asarray(A, "T:" + labels[j], text)
+    }
+    asarray(A, "new", N)
+    asarray(A, "shared", K)
+    asarray(A, "chars", at ? C[|1, 1 \ at, 3|] : J(0, 3, ""))
+    asarray(A, "labels", labels)
+    rmexternal("_cmerge_M")
+    p = crexternal("_cmerge_M")
+    *p = A
+}
+
+/* Run in the master. Creates the new variables and those named in marks
+   (byte), without filling them when nofill (the plugin writes every row of
+   each), and applies what _cmerge_meta_collect kept: value labels the master
+   does not define; formats, labels and characteristics of the new variables;
+   for the key and shared variables and _dta the using notes and the
+   characteristics the master does not have; and, under update, the using
+   variable label and value-label name of a variable without one (as merge does
+   with nolabel too, which leaves out only the definitions). */
+void _cmerge_meta_apply(string rowvector marks, real scalar nofill, real scalar update)
+{
+    transmorphic A, isnewvar
+    string matrix N, K, C
+    string rowvector labels
+    string colvector notes, have
+    string scalar owner, name, count
+    real scalar j, i, n, isnew, k, n0, h, last
+    pointer() scalar p
+
+    p = findexternal("_cmerge_M")
+    if (p == NULL) _error(3498, "cmerge: the using metadata are gone")
+    A = *p
+    labels = asarray(A, "labels")
+    for (j = 1; j <= cols(labels); j++) {
+        if (st_vlexists(labels[j])) continue
+        _cmerge_labels_define(labels[j], asarray(A, "V:" + labels[j]), asarray(A, "T:" + labels[j]))
+    }
+    N = asarray(A, "new")
+    if (rows(N) + cols(marks)) {
+        (void) st_addvar((N[., 2]', J(1, cols(marks), "byte")), (N[., 1]', marks), nofill)
+    }
+    isnewvar = asarray_create()
+    for (j = 1; j <= rows(N); j++) {
+        asarray(isnewvar, N[j, 1], 1)
+        st_varformat(N[j, 1], N[j, 3])
+        st_varlabel(N[j, 1], N[j, 4])
+        if (N[j, 5] != "") st_varvaluelabel(N[j, 1], N[j, 5])
+    }
+    C = asarray(A, "chars")
+    i = 1
+    while (i <= rows(C)) {
+        owner = C[i, 1]
+        isnew = asarray_contains(isnewvar, owner)
+        n = 0
+        for (j = i; j <= rows(C); j++) {
+            if (C[j, 1] != owner) break
+            if (C[j, 2] == "note0") n = strtoreal(C[j, 3])
+        }
+        if (n >= . | n < 0 | n != trunc(n)) n = 0
+        last = i
+        while (last < rows(C)) {
+            if (C[last + 1, 1] != owner) break
+            last++
+        }
+        /* As merge adds them, so that Stata lists them in the same order: the
+           characteristics that are not notes first, in the using data's order
+           (one the master has stays), then the notes by number, without gaps
+           and without those whose text the master's own notes hold, then
+           their count */
+        notes = J(n, 1, "")
+        for (j = i; j <= last; j++) {
+            name = C[j, 2]
+            if (regexm(name, "^note[0-9]+$")) {
+                // a note beyond the count is not one for merge
+                k = strtoreal(substr(name, 5, .))
+                if (k >= 1 & k <= n) notes[k] = C[j, 3]
+                continue
+            }
+            if (isnew) st_global(owner + "[" + name + "]", C[j, 3])
+            else if (st_global(owner + "[" + name + "]") == "") st_global(owner + "[" + name + "]", C[j, 3])
+        }
+        if (n) {
+            count = st_global(owner + "[note0]")
+            n0 = (isnew | count == "" ? 0 : strtoreal(count))
+            // merge adds none to a master whose count is no whole number
+            if (n0 >= . | n0 < 0 | n0 != trunc(n0)) {
+                i = last + 1
+                continue
+            }
+            have = J(n0, 1, "")
+            for (h = 1; h <= n0; h++) have[h] = st_global(owner + "[note" + strofreal(h) + "]")
+            k = n0
+            for (h = 1; h <= n; h++) {
+                if (notes[h] == "") continue
+                if (anyof(have, notes[h])) continue
+                k++
+                st_global(owner + "[note" + strofreal(k) + "]", notes[h])
+            }
+            if (k != n0 | count == "") st_global(owner + "[note0]", strofreal(k))
+        }
+        i = last + 1
+    }
+    if (update) {
+        K = asarray(A, "shared")
+        for (j = 1; j <= rows(K); j++) {
+            if (K[j, 2] != "" & st_varlabel(K[j, 1]) == "") st_varlabel(K[j, 1], K[j, 2])
+            if (K[j, 3] == "") continue
+            if (!st_isnumvar(K[j, 1])) continue
+            /* label values, unlike st_varvaluelabel(), also widens the
+               display format to the longest label, as merge does */
+            if (st_varvaluelabel(K[j, 1]) == "") {
+                stata("capture label values " + K[j, 1] + " " + K[j, 3])
+            }
+        }
+    }
+    rmexternal("_cmerge_M")
+}
+
+/* Option force, run in the using data: replace variable v by a missing one of
+   the master's storage type. It keeps its variable label, notes and
+   characteristics, which merge copies; a value label is left out, as the
+   string side cannot hold one. */
+void _cmerge_force_missing(string scalar v, string scalar type)
+{
+    string scalar label
+    string colvector names, text
+    real scalar i
+
+    label = st_varlabel(v)
+    names = st_dir("char", v, "*")
+    text = J(rows(names), 1, "")
+    for (i = 1; i <= rows(names); i++) text[i] = st_global(v + "[" + names[i] + "]")
+    st_dropvar(v)
+    (void) st_addvar(type, v)
+    st_varlabel(v, label)
+    // Stata lists the characteristic set last first: keep their order
+    for (i = rows(names); i >= 1; i--) st_global(v + "[" + names[i] + "]", text[i])
+}
+
+/* What _ctools_strw sets for every variable in memory, in one pass (its macro
+   loop grows with the square of their number) */
+void _cmerge_strw()
+{
+    string rowvector widths
+    string scalar type
+    real scalar j
+
+    widths = J(1, st_nvar(), "0")
+    for (j = 1; j <= st_nvar(); j++) {
+        type = st_vartype(j)
+        if (substr(type, 1, 3) == "str" & type != "strL") widths[j] = substr(type, 4, .)
+    }
+    st_local("__ctools_strw", invtokens(widths, ","))
+}
 /* The variables of the template _cmerge_template saves (the current data):
    names, storage types, display formats, variable labels and value-label
    names, kept in an external for _cmerge_tpl_addvars and
@@ -145,26 +364,28 @@ void _cmerge_chars_restore(string scalar ev, string scalar p)
 }
 
 /* Append the using notes of shared variable v, kept in locals <prefix>1 ..
-   <prefix>n, as merge does: a note whose text the master's own notes of v
-   already hold is left out (repeats among the using notes are kept) */
+   <prefix>n, as merge does: a deleted note is skipped, and so is a note whose
+   text the master's own notes of v already hold (repeats among the using notes
+   are kept). A master whose number of notes, note0, is no whole number gets none */
 void _cmerge_notes_append(string scalar v, string scalar prefix, real scalar n)
 {
     real scalar n0, k, j, h
     string colvector have
-    string scalar note
+    string scalar note, count
 
-    n0 = strtoreal(st_global(v + "[note0]"))
-    if (n0 >= . | n0 < 0 | n0 != trunc(n0)) n0 = 0
+    count = st_global(v + "[note0]")
+    n0 = (count == "" ? 0 : strtoreal(count))
+    if (n0 >= . | n0 < 0 | n0 != trunc(n0)) return
     have = J(n0, 1, "")
     for (h = 1; h <= n0; h++) have[h] = st_global(v + "[note" + strofreal(h) + "]")
     k = n0
     for (j = 1; j <= n; j++) {
         note = st_local(prefix + strofreal(j))
-        if (anyof(have, note)) continue
+        if (note == "" | anyof(have, note)) continue
         k++
         st_global(v + "[note" + strofreal(k) + "]", note)
     }
-    if (k != n0) st_global(v + "[note0]", strofreal(k))
+    if (k != n0 | count == "") st_global(v + "[note0]", strofreal(k))
 }
 
 /* 1 in local __cm_alias when a variable is a frame alias (Stata 18), which a
@@ -294,8 +515,9 @@ program define cmerge, rclass
     tempname snapframe
     * Stata keeps e(sample) in a hidden column that merge moves with each
     * master observation (0 on using-only ones) but the plugin cannot reach.
-    * When it is set, hold the estimates with e(sample) copied into a master
-    * variable, which the merge carries, and unhold them afterwards.
+    * When it is set, hold the estimates, which turns the column into a master
+    * variable that the merge carries, and unhold them afterwards. (Hold's copy
+    * option would rewrite the column twice; see csort.ado.)
     local esample : e(functions)
     local esample : list posof "sample" in esample
     if `esample' {
@@ -306,7 +528,7 @@ program define cmerge, rclass
     nobreak {
         macro drop CTOOLS_cmu_* CTOOLS_cmerge_plugin
         global CTOOLS_cmerge_snapframe `snapframe'
-        if `esample' _estimates hold `eshold', copy varname(`esvar')
+        if `esample' _estimates hold `eshold', restore varname(`esvar')
         if "`mode'" == "snapshot" preserve
         capture noisily break _cmerge_impl `0'
         local rc = _rc
@@ -323,14 +545,16 @@ program define cmerge, rclass
         global CTOOLS_cmerge_assert_failed
         if `rc' {
             _cmerge_rollback
+            capture mata: rmexternal("_cmerge_M"); rmexternal("_cmerge_tpl_meta")
             if "`mode'" == "snapshot" restore
             if `esample' _cmerge_esample `eshold' `esvar'
             exit `rc'
         }
+        local __n2 = r(N_2)
         return add
         _cmerge_commit
         if "`mode'" == "snapshot" restore, not
-        if `esample' _cmerge_esample `eshold' `esvar'
+        if `esample' _cmerge_esample `eshold' `esvar' `__n2'
     }
 end
 
@@ -339,9 +563,9 @@ end
 * them. Without that variable (option fast after a failure) the estimates
 * return with an empty e(sample).
 program define _cmerge_esample
-    args hold var
+    args hold var n2
     capture confirm variable `var', exact
-    if !_rc {
+    if !_rc & "`n2'" != "0" {
         quietly count if missing(`var')
         if r(N) quietly replace `var' = 0 if missing(`var')
     }
@@ -424,7 +648,8 @@ program define _cmerge_rollback
             if `k0' > 0 mata: st_local("vars", invtokens(st_varname(1..`k0')))
         }
         capture program ctools_plugin, plugin using("$CTOOLS_cmerge_plugin")
-        capture noisily plugin call ctools_plugin `vars', "cmerge rollback"
+        local unchanged = cond(`active', "", " unchanged")
+        capture noisily plugin call ctools_plugin `vars', "cmerge rollback`unchanged'"
         if _rc di as error "cmerge: the master observations could not be restored"
     }
     if c(stata_version) >= 16 {
@@ -633,7 +858,8 @@ program define _cmerge_impl, rclass
     * The native command handles exceptionally wide key tuples and empty
     * masters, including sorted/assert metadata semantics.
     if `nkeys' > 32 | _N == 0 {
-        _cmerge_native `"`macval(__cmdline)'"'
+        local __why = cond(_N == 0, "no observations", "more than 32 key variables")
+        _cmerge_native `"`macval(__cmdline)'"' "`__why'"
         return add
         exit
     }
@@ -745,7 +971,7 @@ program define _cmerge_impl, rclass
     }
     if `: list posof "strL" in master_storage_types' {
         if !`__dta_ok' {
-            _cmerge_native `"`__cmdline'"'
+            _cmerge_native `"`__cmdline'"' "strL variables"
             return add
             exit
         }
@@ -822,14 +1048,39 @@ program define _cmerge_impl, rclass
         }
     }
 
+    * A format 118 or 119 file on disk is read by the plugin itself. describe
+    * writes its description, a .dta without observations: what follows looks
+    * up names, storage types, the sort order, labels and characteristics in
+    * that, and load_using decodes the wanted columns of the file's records.
+    local __cm_file 0
+    local __udata `"`macval(using)'"'
+    if `__use_frames' & !`is_url' {
+        tempfile __cm_tpl
+        local __cm_path `"`macval(using)'"'
+        local __cm_home : environment HOME
+        capture plugin call ctools_plugin, "cmerge describe"
+        if !_rc & "`cm_route'" == "file" {
+            local __cm_file 1
+            local __udata `"`__cm_tpl'"'
+        }
+    }
     if `__use_frames' {
         * Load using data into separate frame (master stays in its caller frame)
         * If keepusing specified, load only key + keepusing vars (much faster for wide datasets)
         if "`keepusing'" != "" & !`merge_by_n' {
-            frame `__using_frame': qui use `keyvars' `keepusing' using `"`using'"', clear
+            frame `__using_frame': _ctools_use `"`__udata'"' "`keyvars'" `"`keepusing'"'
+            if `__cm_file' {
+                * Without observations use takes the variables in the order of
+                * the list; merge has them in the file's
+                frame `__using_frame' {
+                    unab __cm_kept : *
+                    qui use `"`__udata'"', clear
+                    qui keep `__cm_kept'
+                }
+            }
         }
         else {
-            frame `__using_frame': qui use `"`using'"', clear
+            frame `__using_frame': qui use `"`__udata'"', clear
         }
         frame change `__using_frame'
     }
@@ -837,14 +1088,16 @@ program define _cmerge_impl, rclass
         * Fallback: preserve/restore for Stata < 16
         preserve
         if "`keepusing'" != "" & !`merge_by_n' {
-            qui use `keyvars' `keepusing' using `"`using'"', clear
+            _ctools_use `"`using'"' "`keyvars'" `"`keepusing'"'
         }
         else {
             qui use `"`using'"', clear
         }
     }
 
-    if _N > 2147483647 {
+    local __cm_un = _N
+    if `__cm_file' local __cm_un `cm_nobs'
+    if `__cm_un' > 2147483647 {
         if `__use_frames' {
             frame change `__master_frame'
             frame drop `__using_frame'
@@ -925,11 +1178,18 @@ program define _cmerge_impl, rclass
             frame drop `__using_frame'
         }
         else restore
-        _cmerge_native `"`__cmdline'"'
+        _cmerge_native `"`__cmdline'"' "strL variables"
         return add
         exit
     }
     if `__using_strl' local __dta 1
+    * strL columns are read by Stata (option tempdta)
+    if `__using_strl' & `__cm_file' {
+        local __cm_file 0
+        local __udata `"`macval(using)'"'
+        if "`keepusing'" != "" & !`merge_by_n' _ctools_use `"`using'"' "`keyvars'" `"`keepusing'"'
+        else qui use `"`using'"', clear
+    }
 
     * Build list of variables to keep: keys + keepusing (no keys for _n merge)
     local using_keep_vars "`keyvars'"
@@ -940,6 +1200,9 @@ program define _cmerge_impl, rclass
     if "`keepusing'" != "" {
         * Expand wildcard, abbreviation and range syntax against using data.
         unab keepusing : `keepusing'
+        local keepusing : list uniq keepusing
+        * merge adds the variables in the file's order, not the list's
+        mata: st_local("keepusing", invtokens(st_varname(sort(st_varindex(tokens(st_local("keepusing")))', 1)')))
         if `merge_by_n' keep `keepusing'
         * Build concrete name/type lists
         foreach var of local keepusing {
@@ -983,6 +1246,7 @@ program define _cmerge_impl, rclass
     * merge's notes on the master's storage types, shown before the merge:
     * first the force conversions, then the widened variables
     local __cm_force_notes ""
+    local __cm_forced
     local __cm_promote_notes ""
     local numeric_types "byte int long float double"
     local schema_vars `keyvars' `keepusing_names'
@@ -1025,9 +1289,8 @@ program define _cmerge_impl, rclass
                     else restore
                     exit 106
                 }
-                drop `var'
-                if `mstr' quietly generate `mt' `var' = ""
-                else quietly generate `mt' `var' = .
+                mata: _cmerge_force_missing(st_local("var"), st_local("mt"))
+                local __cm_forced `__cm_forced' `var'
                 local __cm_force_notes `__cm_force_notes' `var' `ut' `mt'
                 local ut "`mt'"
             }
@@ -1055,7 +1318,7 @@ program define _cmerge_impl, rclass
         }
     }
     * An empty using file goes to merge below, which prints these notes itself
-    if _N == 0 {
+    if `__cm_un' == 0 {
         local __cm_force_notes
         local __cm_promote_notes
     }
@@ -1085,7 +1348,7 @@ program define _cmerge_impl, rclass
         mata: _cmerge_shared_flags(tokens(st_local("keepusing_names")), tokens(st_local("master_varlist")))
     }
 
-    local using_nobs = _N
+    local using_nobs = `__cm_un'
 
     * Check if using is already sorted on key variables
     local using_sorted = 0
@@ -1119,7 +1382,7 @@ program define _cmerge_impl, rclass
             frame drop `__using_frame'
         }
         else restore
-        _cmerge_native `"`macval(__cmdline)'"'
+        _cmerge_native `"`macval(__cmdline)'"' "no observations"
         return add
         exit
     }
@@ -1176,8 +1439,23 @@ program define _cmerge_impl, rclass
         mata: st_local("using_keepusing_indices", invtokens(strofreal(st_varindex(tokens(st_local("keepusing_names"))))))
     }
 
+    * The file's columns by name, keys first; under force a string column
+    * against a number (or the reverse) loads as missing
+    if `__cm_file' {
+        if `nkeys' + `keepusing_count' == 0 {
+            local __cm_file 0
+            frame `__using_frame': qui use `"`using'"', clear
+        }
+        local __cm_file_names `keyvars'
+        foreach var of local keepusing_names {
+            if "`__cm_forced'" != "" {
+                if `: list var in __cm_forced' local var = cond(substr("`: type `var''", 1, 3) == "str", "=s", "=n")
+            }
+            local __cm_file_names `__cm_file_names' `var'
+        }
+    }
     * Build plugin command for load_using
-    local plugin_args "load_using `nkeys' `using_key_indices'"
+    local plugin_args "load_using `=cond(`__cm_file', "file", "")' `nkeys' `using_key_indices'"
     local plugin_args "`plugin_args' n_keepusing `keepusing_count'"
     * Per-variable lists go through locals: in the argument they would
     * exceed Stata's plugin-call argument length on wide data
@@ -1216,7 +1494,8 @@ program define _cmerge_impl, rclass
     }
 
     * Set string width metadata for flat buffer optimization
-    _ctools_strw `using_varlist'
+    if !`__cm_file' _ctools_strw `using_varlist'
+    else local using_varlist
 
     * Call plugin Phase 1 with reduced varlist (using_varlist already computed)
     * debug, as merge: the command that performs the merge
@@ -1289,9 +1568,18 @@ program define _cmerge_impl, rclass
         }
         local ++placeholder_num
     }
+    * The plugin leaves out the results keep() drops. Only update's split of
+    * the matched rows into 3, 4 and 5 is known too late for that: when
+    * keep() names some of the three, Stata drops the others afterwards.
+    local __keep_split 0
+    local __keep_12 1 2
+    if "`keep'" != "" & "`update'" != "" {
+        local __c : list keep_codes - __keep_12
+        local __keep_split = inlist(`: word count `__c'', 1, 2)
+    }
     * Create merge variable if:
     * 1. nogenerate is not specified, OR
-    * 2. keep() is specified (need _merge for filtering, will drop later)
+    * 2. keep() needs _merge for filtering (dropped later)
     local need_merge_var = 0
     local temp_merge_var = ""
     if "`nogenerate'" == "" {
@@ -1299,7 +1587,7 @@ program define _cmerge_impl, rclass
         local new_var_names "`new_var_names' `generate'"
         local new_var_types "`new_var_types' byte"
     }
-    else if "`keep'" != "" {
+    else if "`keep'" != "" & (`__dta' | `__keep_split') {
         * Need temporary merge variable for keep() filtering; a tempvar
         * cannot be the name of a master variable
         local need_merge_var = 1
@@ -1321,23 +1609,29 @@ program define _cmerge_impl, rclass
     * varlist reads that observation alone, where cutting the template from
     * the using frame drops variables and observations of the whole file.
     local __one_frame ""
-    if `__use_frames' & !`is_url' {
+    if `__cm_file' & "`keepusing'" == "" local __one_frame
+    else if `__use_frames' & !`is_url' {
         tempname __one_frame
         frame create `__one_frame'
-        capture frame `__one_frame': quietly use in 1 using `"`using'"', clear
+        if `__cm_file' capture frame `__one_frame': quietly use `"`__udata'"', clear
+        else capture frame `__one_frame': quietly use in 1 using `"`using'"', clear
         if _rc {
             frame drop `__one_frame'
             local __one_frame ""
         }
     }
-    tempfile __using_labels
+    * The variables' descriptions go through Mata: no template file, and no
+    * append, which passes over every observation though it adds none and
+    * clears the sort marker. Option tempdta keeps the template (strL).
+    local __cm_mata = `__use_frames' & !`__dta'
+    if !`__cm_mata' tempfile __using_labels
     local __new_labels ""
     if "`nolabel'" == "" {
         * keepusing() loaded only the labels attached to the kept variables;
         * merge copies the using file's whole label set
         local __label_frame ""
         local __label_reload 0
-        tempfile __label_subset
+        if !`__use_frames' tempfile __label_subset
         if "`keepusing'" != "" & "`__one_frame'" != "" local __label_frame `__one_frame'
         else if "`keepusing'" != "" & `__use_frames' {
             tempname __label_frame
@@ -1361,7 +1655,7 @@ program define _cmerge_impl, rclass
         else quietly label dir
         local __using_label_names `r(names)'
         local __new_labels : list __using_label_names - __master_labels
-        if "`__new_labels'" != "" {
+        if "`__new_labels'" != "" & !`__cm_mata' {
             if "`__label_frame'" != "" {
                 frame `__label_frame': mata: _cmerge_labels_write(st_local("__using_labels"), st_local("__new_labels"))
             }
@@ -1374,6 +1668,17 @@ program define _cmerge_impl, rclass
     local __shared_vars ""
     local __ki = 0
     local __metadata_vars : list keyvars | keepusing_names
+    local __shared_vars : list __metadata_vars & master_varlist
+    if `__cm_mata' {
+        local __cm_marks `generate' `temp_merge_var'
+        local __cm_new : list new_var_names - __cm_marks
+        local __cm_frame `__one_frame'
+        if "`__cm_frame'" == "" local __cm_frame `__using_frame'
+        frame `__cm_frame': mata: _cmerge_meta_collect(tokens(st_local("__cm_new")), ///
+            tokens(st_local("__shared_vars")), tokens(st_local("__new_labels")), `="`nonotes'" != ""')
+        local __metadata_vars
+    }
+    else local __shared_vars
     foreach v of local __metadata_vars {
         if !`: list v in master_varlist' continue
         local ++__shared_i
@@ -1404,6 +1709,7 @@ program define _cmerge_impl, rclass
     * Create empty template dataset with new variable definitions
     * Using data is already cached in plugin, so we can clear and reuse memory
     * Benchmark shows template+append is 3.5x faster than Mata st_addvar
+    if !`__cm_mata' {
     tempfile empty_vars_template
     local __tpl_new `new_var_names'
     local __tpl_merge `generate' `temp_merge_var'
@@ -1419,6 +1725,8 @@ program define _cmerge_impl, rclass
         frame drop `__one_frame'
     }
     else _cmerge_template `"`empty_vars_template'"' "`__tpl_new'" "`__tpl_merge'"
+    }
+    else if "`__one_frame'" != "" frame drop `__one_frame'
 
     if `__do_timing' {
         quietly _ctools_clock __ct_now
@@ -1441,10 +1749,73 @@ program define _cmerge_impl, rclass
         quietly _ctools_clock __ct_plan_start
     }
 
+    * A master in key order stays where it is under m:1 and 1:1: one pass of
+    * the plugin reads the keys, finds the using rows and writes the new
+    * variables, which must exist first (they are all it changes). It says
+    * whether the master was in order; if not, the join is planned below.
+    local __cm_streamed 0
+    local __cm_applied 0
+    local __cm_stream = inlist(`merge_code', 0, 1) & !`merge_by_n' & `__cm_mata' & ///
+        "`promote_names'`update'`sorted'`snapshot'`fast'" == "" & "$CTOOLS_cmerge_fault" != "store"
+    local __time_plan 0
+    if `__cm_stream' & "`keep'" != "" {
+        if !`: list posof "1" in keep_codes' | !`: list posof "3" in keep_codes' local __cm_stream 0
+    }
+    if `__cm_stream' {
+        _cmerge_record, shared(`__shared_vars')
+        if "$CTOOLS_cmerge_fault" == "record" exit 1
+        mata: _cmerge_meta_apply(tokens(st_local("__cm_marks")), 1, 0)
+        local __cm_applied 1
+        if "$CTOOLS_cmerge_fault" == "schema" exit 1
+        local __cm_args "stream `merge_code' `nkeys' `master_key_indices' n_keepusing `keepusing_count'"
+        if `keepusing_count' > 0 {
+            mata: st_local("__cm_ph_idx", invtokens(strofreal(st_varindex(tokens(st_local("keepusing_names"))))))
+            local __cm_shared `shared_var_flags'
+            local __cm_args "`__cm_args' placeholders_local __cm_ph_idx shared_local __cm_shared"
+        }
+        if "`nogenerate'" == "" {
+            mata: st_local("merge_var_idx", strofreal(st_varindex(st_local("generate"))))
+            local __cm_args "`__cm_args' merge_var_idx `merge_var_idx'"
+        }
+        mata: _cmerge_strw()
+        capture scalar drop _cmerge_nonunique
+        capture noisily plugin call ctools_plugin *, "cmerge `threads_code' `__cm_args'"
+        local plugin_rc = _rc
+        if `plugin_rc' {
+            local __nu 0
+            capture local __nu = scalar(_cmerge_nonunique)
+            capture scalar drop _cmerge_nonunique
+            if `plugin_rc' == 459 & inlist(`__nu', 1, 2) {
+                local __nk : word count `keyvars'
+                di as error plural(`__nk', "variable") " `keyvars' " ///
+                    cond(`__nk' == 1, "does", "do") " not uniquely identify observations in the " ///
+                    cond(`__nu' == 1, "master", "using") " data"
+                exit 459
+            }
+            di as error "cmerge: C plugin merge failed (error `plugin_rc')"
+            exit `plugin_rc'
+        }
+        local __cm_streamed = scalar(_cmerge_streamed)
+        local __cm_n2 0
+        if `__cm_streamed' local __cm_n2 = scalar(_cmerge_N_2)
+        if `__cm_n2' > 0 {
+            * the using-only observations: all of them when assert() may leave
+            * the merge in memory, none when keep() drops them
+            if "`keep'" == "" | `: list posof "2" in keep_codes' | "`assert'" != "" {
+                quietly set obs `=`master_nobs' + `__cm_n2''
+                plugin call ctools_plugin *, "cmerge `threads_code' tail"
+            }
+            else scalar _cmerge_N = `master_nobs'
+        }
+        if `__cm_streamed' scalar _cmerge_same_order = _N == `master_nobs'
+        local __keep_left = `__cm_streamed' & "`keep'" != "" & "`assert'" != "" & _N > `master_nobs'
+        local plugin_rc 0
+    }
+    if !`__cm_streamed' {
     * Plan the join in the untouched master: key, sortedness and uniqueness
     * errors stop here with nothing to undo.
     local plan_args "plan `merge_code' `nkeys' `master_key_indices'"
-    local plan_args "`plan_args' master_nobs `master_nobs' preserve_order `preserve_order'"
+    local plan_args "`plan_args' master_nobs `master_nobs' preserve_order `preserve_order' orig_nvars `master_nvars'"
     if "`sorted'" != "" | (`master_sorted' & `merge_by_n') {
         local plan_args "`plan_args' sorted"
     }
@@ -1462,19 +1833,34 @@ program define _cmerge_impl, rclass
         }
         local plan_args "`plan_args' hold_undo keep_mask `__keep_mask'"
         if "`update'" != "" local plan_args "`plan_args' update_split"
+        * A failed assert() leaves the whole merge in memory: the plan drops
+        * nothing then
+        if !`__dta' {
+            local plan_args "`plan_args' filter"
+            if "`assert'" != "" {
+                local __keep_mask = 0
+                foreach __c of local assert_codes {
+                    local __keep_mask = `__keep_mask' + 2^`__c'
+                }
+                local plan_args "`plan_args' assert_mask `__keep_mask'"
+            }
+        }
     }
     if "`snapshot'`fast'" != "" local plan_args "`plan_args' nocopy"
     if `merge_by_n' local plan_args "`plan_args' merge_by_n"
     if `__dta' local plan_args "`plan_args' nocopy"
     local __ctools_strw ""
-    if `master_nvars' > 0 _ctools_strw `master_varlist'
+    if `__cm_mata' mata: _cmerge_strw()
+    else if `master_nvars' > 0 _ctools_strw `master_varlist'
     * debug, as merge: the command that performs the merge
     if "`debug'" != "" {
         di as txt _n "command is"
         di `"plugin call ctools_plugin `master_varlist', "cmerge `threads_code' `plan_args'""' _n
     }
     capture scalar drop _cmerge_nonunique
-    capture noisily plugin call ctools_plugin `master_varlist', "cmerge `threads_code' `plan_args'"
+    * (* rather than the names, which Stata parses one by one; the plan reads
+    * the first master_nvars variables)
+    capture noisily plugin call ctools_plugin *, "cmerge `threads_code' `plan_args'"
     local plugin_rc = _rc
     if `plugin_rc' {
         * keys that are not unique (_cmerge_nonunique: 1 master, 2 using):
@@ -1493,6 +1879,7 @@ program define _cmerge_impl, rclass
         exit `plugin_rc'
     }
     local __plan_N = scalar(_cmerge_plan_N)
+    local __keep_left = scalar(_cmerge_keep_left)
     if `__do_timing' {
         quietly _ctools_clock __ct_now
         local __time_plan = `__ct_now' - `__ct_plan_start'
@@ -1500,7 +1887,7 @@ program define _cmerge_impl, rclass
         quietly _ctools_clock __ct_start97
     }
 
-    if "`snapshot'`fast'" == "" {
+    if "`snapshot'`fast'" == "" & !`__cm_applied' {
         _cmerge_record, promote(`promote_names') shared(`__shared_vars')
     }
     * Validation hooks: fail as Break would before or after the changes below
@@ -1521,6 +1908,13 @@ program define _cmerge_impl, rclass
     * dropping the added variables (not option fast) and the output is not a
     * .dta, the variables are created unfilled first: the plugin writes
     * every row of each, and append adds no variable then.
+    if `__cm_applied' {
+    }
+    else if `__cm_mata' {
+        mata: _cmerge_meta_apply(tokens(st_local("__cm_marks")), `="`fast'" == ""', ///
+            `="`update'" != ""')
+    }
+    else {
     if "`__new_labels'" != "" {
         mata: _cmerge_labels_read(st_local("__using_labels"))
     }
@@ -1533,10 +1927,11 @@ program define _cmerge_impl, rclass
     if `n_new_vars' == 0 drop `__meta_var'
     forvalues i = 1/`__n_shared' {
         local v `__sv_`i''
-        if "`update'" != "" & `"`: variable label `v''"' == "" {
-            mata: st_varlabel(st_local("v"), st_local("__sv_varlab_`i'"))
+        if "`update'" != "" {
+            mata: st_local("__sv_unlabeled", strofreal(st_varlabel(st_local("v")) == ""))
+            if `__sv_unlabeled' mata: st_varlabel(st_local("v"), st_local("__sv_varlab_`i'"))
         }
-        if "`update'" != "" & "`nolabel'" == "" & "`__sv_lbl_`i''" != "" & ///
+        if "`update'" != "" & "`__sv_lbl_`i''" != "" & ///
             "`: value label `v''" == "" {
             capture label values `v' `__sv_lbl_`i''
         }
@@ -1550,6 +1945,7 @@ program define _cmerge_impl, rclass
         if `__sv_nn_`i'' > 0 {
             mata: _cmerge_notes_append("`v'", "__sv_note_`i'_", `__sv_nn_`i'')
         }
+    }
     }
 
     * Compute keepusing variable indices using Mata (O(1) lookup vs O(n*m) loops)
@@ -1652,7 +2048,8 @@ program define _cmerge_impl, rclass
 
     * Set string width metadata for flat buffer optimization
     unab __all_phase2_vars : _all
-    _ctools_strw `__all_phase2_vars'
+    if `__cm_mata' mata: _cmerge_strw()
+    else _ctools_strw `__all_phase2_vars'
 
     * Pass every current variable: SPI indices are relative to this varlist.
     * debug, as merge: the command that performs the merge
@@ -1660,7 +2057,7 @@ program define _cmerge_impl, rclass
         di as txt _n "command is"
         di `"plugin call ctools_plugin `__all_phase2_vars', "cmerge `threads_code' `plugin_args'""' _n
     }
-    capture noisily plugin call ctools_plugin `__all_phase2_vars', "cmerge `threads_code' `plugin_args'"
+    capture noisily plugin call ctools_plugin *, "cmerge `threads_code' `plugin_args'"
     local plugin_rc = _rc
 
     * End plugin2 timer, start post-plugin timer
@@ -1674,6 +2071,7 @@ program define _cmerge_impl, rclass
     if `plugin_rc' {
         di as error "cmerge: C plugin merge failed (error `plugin_rc')"
         exit `plugin_rc'
+    }
     }
     * Validation hook: an interruption after the plugin has returned. Stata
     * discards a Break pressed during a plugin call that returns 0, so a Break
@@ -1727,8 +2125,13 @@ program define _cmerge_impl, rclass
     * sort variables. Make their metadata safe before that early commit.
     if "`assert'" != "" {
         if !`same_order' nobreak _cmerge_clear_sortedby
-        _cmerge_assert "`assert_codes'" `merge_master' `merge_using' ///
+        capture noisily _cmerge_assert "`assert_codes'" `merge_master' `merge_using' ///
             `merge_matched' `merge_updated' `merge_conflict'
+        if _rc {
+            local rc = _rc
+            if `__cm_mata' nobreak _cmerge_clear_sortedby
+            exit `rc'
+        }
     }
 
     * Handle keep option (already validated upfront)
@@ -1739,15 +2142,20 @@ program define _cmerge_impl, rclass
             local filter_var "`temp_merge_var'"
         }
         local keep_list : subinstr local keep_codes " " ",", all
-        * The counts tell whether any row has a code outside keep(); a keep
-        * if that drops nothing still passes over every observation.
+        * The plugin left the other results out, unless the plan said that
+        * some remain (__keep_left); the counts tell whether any row has a
+        * code outside keep(); a keep if that drops nothing still passes
+        * over every observation.
         local __keep_drops = 0
         local __c 0
         foreach __n in `merge_master' `merge_using' `merge_matched' `merge_updated' `merge_conflict' {
             local ++__c
             if !`: list posof "`__c'" in keep_codes' local __keep_drops = `__keep_drops' + `__n'
         }
-        if `__keep_drops' qui keep if inlist(`filter_var', `keep_list')
+        if `__keep_left' & `__keep_drops' {
+            if `__cm_streamed' qui drop in `=`master_nobs' + 1'/l
+            else qui keep if inlist(`filter_var', `keep_list')
+        }
 
         * Drop temp filter variable if we created one
         if "`temp_merge_var'" != "" {
@@ -1764,10 +2172,13 @@ program define _cmerge_impl, rclass
     local kept_using = `merge_using'
     if "`keep'" != "" & !`: list posof "2" in keep_codes' local kept_using = 0
     if `merge_code' == 0 & !`merge_by_n' & `kept_using' == 0 & !`preserve_order' {
-        if `same_order' nobreak sort `keyvars'
+        * A marker on the keys that the merge left alone is still right
+        if `same_order' & `__cm_mata' & "`: sortedby'" == "`keyvars'" {
+        }
+        else if `same_order' nobreak sort `keyvars'
         else sort `keyvars'
     }
-    else if !`same_order' {
+    else if !`same_order' | "`: sortedby'" != "" {
         nobreak _cmerge_clear_sortedby
     }
 
@@ -1936,8 +2347,9 @@ end
 * this file calls are kept here as its subprograms.
 
 * Private helper for cmerge.
+* reason: why Stata's merge does the work, for the verbose breakdown
 program define _cmerge_native, rclass
-    args cmdline
+    args cmdline reason
     local 0 `"`cmdline'"'
     gettoken mtype 0 : 0, parse(" ")
     syntax [anything] using/ [, Keep(string) ASSert(string) GENerate(name) ///
@@ -1945,7 +2357,11 @@ program define _cmerge_native, rclass
         NONotes UPDATE REPLACE PRESERVE_order(integer 0) THReads(integer 0) ///
         SNAPshot FAST TEMPdta DEBUG]
     local nolabel = cond("`labels'" != "", "nolabel", "")
-    local opts `sorted' `force' `noreport' `nolabel' `nonotes' `update' `replace' `debug'
+    * The table is printed below: merge's would count the observations that
+    * keep() drops here, and name the private result variable of nogenerate
+    local opts `sorted' `force' noreport `nolabel' `nonotes' `update' `replace' `debug'
+    local keyvars `"`anything'"'
+    if `"`anything'"' != "_n" capture unab keyvars : `anything'
     local keep_codes
     if "`keep'" != "" _cmerge_results keep_codes : `keep'
     local drop_merge_label 0
@@ -2036,6 +2452,13 @@ program define _cmerge_native, rclass
             sort `anything'
         }
     }
+    if "`noreport'" == "" {
+        forvalues c = 1/5 {
+            local kept`c' = ("`keep'" == "" | `: list c in keep_codes')
+        }
+        _cmerge_table "`update'" `=`count1'*`kept1'' `=`count2'*`kept2'' `=`count3'*`kept3'' ///
+            `=`count4'*`kept4'' `=`count5'*`kept5'' "`=cond("`nogenerate'" == "", "`mvar'", "")'"
+    }
     if "`nogenerate'" != "" drop `mvar'
     if `drop_merge_label' capture label drop _merge
     * verbose: the timing breakdown (_ctools_timing); no plugin ran
@@ -2044,8 +2467,8 @@ program define _cmerge_native, rclass
         _ctools_timing cmerge, stata("Pre-merge setup" `=`__ct_merge' - `__ct_start'' ///
             "Stata's merge" `=`__ct_merged' - `__ct_merge'' ///
             "Post-merge counts" `=`__ct_now' - `__ct_merged'') ///
-            info("Mode" "merge (strL variables)" "Merge type" "`mtype'" ///
-            "Key variables" "`anything'")
+            info("Mode" "merge (`reason')" "Merge type" "`mtype'" ///
+            "Key variables" "`keyvars'")
     }
     return scalar N = _N
     forvalues c = 1/5 {
@@ -2053,7 +2476,7 @@ program define _cmerge_native, rclass
     }
     return scalar time = .
     return local using `"`using'"'
-    return local keyvars "`anything'"
+    return local keyvars "`keyvars'"
     if `preserved' restore, not
 end
 
@@ -2204,7 +2627,14 @@ end
 * Private helper for cmerge.
 program define _cmerge_clear_sortedby
     local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
+    if "`marked'" == "" exit
+    * (without observations: one more, whose sort variable changes, then none)
+    if _N == 0 {
+        quietly set obs 1
+        _cmerge_clear_sortedby
+        quietly drop in 1
+        exit
+    }
     local v : word 1 of `marked'
     * Stata drops the sort marker when a sort variable changes: change one
     * value with replace, then put the original back through Mata (no copy
@@ -2360,7 +2790,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -2561,5 +2991,41 @@ program define _ctools_timing_rows
             " sec" as text `"`note'"'
     }
     c_local `total' `sum'
+end
+
+* _ctools_use — load key and keepusing() variables of a file, each named once
+* 
+* Usage:  _ctools_use `"filename"' "keys" `"keepusing"'
+* 
+* Replaces the data in memory by variables keys (full names) and keepusing (a
+* varlist: abbreviations, wildcards and ranges of the file's variables).
+* The names go to -use varlist using- without repeats: it sizes its list for
+* the variables of the file, and a longer list, as two keys and
+* keepusing(_all) make, ends in r(103) after a write past the end of the list
+* that can crash Stata later.
+program define _ctools_use
+    version 14.1
+    args using keys keepusing
+    quietly describe using `"`using'"', varlist
+    local names `"`r(varlist)'"'
+    * -use- would take a missing key for the abbreviation of another variable,
+    * which the list may then name again
+    local absent : list keys - names
+    if `"`absent'"' != "" {
+        gettoken absent : absent
+        di as error "variable {bf:`absent'} not found in using data"
+        exit 111
+    }
+    local other : list keepusing - names
+    if `"`other'"' != "" {
+        * Expand the list on an empty dataset with the file's variables. A file
+        * with more variables than Stata can hold is left to -use-.
+        drop _all
+        mata: st_local("added", strofreal(_st_addvar("byte", tokens(st_local("names")), 1)[1]))
+        if `added' > 0 unab keepusing : `keepusing'
+    }
+    local load `keys' `keepusing'
+    local load : list uniq load
+    quietly use `load' using `"`using'"', clear
 end
 * ctools-helpers:end

@@ -859,6 +859,10 @@ static readstat_error_t sav_read_uncompressed_data(sav_ctx_t *ctx,
     size_t buffer_len = ctx->var_offset * 8;
 
     buffer = readstat_malloc(buffer_len);
+    if (buffer == NULL && buffer_len) { /* ctools */
+        retval = READSTAT_ERROR_MALLOC;
+        goto done;
+    }
 
     if (ctx->row_offset) {
         if (io->seek(buffer_len * ctx->row_offset, READSTAT_SEEK_CUR, io->io_ctx) == -1) {
@@ -1529,6 +1533,8 @@ static readstat_error_t sav_set_n_segments_and_var_count(sav_ctx_t *ctx) {
         i += info->n_segments;
     }
     ctx->variables = readstat_calloc(ctx->var_count, sizeof(readstat_variable_t *));
+    if (ctx->variables == NULL && ctx->var_count) /* ctools */
+        return READSTAT_ERROR_MALLOC;
     return READSTAT_OK;
 }
 
@@ -1544,6 +1550,10 @@ static readstat_error_t sav_handle_variables(sav_ctx_t *ctx) {
         char label_name_buf[256];
         spss_varinfo_t *info = ctx->varinfo[i];
         ctx->variables[info->index] = spss_init_variable_for_info(info, index_after_skipping, ctx->converter);
+        if (ctx->variables[info->index] == NULL) { /* ctools */
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
 
         snprintf(label_name_buf, sizeof(label_name_buf), SAV_LABEL_NAME_PREFIX "%d", info->labels_index);
 

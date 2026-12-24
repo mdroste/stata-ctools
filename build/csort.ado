@@ -100,20 +100,28 @@ program define csort, rclass
     * with a strL variable, key or not, is sorted by sort itself (stable, as
     * csort is); nosortedby then drops the marker sort sets.
     unab allvars : *
+    local __esample : e(functions)
+    local __esample : list posof "sample" in __esample
     local __has_strl = 0
-    foreach v of local allvars {
-        if "`: type `v''" == "strL" {
-            local __has_strl = 1
-            continue, break
+    if `__esample' {
+        * Stata keeps e(sample) in a hidden column. When variables were added
+        * after the estimation, Mata's st_nvar() makes Stata move that column
+        * behind them, which rewrites every observation (4 to 5 ms per million
+        * at 80 bytes). So _csort_types waits until the column is held, below.
+        foreach v of local allvars {
+            if "`: type `v''" == "strL" {
+                local __has_strl = 1
+                continue, break
+            }
         }
     }
+    else mata: _csort_types()
 
-    * With e(sample) set, the plugin path copies it into a variable (below),
-    * which needs a free variable slot; at c(maxvar) sort itself moves the
-    * hidden e(sample) column instead.
+    * With e(sample) set, the plugin path makes it a variable (below). With no
+    * variable slot to spare, at c(maxvar), sort itself moves the hidden
+    * e(sample) column instead.
     local __esfull = 0
-    local __esf : e(functions)
-    if `: list posof "sample" in __esf' & c(k) >= c(maxvar) - 1 local __esfull = 1
+    if `__esample' & c(k) >= c(maxvar) - 1 local __esfull = 1
 
     * =========================================================================
     * EARLY EXIT: check if data is already sorted by the requested variables
@@ -169,9 +177,11 @@ program define csort, rclass
             sort `varlist', stable
             _csort_clear_sortedby
         }
-        if `__do_timing' _csort_timing `__ct_start' `__ct_sort' . ///
-            cond(_N > 2147483647, "sort (observation limit)", ///
+        if `__do_timing' {
+            local __mode = cond(_N > 2147483647, "sort (observation limit)", ///
                 cond(`__has_strl', "sort (strL variables)", "sort (no variable slot for e(sample))"))
+            _csort_timing `__ct_start' `__ct_sort' . "`__mode'"
+        }
         return scalar N = _N
         foreach __stat in time_load time_sort time_permute time_store time_stream ///
             time_cleanup time_total threads_max openmp_enabled {
@@ -195,18 +205,28 @@ program define csort, rclass
     if _rc != 0 & _rc != 110 exit 601
     capture confirm number 0
 
-    * Stata keeps e(sample) in a hidden column that sort moves with each
-    * observation but the plugin cannot reach. When it is set, hold the
-    * estimates with e(sample) copied into a variable the plugin reorders,
-    * and unhold them afterwards (stored _est_* samples are ordinary
-    * variables and move anyway).
-    local __esample : e(functions)
-    local __esample : list posof "sample" in __esample
+    * Sort moves the hidden e(sample) column with each observation, but the
+    * plugin cannot reach it. When it is set, hold the estimates, which turns
+    * the column into a variable the plugin reorders, and unhold them
+    * afterwards (stored _est_* samples are ordinary variables and move
+    * anyway). Without hold's copy option the column is not rewritten: at 10
+    * million observations of 4 variables hold and unhold take 13 ms, with it
+    * 75 (benchmarks/sorting.do csort_esample). restore brings the estimates
+    * back should Break come before unhold.
+    local __t_hold 0
+    local __t_unhold 0
     if `__esample' {
+        if `__do_timing' quietly _ctools_clock __ct_es0
         tempname __eshold
         tempvar __esvar
-        _estimates hold `__eshold', copy varname(`__esvar')
-        local allvars `allvars' `__esvar'
+        _estimates hold `__eshold', restore varname(`__esvar')
+        * (it keeps its place, which need not be the last)
+        unab allvars : *
+        mata: _csort_types()
+        if `__do_timing' {
+            quietly _ctools_clock __ct_es1
+            local __t_hold = `__ct_es1' - `__ct_es0'
+        }
     }
 
     * Find indices of sort variables within all variables (1-based). A
@@ -219,12 +239,9 @@ program define csort, rclass
         local var_indices "`var_indices' `idx'"
     }
 
-    * Set string width metadata for flat buffer optimization
-    * _ctools_strw sets local __ctools_strw (read automatically by C plugin).
-    * The widths and key positions stay in locals: listed in the plugin
+    * The string widths (__ctools_strw, from _csort_types) and the key
+    * positions stay in locals, which the plugin reads: listed in the plugin
     * argument they exceed Stata's plugin-call argument length on wide data.
-    _ctools_strw `allvars'
-    local strw_code ""
     local __csort_keys `var_indices'
     local var_indices "keyslocal"
 
@@ -291,14 +308,16 @@ program define csort, rclass
     if `__do_timing' quietly _ctools_clock __ct_call
 
     * Call the C plugin with ALL variables (so it can sort the entire dataset).
+    * _all is allvars; Stata looks up each name of a list, 0.4 ms for 500.
     * No copy of the data is kept. The plugin puts the original rows back when
     * its own store fails; Break waits until the sort marker and e(sample)
     * agree with the new order.
     nobreak {
-        capture noisily plugin call ctools_plugin `allvars' `if' `in', "csort `threads_code' `__hold' `var_indices' `alg_code' `stream_code' `nostream_code' `strw_code' `__memavail'"
+        capture noisily plugin call ctools_plugin _all `if' `in', "csort `threads_code' `__hold' `var_indices' `alg_code' `stream_code' `nostream_code' `__memavail'"
         local __rc = _rc
         if `__rc' {
             if `__esample' _estimates unhold `__eshold'
+            _ctools_cleanup csort
             exit `__rc'
         }
 
@@ -317,6 +336,9 @@ program define csort, rclass
         if `__held' == 1 {
             local __marked : sortedby
             local __N = _N
+            * drop and set obs mark the data changed, which sort does not:
+            * the flag goes back once the observations are in place again
+            local __changed = c(changed)
             * Stata may hand the memory of dropped observations back to the
             * system (after c(niceness)'s wait) and fetch it again for set
             * obs, which costs more than the sort saved: hold on to it.
@@ -338,10 +360,11 @@ program define csort, rclass
                 di as error "csort: after sorting, Stata could not make room for the `__N' observations again (error `__rc')."
                 di as error "{p 7 7 2}To set the sort marker without a pass over the keys, csort empties the dataset while the plugin holds the sorted observations. They could not be written back and are released; the dataset in memory now has no observations. Reload the data; option {bf:nosortedby} sorts without emptying the dataset.{p_end}"
                 if `__esample' capture _estimates unhold `__eshold'
+                _ctools_cleanup csort
                 exit `__rc'
             }
             if `__do_timing' quietly _ctools_clock __ct_marked
-            capture noisily plugin call ctools_plugin `allvars', "csort `threads_code' put"
+            capture noisily plugin call ctools_plugin _all, "csort `threads_code' put"
             local __rc = _rc
             if `__rc' {
                 * The plugin wrote the observations back in their original
@@ -349,6 +372,8 @@ program define csort, rclass
                 if "`__marked'" != "" sort `__marked', stable
                 else _csort_clear_sortedby
                 if `__esample' _estimates unhold `__eshold'
+                mata: st_updata(`__changed')
+                _ctools_cleanup csort
                 exit `__rc'
             }
         }
@@ -360,13 +385,22 @@ program define csort, rclass
             * sort marker, which by, merge and csort's own early exit trust.
             _csort_clear_sortedby
         }
-        if `__esample' _estimates unhold `__eshold'
+        if `__esample' {
+            if `__do_timing' quietly _ctools_clock __ct_es0
+            _estimates unhold `__eshold'
+            if `__do_timing' {
+                quietly _ctools_clock __ct_es1
+                local __t_unhold = `__ct_es1' - `__ct_es0'
+            }
+        }
+        if `__held' == 1 mata: st_updata(`__changed')
     }
 
     * verbose: the timing breakdown, before r() is set
     if `__do_timing' {
-        if `__held' == 1 _csort_timing `__ct_start' `__ct_call' `__ct_called' "" `__ct_marked'
-        else _csort_timing `__ct_start' `__ct_call' `__ct_called'
+        if `__held' != 1 local __ct_marked
+        _csort_timing `__ct_start' `__ct_call' `__ct_called' "" "`__ct_marked'" ///
+            `__esample' `__t_hold' `__t_unhold'
     }
 
     * =========================================================================
@@ -425,11 +459,13 @@ end
 * row), then Stata's setup up to the call, the call beyond the plugin's own
 * time and the final sort. When the data were already sorted, or sort did the
 * work (mode), Stata's steps alone. marked: the stamp after the sort marker was
-* set on zero observations (the observations were held, then put). Not
+* set on zero observations (the observations were held, then put). esample:
+* e(sample) was set; holding it took hold seconds of the setup and unholding it
+* unhold seconds after the last plugin call, shown as a row of their own. Not
 * rclass: csort sets r() after it.
 program define _csort_timing
     version 14.1
-    args start call called mode marked
+    args start call called mode marked esample hold unhold
     quietly _ctools_clock now
     if "`mode'" != "" {
         if `call' >= . local stata `""Setup" `=`now' - `start''"'
@@ -489,12 +525,14 @@ program define _csort_timing
         local threads = scalar(_csort_threads_max)
         local openmp = scalar(_csort_openmp_enabled)
     }
+    local stata `""Pre-plugin parsing" `=`call' - `start' - `hold'' "'
+    if `esample' local stata `"`stata' "Hold/restore e(sample)" `=`hold' + `unhold'' "'
     if "`marked'" == "" {
-        local stata `""Pre-plugin parsing" `=`call' - `start'' "Plugin call overhead" `=`called' - `call' - `t_total'' "Post-plugin sort" `=`now' - `called''"'
+        local stata `"`stata' "Plugin call overhead" `=`called' - `call' - `t_total'' "Post-plugin sort" `=`now' - `called' - `unhold''"'
     }
     else {
         * two plugin calls (hold, put) around the marker steps
-        local stata `""Pre-plugin parsing" `=`call' - `start'' "Plugin call overhead" `=`called' - `call' + `now' - `marked' - `t_total'' "Sort marker (0 obs)" `=`marked' - `called''"'
+        local stata `"`stata' "Plugin call overhead" `=`called' - `call' + `now' - `marked' - `unhold' - `t_total'' "Sort marker (0 obs)" `=`marked' - `called''"'
     }
     _ctools_timing csort, c(`c') ctotal(`t_total') stata(`stata') ///
         wall(`=`now' - `start'') info(`info') threads(`threads') openmp(`openmp')
@@ -522,6 +560,34 @@ program define _csort_clear_sortedby
         mata: st_sstore(1, "`v'", __ctools_sb_hold)
     }
     mata: mata drop __ctools_sb_hold
+end
+
+* Variable types, read in one pass: __has_strl is 1 when a variable is strL;
+* otherwise __ctools_strw lists the width of each variable (0 when numeric), by
+* which the plugin sizes its string buffers.
+capture mata: mata drop _csort_types()
+mata:
+void _csort_types()
+{
+    real scalar j, k
+    string scalar type
+    string rowvector width
+
+    k = st_nvar()
+    width = J(1, k, "0")
+    for (j = 1; j <= k; j++) {
+        if (st_isstrvar(j)) {
+            type = st_vartype(j)
+            if (type == "strL") {
+                st_local("__has_strl", "1")
+                return
+            }
+            width[j] = substr(type, 4)
+        }
+    }
+    st_local("__has_strl", "0")
+    st_local("__ctools_strw", invtokens(width, ","))
+}
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
@@ -615,7 +681,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -671,41 +737,6 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
-end
-
-* _ctools_strw — set string width metadata for ctools flat buffer optimization
-* 
-* Usage:  _ctools_strw varlist
-* 
-* Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
-* The ctools C plugin reads this local automatically via SF_macro_use
-* to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
-* and arena atomic CAS overhead).
-* 
-* Example:
-* _ctools_strw `allvars'
-* plugin call ctools_plugin `allvars', "mycommand args"
-* * C plugin automatically detects __ctools_strw local
-
-program define _ctools_strw
-    syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
-    c_local __ctools_strw `__strw'
 end
 
 * ctools: the timing breakdown that verbose displays

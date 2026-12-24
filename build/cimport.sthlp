@@ -52,7 +52,7 @@ variables is an error.
 {synoptline}
 {syntab:Main}
 {synopt:{opt clear}}required to replace any observations or variables, even if saved{p_end}
-{synopt:{opt delimiters(chars[, collapse|asstring])}}specify field delimiter; default is automatic detection{p_end}
+{synopt:{opt d:elimiters(chars[, collapse|asstring])}}specify field delimiter; default is automatic detection{p_end}
 {synopt:{opt compat(import)}}run Stata's {cmd:import delimited} with its own options and storage rules{p_end}
 
 {syntab:Variable names}
@@ -62,7 +62,7 @@ variables is an error.
 {syntab:Variable types}
 {synopt:{opt asfloat}}use float for noninteger numeric columns{p_end}
 {synopt:{opt asdouble}}import noninteger numeric variables as double{p_end}
-{synopt:{opt numeric:cols(numlist)}}force specified columns to be numeric{p_end}
+{synopt:{opt numeric:cols(numlist)}}force specified columns to be numeric; {cmd:_all} selects all columns{p_end}
 {synopt:{opt string:cols(numlist)}}force specified columns to be string; {cmd:_all} selects all columns{p_end}
 {synopt:{opt favorstrfixed}}prefer fixed-width strings when values fit in 2,045 bytes{p_end}
 
@@ -88,7 +88,7 @@ variables is an error.
 {synopt:{opt tempdta}}load strL-heavy data through a temporary .dta file{p_end}
 
 {syntab:Reporting}
-{synopt:{opt verbose}}display a timing breakdown{p_end}
+{synopt:{opt v:erbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
 
@@ -100,6 +100,28 @@ variables is an error.
 [{cmd:using}]
 {it:filename}
 [{cmd:,} {it:excel_options}]
+
+{p 8 17 2}
+{cmdab:cimport}
+{cmd:excel}
+{it:extvarlist}
+{cmd:using}
+{it:filename}
+[{cmd:,} {it:excel_options}]
+
+{p 8 17 2}
+{cmdab:cimport}
+{cmd:excel}
+[{cmd:using}]
+{it:filename}{cmd:,}
+{opt desc:ribe}
+
+{pstd}
+{it:extvarlist} selects and names columns: {cmd:id=A amount=C} imports columns
+A and C as {cmd:id} and {cmd:amount}. Names alone take the imported columns in
+order, starting with the first column of the data on the sheet or of
+{opt cellrange()}. The list cannot be combined with {opt firstrow} or
+{opt case()}.
 
 {synoptset 32 tabbed}{...}
 {synopthdr:excel options}
@@ -113,7 +135,6 @@ variables is an error.
 {synopt:{opt allstring}[{cmd:(}{it:format}{cmd:)}]}import all columns as string, optionally using a numeric format{p_end}
 {synopt:{opt case(option)}}variable name case; {opt preserve}, {opt lower}, or {opt upper}{p_end}
 {synopt:{opt clear}}required to replace any observations or variables, even if saved{p_end}
-{synopt:{opt desc:ribe}}list worksheet names and ranges without loading data{p_end}
 {synopt:{opt v:erbose}}accepted; Excel import displays no timing details{p_end}
 {synopt:{opt snap:shot}}use {help preserve} to restore data after an error or interruption{p_end}
 {synopt:{opt fast}}skip data recovery after an error or interruption{p_end}
@@ -182,6 +203,14 @@ versions of {cmd:import delimited}, {cmd:import excel}, and
 {* ctools-credit:end}{...}
 
 {pstd}
+A {it:filename} without an extension gets the usual one: {cmd:.csv} for delimited
+text, {cmd:.parquet}, {cmd:.dbf}, {cmd:.sas7bdat}, {cmd:.sav}, {cmd:.xpt} (XPORT5),
+{cmd:.v8xpt} (XPORT8), {cmd:.shp}, and for Excel {cmd:.xls} if that file exists and
+{cmd:.xlsx} otherwise. A name that starts with {cmd:~} names a file in your home
+directory. A delimited or Excel file may also be a URL ({cmd:http://},
+{cmd:https://} or {cmd:ftp://}).
+
+{pstd}
 The plugin can load at most 2,147,483,647 observations. For delimited
 text and Parquet, the limit applies to the observations imported after
 {opt rowrange()} (error 920).
@@ -236,13 +265,6 @@ these cases. If a required encoding converter is unavailable,
 {marker options}{...}
 {title:Options for delimited text}
 
-{pstd}
-As with {cmd:import delimited} and {cmd:import excel}, a delimited or Excel
-file may be a URL ({cmd:http://}, {cmd:https://} or {cmd:ftp://});
-{cmd:r(filename)} then holds the URL. The other formats take local files only.
-A file name that starts with {cmd:~} names a file in your home directory, as it
-does for Stata's own file commands.
-
 {dlgtab:Main}
 
 {phang}
@@ -252,11 +274,14 @@ even if you just saved it. See
 and {opt fast}.
 
 {phang}
-{opt delimiters(chars)} specifies the delimiter used in the file. The default is automatic detection; use {cmd:delimiters(",")} to force comma. Use {cmd:delimiters(tab)} or {cmd:delimiters(\t)} for
-tab-delimited files. As in {cmd:import delimited}, automatic detection picks
-the most frequent of tab, comma, semicolon, colon, and pipe outside quotes in
-the first 50 nonempty lines, including the variable-names line; ties favor
-comma, then tab, pipe, colon, and semicolon.
+{opt delimiters(chars)} specifies the delimiter used in the file. Put the
+characters in quotes, as in {cmd:delimiters(";")}. The names {cmd:comma},
+{cmd:tab} (or {cmd:\t}), {cmd:space} and {cmd:whitespace} (tab and space) need no
+quotes. The default is automatic detection: as in {cmd:import delimited}, the most
+frequent of tab, comma, semicolon, colon, and pipe outside quotes in the first 50
+nonempty lines, including the variable-names line. In a tie,
+a delimiter that had the largest count after an earlier line is used; otherwise,
+or if several had, the order is comma, tab, pipe, colon, and semicolon.
 
 {pmore}
 With several characters, each character is a delimiter. The suboption
@@ -270,7 +295,10 @@ suboption instead.
 
 {phang}
 {opt varnames(rule)} specifies how variable names are determined.
-By default, headers are inferred. {opt varnames(1)} explicitly treats the first row as variable names.
+By default, headers are inferred: the first row is a header when one of its
+cells can name a variable and the data below that cell are numbers. A marker
+such as {cmd:-}, {cmd:(5)} or a date is data, and so is a reserved word.
+{opt varnames(1)} explicitly treats the first row as variable names.
 {opt varnames(nonames)} treats the first row as data and generates default
 variable names (v1, v2, ...). You can also specify {cmd:varnames(}{it:N}{cmd:)}
 to use row {it:N} as variable names (e.g., {opt varnames(3)} uses the third row).
@@ -288,6 +316,10 @@ with {opt upper}).
 
 {dlgtab:Variable types}
 
+{pstd}
+By default, noninteger numeric columns take the type set by {helpb set type},
+which is {cmd:float} unless you change it.
+
 {phang}
 {opt asfloat} uses Stata {help data types:float} for noninteger numeric
 columns where possible. Integer columns retain their inferred byte, int, or
@@ -301,13 +333,17 @@ protects large integers when a fraction appears late, even with {opt asfloat}.
 
 {phang}
 {opt asdouble} uses Stata {help data types:double} for noninteger numeric
-columns, as {cmd:import delimited} does. Integer columns retain their inferred
-byte, int, or long storage. Cannot be combined with {opt asfloat}.
+columns. Integer columns retain their inferred byte, int, or long storage.
+Cannot be combined with {opt asfloat}.
 
 {phang}
 {opt numericcols(numlist)} forces the specified columns to be imported as
-numeric. Column numbers are 1-based. Values that cannot be parsed as numbers
-become missing. As in {cmd:import delimited}, {opt numericcols()} takes
+numeric. Column numbers are 1-based. Use {cmd:numericcols(_all)} for all columns,
+but not together with {cmd:stringcols(_all)}. Values that cannot be parsed as
+numbers become missing. That includes hexadecimal floating-point text such as
+{cmd:0x1p3} and numbers with a type suffix such as {cmd:1f}, which
+{cmd:import delimited} reads as numbers; without {opt numericcols()},
+{cmd:cimport} imports {cmd:0x1p3} as text. As in {cmd:import delimited}, {opt numericcols()} takes
 precedence over {opt stringcols()} for a column named in both, and a column
 that holds only text gets a type set by its string width: {cmd:byte} for width
 1, {cmd:int} for 2, {cmd:long} for 3, {cmd:float} for 4, {cmd:double} for 5,
@@ -360,11 +396,22 @@ and so on, and the final incomplete block.
 {cmd:import delimited}, it accepts Java charset names and aliases, in any case:
 {cmd:latin1}, {cmd:cyrillic}, {cmd:windows-1251}, {cmd:cp1252}, {cmd:KOI8-U},
 {cmd:x-MacCyrillic}, {cmd:IBM037}, {cmd:windows-31j}, {cmd:Shift_JIS},
-{cmd:GB18030}, {cmd:UTF-16} and so on. A byte that a single-byte charset does
-not map is dropped, as in {cmd:import delimited}. On Windows, {cmd:cimport}
-uses native import for recognized charsets without an exact converter,
-including {cmd:Big5-HKSCS}, {cmd:x-EUC-TW}, {cmd:x-ISCII91} and
-{cmd:ISO-2022-JP-2}. Unknown charset names still return error 198.
+{cmd:GB18030}, {cmd:UTF-16} and so on. An unknown name is error 198.
+{opt charset()} is a synonym for {opt encoding()}.
+
+{pmore}
+{cmd:cimport} runs {cmd:import delimited}, before changing the data in memory,
+for a charset that has no exact converter on your computer. On Windows these
+include {cmd:Big5-HKSCS}, {cmd:x-EUC-TW}, {cmd:x-ISCII91} and {cmd:ISO-2022-JP-2}.
+
+{pmore}
+A byte that a single-byte charset does not map is dropped, as in
+{cmd:import delimited}. In multibyte charsets, the converter may replace an
+invalid sequence that {cmd:import delimited} drops. An invalid UTF-16 surrogate
+stops the import with error 459, and the data in memory are kept;
+{cmd:import delimited} may drop the delimiter that follows it. In UTF-32 files,
+out-of-range words and an incomplete last word are dropped, and an isolated
+surrogate becomes {cmd:?}.
 
 {phang}
 {opt rowr:ange([start][:end])} specifies a range of rows to import. As in
@@ -391,16 +438,13 @@ observation with all values missing. As in {cmd:import delimited},
 
 {pstd}
 Automatic delimiter and header detection can differ from {cmd:import delimited}
-when a file mixes several potential separators or has only reserved words in its
-first row. Specify {opt delimiters()} and {opt varnames()} for an unambiguous
+when a file mixes several potential separators. Header detection reads the first
+100 data rows: if text first appears in a column after them, {cmd:cimport} can
+take the first line as variable names where {cmd:import delimited} takes it as
+data. Specify {opt delimiters()} and {opt varnames()} for an unambiguous
 interpretation. To reproduce Stata's detection, rounding, and type promotion,
 specify {opt compat(import)}. This runs {cmd:import delimited} and uses its
 stored results, recovery behavior and speed. Use only native options with it.
-
-{pstd}
-Malformed UTF-16 surrogate sequences are rejected with r(459)
-before the data in memory change; native Stata may consume the following
-delimiter in such files.
 
 {dlgtab:Number formats}
 
@@ -478,9 +522,10 @@ value (styled blanks, error cells, formulas without a saved result).
 {opt firstrow} uses the first imported row as variable names. Without it, names
 are Excel column letters. As in {cmd:import excel}, a name keeps the Unicode
 letters, decimal digits and underscores of the header's first 32 characters
-and drops leading digits; a header that leaves no valid name in the requested
-case is replaced with its column letter. Header text is retained as variable
-labels; a numeric header cell's label is its {cmd:%18.0g} text.
+and drops leading digits; a header that leaves no valid name is replaced with
+its column letter. A name that {opt case()} makes invalid, such as {cmd:IF} with
+{cmd:case(lower)}, is error 198, as in {cmd:import excel}. Header text is retained
+as variable labels; a numeric header cell's label is its {cmd:%18.0g} text.
 {opt case(preserve)} is the default; {opt case(lower)} and {opt case(upper)}
 change variable-name case, including Unicode letters.
 
@@ -493,14 +538,9 @@ neither the format nor {opt allstring}. Without a format, a number in a text
 column is converted with {cmd:%18.0g}, as in {cmd:import excel}.
 
 {phang}
-An Excel column list selects and names columns, for example
-{cmd:cimport excel id=A amount=C using data.xlsx, clear}. It cannot be combined
-with {opt firstrow} or {opt case()}.
-
-{phang}
 {opt describe} lists sheet names and used ranges without changing the data.
-Use it without column selections or other import options. Empty worksheets
-and non-worksheet tabs have no reported range.
+It cannot be combined with a column list or with options that load data. Empty
+worksheets and non-worksheet tabs have no reported range.
 
 {phang}
 For {opt clear}, {opt snapshot} and {opt fast}, see
@@ -522,9 +562,8 @@ changing its output. A successful load always returns {cmd:r(N)} and
 {pstd}
 {cmd:cimport parquet} reads Apache Parquet files without Java or the Arrow
 library. It has the syntax, messages, and stored results of StataNow's
-{cmd:import parquet} and creates the same variables.
-{it:filename} without an extension means {it:filename}{cmd:.parquet}; it may
-not be a URL.
+{cmd:import parquet} and creates the same variables, except for some decimals
+(see the table below).
 
 {pstd}
 {it:columnlist} names the columns to import, exactly as they are named in the
@@ -560,7 +599,9 @@ hexadecimal{p_end}
 {p2col:time}{cmd:double}, milliseconds since midnight (finer units truncated){p_end}
 {p2col:timestamp, INT96}{cmd:double}, {cmd:%tc}, milliseconds (finer units
 truncated; UTC adjustment is ignored){p_end}
-{p2col:decimal}{cmd:str}{it:#} text, {it:#} the precision plus 2{p_end}
+{p2col:decimal}{cmd:str}{it:#} text, {it:#} the precision plus 2, or plus 3 when
+the scale equals the precision ({cmd:import parquet} then cuts the last digit of
+negative values){p_end}
 {p2col:string, JSON}{cmd:str}{it:#}, {it:#} the longest value in the file
 (in bytes), or {cmd:strL} past 2,045{p_end}
 {p2col:binary, enum, BSON, fixed-length}{cmd:strL}{p_end}
@@ -574,10 +615,10 @@ empty text). Nested columns (structs, lists, maps, repeated fields), null-type
 columns and Arrow durations are skipped with a note. Column names become valid
 Stata names: characters other than letters, digits and underscores are
 removed, leading digits are dropped and names are cut to 32 characters; an
-empty name becomes {cmd:v}{it:#}, {it:#} the column's position counting from
-0, and if two names would be the same, every variable is named that way. A
-variable whose name differs from its column is labeled with the column's
-name.
+empty name becomes {cmd:v}{it:#}, {it:#} the column's position among the
+imported columns counting from 0, and if two names would be the same, every
+variable is named that way. A variable whose name differs from its column is
+labeled with the column's name.
 
 {pstd}
 Data page versions 1 and 2 and the PLAIN, dictionary, RLE, BIT_PACKED,
@@ -654,6 +695,14 @@ that companion file.
 For XPORT8, {opt vlabfile(filename)} reads a companion transport file first.
 If it contains data, the command stops with error 4 and leaves those data in
 memory; use {opt snapshot} to retain the original dataset on this error.
+As in {cmd:import sasxport8}, numbers keep the units of the file. Stata's XPORT8
+exports hold daily dates in milliseconds, so a date {cmd:d} exported from Stata
+needs {cmd:replace d = dofc(d)} after the import. Files from SAS hold days and
+need no conversion.
+
+{pstd}
+For dBase, records marked as deleted are skipped, with a note that counts them;
+{cmd:import dbase} loads them.
 
 {pstd}
 SAS and SPSS strings longer than 2,045 bytes are stored as {cmd:strL}
@@ -704,8 +753,8 @@ show as a date (beyond year 9999) reads as Stata displays it.
 Boolean cells become 1 or 0, except in date/datetime columns, where they become
 missing. Error cells become missing. Formula cells use the results saved in
 the workbook; the importer does not recalculate formulas. Unicode text and
-cell text longer than 32,766 bytes are retained. A cell value that is not a
-number reads as 0, and one that begins with a number as that number, as in
+cell text longer than 32,766 bytes are retained. A numeric cell whose stored
+value is not a number reads as 0, or as the number it begins with, as in
 {cmd:import excel}. Values cached inside a chart embedded in an .xls worksheet
 are not read as cells. In .xlsx files, a carriage return, or a carriage return
 followed by a line feed, is read as a line feed, as in {cmd:import excel}; a
@@ -716,23 +765,6 @@ As in {cmd:import excel}, {cmd:cimport} exits with error 603 when a
 compressed part of an .xlsx file reports an impossible size. When a part is
 larger than half of physical memory, or than {cmd:c(max_memory)} when that is
 set, it exits with error 909. In either case, the data in memory are kept.
-
-
-{pstd}
-If a recognized Java encoding has no exact converter on the current
-platform, {cmd:cimport delimited} delegates to {cmd:import delimited}
-before changing the data. This includes Windows {cmd:Big5-HKSCS},
-{cmd:x-EUC-TW}, {cmd:x-ISCII91} and {cmd:ISO-2022-JP-2}. The fallback
-retains native import options and returned metadata; it uses native speed.
-Unknown encoding names and malformed-input errors are not retried.
-The UTF-32 reader discards out-of-range words and incomplete final words,
-uses {cmd:?} for isolated surrogates and preserves literal U+FFFD.
-Malformed UTF-16 surrogate sequences return error 459 to avoid consuming
-a field separator. The data in memory are kept.
-Compiled platform converters can still replace invalid multibyte sequences
-where native import drops them; converter availability and malformed-input
-handling are separate compatibility questions.
-
 
 {marker examples}{...}
 {title:Examples}
@@ -826,15 +858,15 @@ On success, only the two imported variables remain.{p_end}
 {synopt:{cmd:r(time)}}elapsed time in seconds{p_end}
 
 {p2col 5 20 24 2: Macros}{p_end}
-{synopt:{cmd:r(filename)}}name of the imported file{p_end}
+{synopt:{cmd:r(filename)}}name of the imported file, with its extension, or the URL{p_end}
 {synopt:{cmd:r(encoding)}}source encoding selected or supplied{p_end}
 {synopt:{cmd:r(delimiters)}}field delimiters used; tabs reported as {cmd:\t}{p_end}
 
 
 {pstd}
 Excel and the other file formats return {cmd:r(N)}, {cmd:r(k)}, {cmd:r(width)}
-(bytes per observation), {cmd:r(changed)}, {cmd:r(datalabel)}, and
-{cmd:r(filename)}. They do not return {cmd:r(time)}.
+(bytes per observation), {cmd:r(changed)}, {cmd:r(filename)}, and, for a file
+with a data label, {cmd:r(datalabel)}. They do not return {cmd:r(time)}.
 
 {pstd}
 {cmd:cimport parquet} returns {cmd:r(N)} and {cmd:r(k)}, and
@@ -844,8 +876,8 @@ Excel and the other file formats return {cmd:r(N)}, {cmd:r(k)}, {cmd:r(width)}
 
 {pstd}
 {cmd:cimport excel, describe} returns {cmd:r(N_worksheet)} and the macros
-{cmd:r(worksheet_1)}, {cmd:r(range_1)}, and corresponding names and ranges for
-subsequent tabs. XPORT5 {opt describe} returns {cmd:r(N)}, {cmd:r(k)}, and
+{cmd:r(filename)}, {cmd:r(worksheet_1)}, {cmd:r(range_1)}, and corresponding names
+and ranges for subsequent tabs. XPORT5 {opt describe} returns {cmd:r(N)}, {cmd:r(k)}, and
 {cmd:r(size)} for the last member listed; without {opt member()}, it also returns
 {cmd:r(n_members)} and {cmd:r(members)}.
 

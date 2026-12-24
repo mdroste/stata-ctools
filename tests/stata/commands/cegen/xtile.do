@@ -389,5 +389,25 @@ quietly {
     * without the options, pctile() is egen's
     _cegen_cmp xtile : double NEW = pctile(y), p(33.3) by(g)
 }
+* The options egen does not have, with a by-value longer than 2,045 bytes
+capture noisily {
+    clear
+    set obs 60
+    set seed 8
+    gen double y = runiform()
+    gen double w = 1 + mod(_n, 3)
+    gen byte g = mod(_n, 3)
+    gen strL L = cond(g == 0, "", cond(g == 1, 3000 * "x", "k"))
+    gen double cuts = _n / 5 in 1/4
+    local k 0
+    foreach spec in "pctile(y), altdef p(30)" "pctile(y), weights(w) p(30)" "xtile(y), cutpoints(cuts)" "xtile(y), nq(4)" "mean(y)," {
+        local ++k
+        cegen a`k' = `spec' by(g)
+        cegen b`k' = `spec' by(L)
+        assert a`k' == b`k'
+    }
+}
+if _rc test_fail "cegen_xtile options with a long strL by-value" "r(`=_rc')"
+else test_pass "cegen_xtile options with a long strL by-value"
 print_summary "cegen_xtile"
     global CTOOLS_TEST_COMPLETE "checks"

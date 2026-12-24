@@ -569,7 +569,7 @@ ST_retcode csample_main(const char *args) {
      * 57 ms against 89, keeping 20% 111 ms against 98. */
     if (ctools_parse_bool_option(args, "compact") && skip_if && keep_idx == SF_nvars() &&
         kept > 0 && kept <= nobs / 10) {
-        rc = csample_compact(kept, &compacted, &saved);
+        rc = ctools_stata_rc(csample_compact(kept, &compacted, &saved));
         if (rc) goto cleanup;
     }
     t_compact = ctools_timer_seconds() - t_compact;

@@ -98,6 +98,108 @@ _csb_pair "lags on tsset data" statsby : _b, by(g) clear double : regress y L.x
 _csb_pair "tsset data without operators" fast : _b, by(g) clear double : regress y x
 _csb_pair "compat(statsby)" statsby compat(statsby) : _b, by(g) clear double : regress y x
 
+* The sort order a command finds. With tsset data statsby sorts by panel and
+* time for a command that takes in; for a command without in it keeps the
+* order of the data, tsset or not.
+capture program drop _csb_first
+program define _csb_first, rclass
+    syntax varname [if] [in]
+    marksample touse
+    tempvar obs d
+    quietly generate long `obs' = _n if `touse'
+    quietly summarize `obs', meanonly
+    return scalar first = `varlist'[r(min)]
+    quietly generate double `d' = `varlist' - `varlist'[_n-1] if `touse' & `touse'[_n-1]
+    quietly summarize `d'
+    return scalar sd = r(sd)
+end
+capture program drop _csb_by
+program define _csb_by, rclass
+    syntax varname [if] [in]
+    marksample touse
+    tempvar s
+    quietly by firm: generate double `s' = sum(cond(`touse', `varlist'*_n, 0))
+    quietly summarize `s' if `touse'
+    return scalar m = r(mean)
+end
+capture program drop _csb_byif
+program define _csb_byif, rclass
+    syntax varname [if]
+    marksample touse
+    tempvar s
+    quietly by firm: generate double `s' = sum(cond(`touse', `varlist'*_n, 0))
+    quietly summarize `s' if `touse'
+    return scalar m = r(mean)
+end
+capture program drop _csb_firstif
+program define _csb_firstif, rclass
+    syntax varname [if]
+    marksample touse
+    tempvar obs
+    quietly generate long `obs' = _n if `touse'
+    quietly summarize `obs', meanonly
+    return scalar first = `varlist'[r(min)]
+end
+clear
+set obs 160
+gen int firm = 1 + mod(_n, 8)
+bysort firm: gen int year = 1990 + _n
+gen byte g2 = 1 + (firm > 4)
+gen double x = rnormal()
+gen double y = x + rnormal()
+gen double u = runiform()
+foreach declared in "xtset firm year" "tsset, clear" {
+    if "`declared'" == "tsset, clear" sort firm year
+    `declared'
+    foreach order in "firm year" "u" {
+        sort `order'
+        local case "`declared', sorted by `order'"
+        * on the data sorted by u the first call of prais and of the program
+        * with by firm: fails, in statsby too
+        if "`declared'`order'" == "xtset firm yearfirm year" {
+            _csb_pair "prais (`case')" generic : _b, by(firm) clear double : prais y x
+            _csb_pair "a program with by firm: (`case')" generic : m=r(m), by(g2) clear double : _csb_by x
+        }
+        if "`declared'" != "tsset, clear" {
+            _csb_pair "a program that reads x[_n-1] (`case')" generic : first=r(first) sd=r(sd), by(firm) clear double : _csb_first x
+        }
+        _csb_pair "a program without in that reads x[_n] (`case')" generic : first=r(first), by(g2) clear double : _csb_firstif x
+        if "`order'" == "firm year" {
+            _csb_pair "a program without in, with by firm: (`case')" generic : m=r(m), by(g2) clear double : _csb_byif x
+        }
+    }
+}
+
+* A command that narrows the storage types of its variables: the later
+* groups' values must still fit
+capture program drop _csb_compress
+program define _csb_compress, rclass
+    syntax varname [if] [in]
+    marksample touse
+    tempvar len
+    capture drop left
+    quietly compress `varlist' s
+    quietly generate int `len' = strlen(s) if `touse'
+    quietly summarize `len'
+    return scalar len = r(max)
+    quietly summarize `varlist' if `touse'
+    return scalar m = r(mean)
+    return scalar n = r(N)
+    if r(N) == 7 {
+        generate byte left = 1
+        exit 498
+    }
+end
+clear
+set obs 90
+gen byte g = 1 + int((_n - 1)/30)
+gen double v = cond(g == 1, 3, 1000.12*_n)
+gen str7 s = cond(g == 1, "a", "abcdefg")
+gen strL ltext = "text" + string(g)
+_csb_pair "a program that compresses its variables" generic : m=r(m) n=r(n) len=r(len), by(g) clear double : _csb_compress v
+gen byte part = cond(_n <= 7, 0, g)
+_csb_pair "a program that compresses, leaves a variable and fails" generic : m=r(m) n=r(n) len=r(len), by(part) clear double : _csb_compress v
+
 * a frame other than default: the result replaces that frame's data and
 * leaves default alone
 _csb_gdata 1500

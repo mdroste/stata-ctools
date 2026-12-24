@@ -42,5 +42,32 @@ foreach noframes in 0 1 {
     if `rc' | _rc test_fail "ASTRA-05 keepusing label definitions noframes=`noframes'" "r(`rc')"
     else test_pass "ASTRA-05 keepusing label definitions noframes=`noframes'"
 }
+* nolabel leaves out the definitions; update still attaches the using
+* variable's value-label name, as in merge
+clear
+set obs 2
+gen byte id = _n
+gen byte x = _n
+tempfile names_m names_u
+save `names_m'
+label define names_only 1 "one"
+label values x names_only
+save `names_u'
+label drop _all
+foreach opts in "nolabel" "update nolabel" "update replace nolabel" {
+    foreach noframes in 0 1 {
+        foreach cmd in merge cmerge {
+            use `names_m', clear
+            if "`cmd'" == "cmerge" global CTOOLS_cmerge_noframes `noframes'
+            capture noisily `cmd' 1:1 id using `names_u', `opts' nogenerate
+            local rc = _rc
+            global CTOOLS_cmerge_noframes
+            quietly label dir
+            local seen_`cmd' "`rc' [`: value label x'] [`r(names)']"
+        }
+        if "`seen_merge'" == "`seen_cmerge'" test_pass "value-label name, `opts', noframes=`noframes'"
+        else test_fail "value-label name, `opts', noframes=`noframes'" "`seen_cmerge' instead of `seen_merge'"
+    }
+}
 print_summary "cmerge value labels"
 global CTOOLS_TEST_COMPLETE "checks"

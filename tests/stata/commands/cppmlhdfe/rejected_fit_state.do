@@ -44,5 +44,19 @@ foreach invalid in negative empty exposure {
     if _rc test_fail "ASTRA-19 `invalid' exact error, data unchanged, no stale estimates" "r(`rc'), e(cmd) `e(cmd)'"
     else test_pass "ASTRA-19 `invalid' exact error, data unchanged, no stale estimates"
 }
+* An indicator 1.f as the outcome is fitted as in ppmlhdfe; i.f names several
+capture noisily {
+    sysuse auto, clear
+    quietly ppmlhdfe 1.foreign mpg, absorb(rep78)
+    matrix ref_b = e(b)
+    local ref_N = e(N)
+    quietly cppmlhdfe 1.foreign mpg, absorb(rep78)
+    assert e(N) == `ref_N' & "`e(depvar)'" == "1.foreign"
+    assert mreldif(e(b), ref_b) < 1e-7
+    capture cppmlhdfe i.foreign mpg, absorb(rep78)
+    assert _rc == 9
+}
+if _rc test_fail "cppmlhdfe factor-variable outcome" "r(`=_rc')"
+else test_pass "cppmlhdfe factor-variable outcome"
 print_summary "cppmlhdfe rejected fit state"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -824,8 +824,8 @@ stata_retcode ci_segment_stats(const ci_plan *plan, const double *x, const doubl
             break;
         case CI_WGINI:
             /* as ineqdec0: mean*(1-Gini) wherever the (signed) Gini is
-               defined, a negative mean included */
-            if (signed_relative && G < mv)
+               defined, a negative mean included; 0 when every value is 0 */
+            if ((signed_relative || all_zero) && G < mv)
                 v = m * (1.0 - G);
             break;
         case CI_GE:

@@ -880,5 +880,64 @@ foreach fault in schema post {
 }
 global CTOOLS_esample_using
 
+* The result has no file name, as after joinby, so save cannot overwrite the
+* master's file; a join that fails keeps the name
+capture noisily {
+    tempfile named_u named_m
+    clear
+    quietly set obs 6
+    generate byte k = ceil(_n / 2)
+    generate byte u = _n
+    quietly save `named_u'
+    keep k
+    generate byte m = _n
+    quietly save `named_m'
+    foreach unmatched in none both {
+        use `named_m', clear
+        joinby k using `named_u', unmatched(`unmatched')
+        local native `"`c(filename)'|`c(filedate)'"'
+        use `named_m', clear
+        cjoinby k using `named_u', unmatched(`unmatched')
+        assert `"`c(filename)'|`c(filedate)'"' == `"`native'"'
+    }
+    use `named_m', clear
+    capture cjoinby nosuch using `named_u'
+    assert _rc
+    assert `"`c(filename)'"' == `"`named_m'"'
+}
+if _rc test_fail "c(filename) after cjoinby" "r(`=_rc')"
+else test_pass "c(filename) after cjoinby"
+
+* A shared variable that is a string in one file and a number in the other
+* keeps the master's values and takes the using metadata, as in joinby
+tempfile mis_u mis_m
+clear
+quietly set obs 3
+gen byte id = _n
+gen str3 x = "a"
+char x[source] "using characteristic"
+notes x: using note
+label variable x "using label"
+quietly save `mis_u'
+drop x
+gen double x = _n
+quietly save `mis_m'
+foreach opts in "" "update" {
+    foreach cmd in joinby cjoinby {
+        use `mis_m', clear
+        capture `cmd' id using `mis_u', `opts'
+        local seen_`cmd' = _rc
+        local names : char x[]
+        local seen_`cmd' `"`seen_`cmd'' `: type x' [`: variable label x']"'
+        foreach name of local names {
+            local seen_`cmd' `"`seen_`cmd'' `name'=[`: char x[`name']']"'
+        }
+    }
+    if `"`seen_joinby'"' == `"`seen_cjoinby'"' & strpos(`"`seen_joinby'"', "using note") {
+        test_pass "metadata of a mismatched shared variable, options `opts'"
+    }
+    else test_fail "metadata of a mismatched shared variable, options `opts'" `"`seen_cjoinby'"'
+}
+
 print_summary "cjoinby"
     global CTOOLS_TEST_COMPLETE "checks"

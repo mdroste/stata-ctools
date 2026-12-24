@@ -40,5 +40,22 @@ capture noisily {
 }
 if _rc test_fail "by(g) gen() keeps a constant 123456791" "r(`=_rc')"
 else test_pass "by(g) gen() keeps a constant 123456791"
+* cuts(0 100) cuts nothing: the extremes are neither trimmed nor changed. (With
+* one side at 0 or 100, winsor2 rounds that cutoff too; see rounding.do.)
+capture noisily {
+    forvalues seed = 1/20 {
+        clear
+        set seed `seed'
+        quietly set obs 157
+        gen double x = rt(5) * .001
+        foreach trim in "" "trim" {
+            capture drop out
+            quietly cwinsor x, cuts(0 100) `trim' gen(out)
+            assert out == x
+        }
+    }
+}
+if _rc test_fail "cuts(0 100) keeps the extremes" "r(`=_rc')"
+else test_pass "cuts(0 100) keeps the extremes"
 print_summary "cwinsor by groups and cuts"
 global CTOOLS_TEST_COMPLETE "checks"

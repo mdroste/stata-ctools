@@ -47,8 +47,11 @@ static int xe_new_cell(FILE *f, const xe_record *r, unsigned strings,
   unsigned char b[8224];
   memcpy(b, r->data, r->len);
   unsigned style = xe16(b + 4) + styles;
-  /* As in XLSX, a %t cell keeps its fresh style under keepcellfmt. */
-  if (keep && old && !CEXPORT_STYLE_IS_TFORMAT(xe16(b + 4))) {
+  /* As in XLSX, a %t cell keeps its fresh style under keepcellfmt, and text
+   * (an empty string is a BLANK record with the default style) keeps the old
+   * style without it. */
+  const int text = r->id == 0xfd || (r->id == 0x201 && !xe16(b + 4));
+  if (old && (keep ? !CEXPORT_STYLE_IS_TFORMAT(xe16(b + 4)) : text)) {
     xlsCell *cell = xls_cell(old, (XLSWORD)xe16(b), (XLSWORD)xe16(b + 2));
     if (cell && cell->id)
       style = cell->xf;
@@ -459,6 +462,10 @@ static int xe_edit(const char *path, const char *sheet, int action, int keep,
   xlsWorkBook *wb = xls_open_file(path, "UTF-8", &error);
   /* Not a workbook: native reports that the file exists (r(602)), or with
    * sheet() that it cannot be loaded (r(603)). */
+  if (!wb && error == LIBXLS_ERROR_MALLOC) {
+    ctools_error("cexport", "not enough memory to edit workbook %s", path);
+    return 909;
+  }
   if (!wb) {
     int named = action || *sheet;
     ctools_error("cexport", named ? "file %s could not be loaded" : "file %s already exists", path);
@@ -472,6 +479,15 @@ static int xe_edit(const char *path, const char *sheet, int action, int keep,
                 : wb->sheets.sheet[i].name &&
                       !strcasecmp(sheet, wb->sheets.sheet[i].name))
       which = (int)i;
+  /* A name equal to another only ignoring the case of non-ASCII letters is
+   * neither that sheet nor a new one: native export fails (r(9901)). */
+  for (unsigned i = 0; which < 0 && *sheet && i < wb->sheets.count; i++)
+    if (wb->sheets.sheet[i].name &&
+        ctools_excel_same_name(wb->sheets.sheet[i].name, sheet)) {
+      ctools_error("cexport", "worksheet name %.150s differs from the existing worksheet %.150s only in case",
+                   sheet, wb->sheets.sheet[i].name);
+      return 9901;
+    }
   if (which >= 0 && !action)
     return 602;
   /* Chart, macro and module sheets are not worksheets to write. */
@@ -507,8 +523,9 @@ static int xe_edit(const char *path, const char *sheet, int action, int keep,
     goto done;
   if (which >= 0 && action == 1) {
     ws = xls_getWorkSheet(wb, which);
-    if (!ws || xls_parseWorkSheet(ws) != LIBXLS_OK) {
-      rc = 610;
+    error = ws ? xls_parseWorkSheet(ws) : LIBXLS_ERROR_MALLOC;
+    if (error != LIBXLS_OK) {
+      rc = error == LIBXLS_ERROR_MALLOC ? 909 : 610;
       goto done;
     }
   }

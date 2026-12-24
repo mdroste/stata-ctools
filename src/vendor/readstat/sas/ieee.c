@@ -181,11 +181,8 @@ void xpt2ieee(unsigned char *xport, unsigned char *ieee) {
     /* adjusted by the number of positions shifted. A more */
     /* thorough discussion is in vzctdbl.c. */
 
-    if ((xport1 & 0x7fffffff) == 0x7fffffff && xport2 == 0xffffffff) {
-        ieee1 = (xport1 & 0x80000000) | 0x7ff00000;
-        ieee2 = 0;
-        goto doret;
-    }
+    /* ctools: ieee2xpt()'s overflow pattern 7F FF .. FF is read as the IBM */
+    /* number it spells, just under 2^252, as Stata does (upstream: infinity) */
 
     /* Get the first half of the ibm number without the exponent */
     /* into the ieee number */
@@ -239,7 +236,6 @@ void xpt2ieee(unsigned char *xport, unsigned char *ieee) {
         (((((int32_t)(*temp & 0x7f) - 65) * 4) + shift + 1023) << 20) |
         (xport1 & 0x80000000);
 
-doret:
     memreverse(&ieee1,sizeof(uint32_t));
     memcpy(ieee,&ieee1,sizeof(uint32_t));
     memreverse(&ieee2,sizeof(uint32_t));

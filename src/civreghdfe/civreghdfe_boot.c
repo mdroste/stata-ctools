@@ -179,7 +179,7 @@ static int civb_unit_key_cmp(const void *a, const void *b)
  * ascending value, or rows in data order. A cluster that spans strata is a
  * unit within each stratum, as bsample numbers clusters within strata.
  * Frequency-weighted rows resampled one by one stand for fw observations
- * each: those are resampled (plan 5.3). */
+ * each: those are resampled. */
 static ST_retcode civb_build_frame(civ_boot_model *m, ST_int unit_var, ST_int strata_var)
 {
     const ST_int N = m->N;
@@ -325,7 +325,7 @@ static ST_retcode civb_full_sample_sets(civ_boot_model *m)
 
 /* Marks split[j] for every full-sample joint set j that the replicate's rows
  * leave in more than one piece, for all effects together or for any
- * consecutive pair (plan 5.7); present[node] flags the drawn levels */
+ * consecutive pair; present[node] flags the drawn levels */
 static ST_retcode civb_replicate_splits(const civ_boot_model *m, const ST_int *kept, ST_int n,
                                         const unsigned char *present, unsigned char *split)
 {

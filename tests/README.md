@@ -16,6 +16,7 @@ tests/
   harness/                Python: Stata launcher, C compiler driver, fixture makers
   data/                   checked-in fixtures; data/cache/ is downloaded
   test_options.py         option-by-option comparisons with the original commands
+  test_examples.py        every example in the help files and guides
 ```
 
 Timing comparisons live in [`benchmarks/`](../benchmarks); see the
@@ -23,7 +24,7 @@ Timing comparisons live in [`benchmarks/`](../benchmarks); see the
 
 ## Before you start
 
-1. Install Python 3 and the packages the tests need, then
+1. Install Python 3.10 or later and the packages the tests need, then
    [build ctools](../docs/development/PLATFORMS.md):
 
    ```sh
@@ -60,7 +61,13 @@ Timing comparisons live in [`benchmarks/`](../benchmarks); see the
 
 Some tests compile a small plugin while they run (`shared/io/formats`,
 `shared/strl_transfer`), so a C compiler must be on the path. The `csql` tests
-need a DuckDB library (`CSQL_DUCKDB`, or `csql, install`).
+need a DuckDB library (`csql, install`, or the file named in the Stata global
+`CSQL_DUCKDB`). A few tests need StataNow 19 (`import parquet`, `rwgen`) or
+Stata/MP (more than 32,767 variables); elsewhere they are skipped, and a skip
+fails the test.
+
+The C tests use `clang`; set `CC=gcc` where only GCC is installed. On macOS
+their OpenMP versions need `brew install libomp`, or `LIBOMP_PREFIX`.
 
 ## Run tests
 
@@ -74,13 +81,17 @@ pytest -k rollback                      # by name
 pytest --collect-only -q                # list
 ```
 
-The selected Stata tests run together the first time one of them is reported:
-those that count their checks share one Stata session, the others get their
-own. After each, the harness puts back `PLUS`, `PERSONAL`, the adopath and the
+The selected Stata tests run together the first time one of them is reported.
+They share one Stata session, except `shared/strl_transfer` and the tests that
+need files built for them (`FIXTURE_CASES` in `tests/harness/stata.py`), which
+get their own. After each, the harness puts back `PLUS`, `PERSONAL`, the adopath and the
 working directory. Logs are kept under `temp/tests/`. A test fails on a nonzero
-return code, an unfinished file, any failed or skipped check, or, if it counts
-checks, none that passed. `--stata-shuffle SEED` runs them in a random order,
+return code, an unfinished file, any failed or skipped check, or no passed
+check. `--stata-shuffle SEED` runs them in a random order,
 to find a test that depends on another.
+
+Set `CTOOLS_TEST_PLUGIN_DIR` to a folder with another build's plugin and ado
+files to test that build instead of `build/`.
 
 Set `CTOOLS_TEST_FINGERPRINT` to a file path to have every Stata check write
 one line there, `P|case|name` (`F` failed, `S` skipped). Two such files show
@@ -130,7 +141,7 @@ Stata has no SAS export, so SAS export is tested by reading the files back.
 
 The C tests are in `tests/c/`, one folder per area (`sort`, `hdfe`,
 `estimators`, `formats`, `transport`, `host`, `commands`) and the shared mock
-headers in `support/`. Each folder's `test_<area>.py` compiles and runs its
+headers in `support/`. Each folder's `test_*.py` compile and run its
 programs; one file is one program (`sort/sort_work.c` holds three, picked by
 `CTOOLS_CASE_*` selectors). The docstrings there say what each test covers.
 
@@ -142,8 +153,8 @@ the driver adds the companion sources listed in `tests/harness/native.py` for
 the production files they include.
 
 Native tests always compile with C assertions on and sanitizer findings fatal.
-On Linux they run under UBSan, and some under AddressSanitizer
-(`tests/conftest.py`); `CTOOLS_SANITIZERS` overrides the choice. Check that the
+They run under UBSan, some also under AddressSanitizer
+(on Linux more of them, listed in `tests/conftest.py`); `CTOOLS_SANITIZERS` overrides the choice. Check that the
 sanitizer runtime is active: a compiler can accept the flag without it.
 
 ## Checks that the tests reject incorrect results
@@ -196,11 +207,24 @@ set `CTOOLS_PARQUET_CORPUS` to its absolute path and run
 
 ## Documentation checks
 
-Run `python -m tests.repo.checks docs` after editing documentation. It checks
-local Markdown links and headings, table widths, command-guide coverage, and
-SMCL navigation and markers, as well as the documentation tree. Run
-`python scripts/sync_attribution.py --check` for generated credits.
+After editing documentation, run:
 
-Run changed examples in Stata and inspect rendered help before release.
-The static checks cannot establish that examples run or that descriptions
-match command behavior.
+```sh
+pytest tests/repo -k docs                                    # no Stata needed
+pytest tests/test_examples.py tests/stata/commands/ctools/help_rendering.do
+```
+
+The first checks:
+
+- links and headings within the repository, table widths, and that every
+  command has a guide;
+- help navigation, and directives that Stata would print as typed;
+- that each help file documents every option its ado file accepts, with no
+  abbreviation the ado file rejects;
+- that files and functions named in the developer guides and in source comments
+  exist;
+- that guides copy no timings, and that generated pages and credits are current.
+
+The second runs every example, except those marked as templates, and renders
+every help page. No check can tell whether a description matches what a command
+does: try the behavior in Stata.

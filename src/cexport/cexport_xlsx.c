@@ -544,8 +544,13 @@ typedef struct {
     size_t capacity;
 } StringBuffer;
 
+/* Set by a failed allocation on this thread. The workbook editor clears it and
+ * writes nothing once it is set (cexport_xlsx_edit.inc). */
+static _Thread_local int xlsx_nomem;
+
 static bool strbuf_init(StringBuffer *sb, size_t initial_cap) {
     sb->data = malloc(initial_cap);
+    if (!sb->data) xlsx_nomem = 1;
     sb->len = 0;
     sb->capacity = sb->data ? initial_cap : 0;
     if (sb->data) sb->data[0] = '\0';
@@ -562,6 +567,7 @@ static void strbuf_append(StringBuffer *sb, const char *str) {
         if (!new_data) {
             /* Mark buffer as failed: free data and set to NULL.
              * Subsequent calls will early-return via the !sb->data check. */
+            xlsx_nomem = 1;
             free(sb->data);
             sb->data = NULL;
             sb->capacity = 0;
@@ -592,6 +598,7 @@ static void strbuf_ensure(StringBuffer *sb, size_t need) {
         if (new_cap < sb->len + need + 1) new_cap = sb->len + need + 1024;
         char *new_data = realloc(sb->data, new_cap);
         if (!new_data) {
+            xlsx_nomem = 1;
             free(sb->data);
             sb->data = NULL;
             sb->capacity = 0;

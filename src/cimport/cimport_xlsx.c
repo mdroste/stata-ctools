@@ -367,7 +367,13 @@ ST_retcode xlsx_open_file(XLSXContext *ctx, const char *filename)
 
     double t_start = ctools_timer_seconds();
 
-    ctx->zip_archive = xlsx_zip_open_file(filename);
+    bool no_memory;
+    ctx->zip_archive = xlsx_zip_open_checked(filename, &no_memory);
+    if (!ctx->zip_archive && no_memory) {
+        snprintf(ctx->error_message, sizeof(ctx->error_message),
+                 "not enough memory to open XLSX file: %s", filename);
+        return 909;
+    }
     if (!ctx->zip_archive) {
         snprintf(ctx->error_message, sizeof(ctx->error_message),
                  "Failed to open XLSX file: %s", filename);
@@ -1034,6 +1040,50 @@ static bool xlsx_number(const char *s, size_t n, double *out)
     return true;
 }
 
+/* A t="d" cell, YYYY-MM-DD[Thh:mm[:ss[.fff]]][Z], as the serial of the
+ * workbook's date system. False for any other text, whose leading year must
+ * not be read as a number. */
+static bool xlsx_iso_date(const char *s, size_t n, bool date1904, double *serial, bool *time)
+{
+    static const char shape[] = "dddd-dd-ddTdd:dd:dd";
+    static const uint8_t month_days[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int part[6] = {0}, k = 0;
+    double fraction = 0;
+    size_t i = 0;
+    if (n && s[n - 1] == 'Z') n--;
+    if (n != 10 && n != 16 && n < 19) return false;
+    for (; i < n && i < sizeof(shape) - 1; i++) {
+        if (shape[i] != 'd') {
+            if (s[i] != shape[i]) return false;
+            k++;
+        } else {
+            if (s[i] < '0' || s[i] > '9') return false;
+            part[k] = part[k] * 10 + (s[i] - '0');
+        }
+    }
+    if (i < n) {
+        if (s[i++] != '.' || i == n) return false;
+        for (double unit = 0.1; i < n; i++, unit /= 10) {
+            if (s[i] < '0' || s[i] > '9') return false;
+            fraction += unit * (s[i] - '0');
+        }
+    }
+    int y = part[0], m = part[1], d = part[2];
+    bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    if (y < 1900 || m < 1 || m > 12 || d < 1 || d > month_days[m - 1] || (m == 2 && d == 29 && !leap) ||
+        part[3] > 23 || part[4] > 59 || part[5] > 59)
+        return false;
+    /* Days since 30dec1899; before March 1900 Excel's serials are one less */
+    int before = y - 1;
+    int days = 365 * (y - 1900) + before / 4 - before / 100 + before / 400 - 460 + d + 1;
+    for (int j = 1; j < m; j++) days += month_days[j - 1] - (j == 2 && !leap);
+    if (date1904) days -= 1462;
+    else if (days < 61) days--;
+    *serial = days + ((part[3] * 60.0 + part[4]) * 60 + part[5] + fraction) / 86400.0;
+    *time = n > 10;
+    return true;
+}
+
 /* Grow column-major storage to at least rows x cols, keeping stored cells.
  * On failure the arrays keep their previous, consistent size. */
 static bool xlsx_cm_reserve(XLSXContext *ctx, size_t rows, int cols)
@@ -1411,6 +1461,20 @@ cell_value:
     } else if (tn == 1 && t[0] == 'b') {
         xlsx_store_cell(ctx, loc, row, col, XLSX_CELL_BOOLEAN, v[0] == '1' ? 1.0 : 0.0,
                         NULL, format);
+    } else if (tn == 1 && t[0] == 'd') {  /* ISO 8601 date or datetime */
+        double serial;
+        bool time;
+        if (!xlsx_iso_date(v, vlen, ctx->date1904, &serial, &time)) {
+            xlsx_store_cell(ctx, loc, row, col, XLSX_CELL_EMPTY, 0, NULL, format);
+            return loc->failed ? NULL : p;
+        }
+        uint8_t kind = cio_excel_date_kind(format);
+        if (!kind) {  /* no date format of its own: m/d/yy, with h:mm for a time */
+            format = time ? 22 : 14;
+            kind = time ? 2 : 1;
+        }
+        xlsx_store_cell(ctx, loc, row, col, kind == 2 ? XLSX_CELL_DATETIME : XLSX_CELL_DATE,
+                        serial, NULL, format);
     } else if (tn == 1 && t[0] == 'e') {  /* error values import as missing */
         xlsx_store_cell(ctx, loc, row, col, XLSX_CELL_EMPTY, 0, NULL, format);
     } else {

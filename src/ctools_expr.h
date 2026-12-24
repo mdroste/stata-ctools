@@ -62,7 +62,7 @@
 
 #define CE_TILE 256
 #define CE_MAX_NODES 512
-#define CE_MAX_SUMS 8
+#define CE_MAX_SUMS 5 /* generate gives r(130) for a sixth sum() */
 #define CE_MAX_RANDS 16
 #define CE_STR_MAX 2045 /* longest str#; longer results need a strL */
 
@@ -211,6 +211,17 @@ typedef struct
 void ce_parser_init(ce_parser *p, ce_node *nodes, int capacity, int grammar, const char *vars,
                     const char *scalars, const int *strw);
 int ce_parse(ce_parser *p, const char *text);
+/* The node that reads plugin variable v (added when no expression has named
+ * it), or -1 when the node list is full. */
+int ce_variable(ce_parser *p, int v);
+/* The text of a function name of the generate grammar, for callers that scan
+ * a statement before parsing it: 1 when ce_parse may accept it. */
+int ce_known_function(const char *name, size_t len);
+/* Bounds the parse can prove: 1 when every value of a numeric node is a
+ * whole number in [lo, hi] or a missing code; the longest string a string
+ * node can give (CE_STR_MAX + 1 when unknown; widths from p->strw). */
+int ce_whole_within(const ce_parser *p, int node, double lo, double hi);
+int ce_string_bound(const ce_parser *p, int node);
 
 /* Observation context of one tile. rows holds count one-based observations
  * in increasing order. nobs is _N. With by-groups, gstart[i] is the
@@ -237,12 +248,40 @@ typedef struct ce_block
     char data[];
 } ce_block;
 
+/* Where one worker's time goes, for verbose. ce_lap() adds the time since
+ * the last lap to one kind of work. ce_eval_tile laps when it changes between
+ * reading variables and computing; the caller laps its own steps. */
+enum
+{
+    CE_TIME_LOAD,
+    CE_TIME_EVAL,
+    CE_TIME_STORE,
+    CE_TIME_SUM,
+    CE_TIME_DRAW,
+    CE_TIMES
+};
+typedef struct
+{
+    double (*now)(void); /* monotonic seconds */
+    double last, spent[CE_TIMES];
+} ce_clock;
+
+static inline void ce_lap(ce_clock *c, int kind)
+{
+    if (!c)
+        return;
+    double now = c->now();
+    c->spent[kind] += now - c->last;
+    c->last = now;
+}
+
 typedef struct
 {
     double *num; /* nodes * CE_TILE values */
     ce_str *str; /* nodes * CE_TILE values, or NULL without strings */
     ce_block *head, *cur;
     int nodes;
+    ce_clock *clock; /* NULL unless the caller times its workers */
 } ce_scratch;
 
 /* 0, or 920 when the scratch cannot be allocated. ce_scratch_free is
@@ -264,6 +303,11 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
  * their arguments for the pass that draws). */
 void ce_mark_needed(const ce_parser *p, int root, unsigned char *need, int stop_at_sum);
 
+/* 1 when exact mode can evaluate every node flagged in need: Stata's own C
+ * library functions were found for all of them. ce_parse checks this itself
+ * unless fast is set, so ask before evaluating a fast parse in exact mode. */
+int ce_exact_available(const ce_parser *p, const unsigned char *need);
+
 /* ---------------------------------------------------------------------------
  * Stata's scalar semantics. m is the system missing value (SV_missval);
  * anything at or above it is missing.
@@ -272,7 +316,10 @@ void ce_mark_needed(const ce_parser *p, int root, unsigned char *need, int stop_
 #define CE_LN10 0x1.26bb1bbb55516p+1 /* log(10.0) */
 
 /* Stata turns infinite results into missing but keeps finite values beyond
- * missing (8e307 * 2 stays 1.6e308). */
+ * missing (8e307 * 2 stays 1.6e308). One exception is not reproduced: a
+ * quotient that overflows to minus infinity stays -infinity inside Stata's
+ * expression (missing((-5/z) + 1) is 0 there) and becomes missing only when
+ * stored; here it is missing at once. */
 static CTOOLS_INLINE double ce_finite(double v, double m) { return isfinite(v) ? v : m; }
 static CTOOLS_INLINE double ce_add(double a, double b, double m)
 {

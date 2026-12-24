@@ -4,7 +4,7 @@
  * Pairs-bootstrap engine shared by the HDFE estimators: resampling draws,
  * replicate scheduling, accumulation, and the summary statistics that
  * Stata's bootstrap posts. Design:
- * docs/development/README.md, "Bootstrap for the HDFE estimators".
+ * docs/development/REGRESSION.md, "Bootstrap for the HDFE estimators".
  *
  * Units and strata are 0-based C indices. Nothing here calls the Stata SPI.
  * Part of the ctools Stata plugin suite
@@ -67,8 +67,8 @@ ST_retcode hdfe_boot_design_check(const hdfe_boot_design *d);
 void hdfe_boot_draw_fast(const hdfe_boot_design *d, ST_int r, ST_int *unit_mult);
 
 /*
- * draws(stata): bsample's mapping from Stata's uniforms to multiplicities
- * (Appendix A of the plan). u_draw and u_tie hold the U uniforms bsample
+ * draws(stata): bsample's mapping from Stata's uniforms to multiplicities.
+ * u_draw and u_tie hold the U uniforms bsample
  * takes for the draws and for the tie-breaks, in its order. cluster_mode
  * selects bsample's cluster mapping; otherwise its observation mapping.
  * Returns 0, 198 for a uniform outside [0, 1), or 920.
@@ -105,7 +105,7 @@ typedef struct
     ST_double *d;  /* Nd summed fixed effects per row, NaN where not identified; or NULL */
     ST_int status; /* HDFE_BOOT_* */
     ST_int iterations;
-    ST_int fe_split; /* nonzero when a connected set of levels split (plan 5.7) */
+    ST_int fe_split; /* nonzero when a connected set of levels split */
     ST_int threads;  /* set by the engine: threads the fit may use for its own
                         column parallelism (OpenMP regions it opens) */
 } hdfe_boot_rep;

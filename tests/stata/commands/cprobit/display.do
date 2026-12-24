@@ -18,7 +18,7 @@ local i 0
 foreach spec in "foreign mpg weight" "foreign mpg weight, nolog" "foreign mpg weight, level(99)" ///
     "foreign mpg weight [pw=gear_ratio]" "foreign mpg weight, vce(cluster rep78)" ///
     "foreign mpg weight, vce(opg)" "foreign mpg weight [fw=rep78]" "foreign mpg weight, offset(off)" ///
-    "foreign mpg weight, noconstant" "foreign mpg i.rep78" "foreign mpg ib3.rep78, vce(robust)" ///
+    "foreign mpg weight, noconstant" "foreign mpg i.rep78" "foreign mpg ib3.rep78, vce(robust)" "foreign mpg ib9.rep78" ///
     "foreign d mpg" "foreign d mpg, nolog" "foreign d mpg mpg2" "foreign q3 mpg" "foreign mpg mpg2 weight" ///
     "foreign mpg weight, iterate(2)" "foreign mpg weight, iterate(2) nowarning" ///
     "foreign mpg weight, nocoef" "foreign mpg weight, noheader" "foreign mpg weight, notable" ///

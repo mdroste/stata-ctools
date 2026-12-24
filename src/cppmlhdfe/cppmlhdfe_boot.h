@@ -73,7 +73,7 @@ ST_retcode cppmlhdfe_boot_chunk(const char *args);
  * __cppmlhdfe_bs_N_misreps. */
 ST_retcode cppmlhdfe_boot_finish(const char *args);
 
-/* wildbootstrap(): the score bootstrap (plan 8.4) on the retained fit.
+/* wildbootstrap(): the score bootstrap on the retained fit.
  *
  * wild_setup [vce] [boot]: the varlist holds the vce() cluster variable and
  * the bootstrap cluster variable, numbered here in ascending order (neither:

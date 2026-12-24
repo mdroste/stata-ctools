@@ -23,7 +23,7 @@ Use `preserve` first if you need the original data.
 
 ## Syntax
 
-```stata
+```text
 cbsample [exp] [if] [in] [, strata(varlist) cluster(varlist) idcluster(newvar) ///
     weight(varname) compat(bsample) threads(#) verbose]
 ```
@@ -51,7 +51,7 @@ If `_N` is odd, `_N/2` fails the integer requirement.
 | `idcluster(newvar)` | Number each drawn copy of a cluster, so a cluster drawn twice becomes two clusters; requires `cluster()`, cannot be combined with `weight()`. An existing variable of that name is replaced |
 | `weight(varname)` | Keep all observations and overwrite this existing numeric variable with the number of times each was drawn (0 if not drawn) |
 | `compat(bsample)` | Use `bsample` for its exact draws, multiplicities, ordering and subsequent RNG state. |
-| `threads(#)` | Thread limit for preparation. The default `0` uses the ctools setting. The draw uses one thread. |
+| `threads(#)` | Maximum threads for reading, sorting and writing the data; `0` uses the ctools setting. The draw uses one thread |
 | `verbose` | Display a timing breakdown |
 
 `strata()` and `cluster()` variables may be `strL` (including binary values).
@@ -129,6 +129,9 @@ the sample is complete. If an error occurs while the sample is being expanded
 existing `idcluster()` variable has already been replaced. Run `preserve`
 first if you cannot reload the data.
 
+A number of draws given as an expression, such as `_N/2`, is evaluated on a
+preserved copy of the data. Give a number to avoid the copy.
+
 ## Stored results
 
 `cbsample` stores the following global scalars, read with
@@ -140,8 +143,9 @@ first if you cannot reload the data.
 | `_cbsample_total_weight` | Sum of the draw counts; the size of the expanded sample |
 | `_cbsample_nobs` | Number of eligible observations |
 | `_cbsample_threads` | Threads used for the draw (1) |
-| `_cbsample_nclusters` | Number of clusters (with `cluster()`) |
-| `_cbsample_nstrata` | Number of strata (with `strata()`) |
+| `_cbsample_nclusters` | Number of sampling units: clusters, or eligible observations without `cluster()` |
+| `_cbsample_nstrata` | Number of strata (1 without `strata()`) |
+| `_cbsample_time_load`, `_time_sort`, `_time_sample`, `_time_store`, `_time_total` | Seconds per phase in the plugin |
 
 ## Differences from bsample
 
@@ -150,7 +154,8 @@ first if you cannot reload the data.
   (`bsample_7`), so old scripts reproduce their resamples; `threads()` and
   `verbose` are then ignored.
 - With `weight()` the fast path stores frequencies without a final sort.
-  Without `weight()` it drops zero counts and expands the remaining rows.
+  Without `weight()` it drops the observations not drawn and adds the repeated
+  copies after the last observation, so the data are not sorted afterwards.
   With `idcluster()` it sorts the copies by stratum, new cluster ID and
   original position. `bsample` can permute rows even with `weight()`.
 - Use `compat(bsample)` for the reference row order, draw and subsequent
@@ -160,15 +165,6 @@ first if you cannot reload the data.
 
 ## Performance
 
-The README speedups come from the benchmark profile, which runs `cbsample`
-without options on its 20-variable datasets (see the
-[published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md#run-from-stata)).
-One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
-with 4 processors for `bsample`, 12 threads for ctools, on an Apple M4 Pro:
-
-| Observations | `bsample` | `cbsample` | Speedup |
-|-------------:|----------:|-----------:|--------:|
-| 1M | 0.192 s | 0.055 s | 3.5× |
-| 10M | 3.010 s | 0.569 s | 5.3× |
-| 25M | 8.387 s | 1.463 s | 5.7× |
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times `cbsample` without
+options against `bsample` on its 20-variable data; see
+[how it is run](../performance/README.md#run-from-stata).

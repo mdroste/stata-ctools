@@ -16,7 +16,7 @@ result replaces the data in memory. The default path requires no community packa
 
 ## Syntax
 
-```stata
+```text
 crangejoin keyvar low high using filename [, by(varlist) keepusing(varlist) ///
     prefix(string) suffix(string) all threads(#) verbose snapshot fast compat(rangejoin)]
 ```
@@ -46,7 +46,7 @@ date. `if` and `in` are not allowed; drop unwanted master observations first.
 | `verbose` | Display a timing breakdown after the join |
 | `compat(rangejoin)` | Run the installed `rangejoin` and its `rangestat` dependency, with their own capacity limits and error behavior. Incompatible with `snapshot` or `fast`. |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
-| `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined. Not allowed with `snapshot` |
+| `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined. Not allowed with `snapshot`. Before Stata 16 it has no effect: `crangejoin` always uses `preserve` |
 
 `crangejoin` exits with an error if the renamed variables would have
 conflicting names.
@@ -107,7 +107,8 @@ memory on Stata 16 or later; Stata 14 and 15 use `preserve`. `snapshot` uses
 
 ## Stored results
 
-`crangejoin` stores no results in `r()` or `e()`.
+`crangejoin` stores no results. It keeps those in `r()` and `e()`, except that
+`e(sample)` is 0 for every observation after the join, as with `rangejoin`.
 
 ## Differences from rangejoin
 
@@ -120,15 +121,6 @@ memory on Stata 16 or later; Stata 14 and 15 use `preserve`. `snapshot` uses
 Memory use and run time grow with the number of matches, which can far exceed
 the number of input observations.
 
-Seconds from the README benchmark profile (the profile's 20-variable data;
-StataNow/MP 19.5 on a Ryzen 9 9950X with 16 ctools threads; the smaller time
-of two passes):
-
-| Observations | `rangejoin` | `crangejoin` | Speedup |
-|---:|---:|---:|---:|
-| 1,000,000 | 5.319 | 0.296 | 18× |
-| 10,000,000 | 55.783 | 2.735 | 20× |
-| 25,000,000 | 154.562 | 7.056 | 22× |
-
-See the [published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md).
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times joins with about one
+and about five matches per observation on its 20-variable data; see
+[how it is run](../performance/README.md#run-from-stata).

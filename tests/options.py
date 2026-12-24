@@ -1171,7 +1171,7 @@ case(
     setup="replace y=id-300 if !missing(y)\nformat y %tdCCYY-NN-DD",
 )
 # Exported formats and workbook edits have specialized exact metadata checks
-# in validate_io_excel_options.do and validate_io_formats.do.
+# in tests/stata/shared/io/excel_options.do and formats.do.
 for opt in ["charset(utf8)", 'delimiters(",")', 'delimiters(",") collapsedelimiters']:
     case(
         "cimport",
@@ -1617,7 +1617,10 @@ def inventory(root=ROOT):
             elif path.stem == "cimport" and program in ("_cimport_dispatch", "_cimport_parquet"):
                 pass
             # clogistic and cprobit parse in their shared helper, inlined
-            elif path.stem in ("clogistic", "cprobit") and program == "_ctools_binary":
+            elif path.stem in ("clogistic", "cprobit") and program == "_cbinary_fit":
+                pass
+            # cregress parses in a program under its cleanup wrapper
+            elif path.stem == "cregress" and program == "_cregress_fit":
                 pass
             elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl"):
                 continue
@@ -1638,9 +1641,12 @@ def inventory(root=ROOT):
                 opts[token.lower()] = token
         if path.stem == "cbsample":
             opts["weight"] = "weight"
-        # creg and cgen are short names of cregress and cgenerate: they pass
-        # their arguments on
-        if path.stem in ("creg", "cgen"):
+        # the plugin splits creplace's statement, option included
+        if path.stem == "creplace":
+            opts["nopromote"] = "NOPromote"
+        # creg, cgen, csu, csum and csumm are short names of cregress, cgenerate
+        # and csummarize: they pass their arguments on
+        if path.stem in ("creg", "cgen", "csu", "csum", "csumm"):
             continue
         if not opts:
             raise ValueError("public command has no audited syntax: " + str(path))

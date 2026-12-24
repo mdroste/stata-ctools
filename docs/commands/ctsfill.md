@@ -18,7 +18,7 @@ strings and `strL`s). The result is sorted by panel and time and stays
 
 ## Syntax
 
-```stata
+```text
 ctsfill [, full generate(newvar) compat(tsfill) threads(#) verbose]
 ctsfill, restore
 ```
@@ -32,21 +32,19 @@ there is no varlist, `if` or `in`.
 |--------|-------------|
 | `full` | Fill every panel from the earliest to the latest time in the data |
 | `generate(newvar)` | Create the `byte` variable *newvar*: 1 for added observations, 0 for the others (a ctools extension) |
+| `compat(tsfill)` | Run Stata's `tsfill`: use it to reproduce its order of observations with the same missing time value or its error on panel data without observations, or to fill beyond 2,147,483,647 observations. Not allowed with `restore` |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results |
 | `restore` | Put back data `ctsfill` still holds after a failed write (see below) |
 
 ## What the result looks like
 
-`compat(tsfill)` calls Stata's `tsfill` before planning expansion. Use it
-to match the original empty-panel error and sort-seed ties or to request
-a result above the plugin limit on a sufficiently large Stata/MP system.
-The fast path rejects such expansion before changing the data. The option
-does not apply to `ctsfill, restore`.
-
 - Observations are sorted by panel and time (`sortedby` is the panel and
   time variables, as after `tsfill`), and the `tsset` settings in the `_dta`
   characteristics are unchanged.
+- As with `tsfill`, the order of observations with the same missing time value
+  in a panel is not fixed: it can depend on the data size and on Stata's sort
+  seed.
 - The order, storage types, formats, variable and value labels and
   characteristics of the variables do not change; `generate()` adds its
   variable last.
@@ -60,8 +58,8 @@ does not apply to `ctsfill, restore`.
   observations is error 901, before anything changes; data of more than
   2,147,483,647 observations (Stata/MP) are left to `tsfill`.
 - When nothing is to be added, `ctsfill` only sorts by panel and time, as
-  `tsfill` does, so `c(changed)` stays as it was; data already sorted that
-  way are left alone.
+  `tsfill` does; data already sorted that way are left alone. `c(changed)`
+  stays as it was unless `generate()` adds its variable.
 
 ## Examples
 
@@ -101,9 +99,9 @@ keeps the observations and `ctsfill, restore` puts them back (before any
 other ctools command runs).
 
 - Wide, short data (fewer than about 3,000 observations per variable), where
-  Stata's own sort is faster than the copy, and data with `strL` or `str2045`
-  variables, which a plugin cannot write, get the added observations at the
-  end of the data, and Stata sorts them into place.
+  Stata's own sort is faster than the copy, data with `strL` or `str2045`
+  variables, which a plugin cannot write, and data with `e(sample)` set get the
+  added observations at the end of the data, and Stata sorts them into place.
 - When a panel's times are not on the grid of the delta (only possible when
   the data changed after `tsset`), or an added time cannot be held exactly by
   the time variable's storage type, `ctsfill` runs `tsfill` itself.
@@ -111,29 +109,15 @@ other ctools command runs).
 ## Differences from tsfill
 
 - `generate()` and `r(N_added)` are additions.
-- Observations with the same missing time value in a panel keep their order;
-  `tsfill` leaves them in the order of Stata's sort seed.
 - Panel data without observations are sorted; `tsfill` fails with error 111
   on a temporary variable it could not create.
 
 ## Performance
 
-Seconds (StataNow/MP 19.5 on a Ryzen 9 9950X with 16 ctools threads, other
-work running; the smallest time of three runs; 10,000 panels with about 10% of
-their times missing and four other variables, one of them a `str8`; filling
-adds about 11% to the observations):
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times `tsfill`, `tsfill, full`
+and a single time series on its 20-variable data; see
+[how it is run](../performance/README.md#compare-replace-generate-and-tsfill).
 
-| Observations | `tsfill` | `ctsfill` | Speedup | `tsfill, full` | `ctsfill, full` | Speedup |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1,000,000 | 0.978 | 0.018 | 54× | 1.381 | 0.016 | 86× |
-| 10,000,000 | 13.079 | 0.132 | 99× | 16.485 | 0.133 | 124× |
-
-On the 10-million-observation data, randomly ordered data take 0.48 seconds
-(`tsfill` 16.3) and the route for `strL` data 2.1 seconds, most of it Stata's
-sort. With nothing to add, data already sorted by panel and time take 0.04
-seconds. The staged copy is no larger than the data (one million observations
-of 150 `byte` variables: peak memory 437 MB, against 302 MB for `tsfill`), and
-20,000 observations of 3,000 variables take 0.03 seconds (`tsfill` 0.07). The [README benchmark
-profile](../benchmarks/readme_profile/results.md) also times `tsfill`,
-`tsfill, full` and a single time series on its 20-variable data: `ctsfill` was
-17 to 44 times as fast at 1M, 10M and 25M observations.
+Data already sorted by panel and time are fastest. Data in another order take
+longer, and `strL` data longest, because Stata sorts them. The copy of the data
+kept while they are rearranged is no larger than the data.

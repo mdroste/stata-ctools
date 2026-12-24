@@ -44,6 +44,7 @@
 #include "../include/libxls/ole.h"
 #include "../include/libxls/xlstool.h"
 #include "../include/libxls/xls_endian.h"
+#include "../include/libxls/xls_alloc.h" /* ctools: */
 
 extern int xls_debug;
 
@@ -72,7 +73,10 @@ static void *ole_realloc(void *ptr, size_t len) {
         free(ptr);
         return NULL;
     }
-    return realloc(ptr, len);
+    void *grown = realloc(ptr, len);
+    if (grown == NULL)
+        free(ptr);
+    return grown;
 }
 
 static int ole2_validate_sector_chain(XLSDWORD *chain, XLSDWORD chain_count, XLSDWORD chain_start) {
@@ -243,7 +247,8 @@ OLE2Stream* ole2_sopen(OLE2* ole,XLSDWORD start, size_t size)
     fprintf(stderr, "ole2_sopen start=%Xh\n", start);
 #endif
 
-    olest = calloc(1, sizeof(OLE2Stream));
+    if ((olest = calloc(1, sizeof(OLE2Stream))) == NULL)
+        return NULL;
     olest->ole=ole;
     olest->size=size;
     olest->fatpos=start;
@@ -404,6 +409,8 @@ static size_t ole2_fread(OLE2 *ole2, void *buffer, size_t buffer_len, size_t siz
 static ssize_t ole2_read_header(OLE2 *ole) {
     ssize_t bytes_read = 0, total_bytes_read = 0;
     OLE2Header *oleh = malloc(sizeof(OLE2Header));
+    if (oleh == NULL)
+        return -1;
     if (ole2_fread(ole, oleh, sizeof(OLE2Header), sizeof(OLE2Header)) != 1) {
         total_bytes_read = -1;
         goto cleanup;
@@ -481,7 +488,10 @@ static ssize_t ole2_read_body(OLE2 *ole) {
         total_bytes_read = -1;
         goto cleanup;
     }
-    pss = malloc(sizeof(PSS));
+    if ((pss = malloc(sizeof(PSS))) == NULL) {
+        total_bytes_read = -1;
+        goto cleanup;
+    }
     do {
         if ((bytes_read = ole2_read(pss,1,sizeof(PSS),olest)) == -1) {
             total_bytes_read = -1;
@@ -505,7 +515,13 @@ static ssize_t ole2_read_body(OLE2 *ole) {
                     pss->type == PS_USER_ROOT ? "root" : "user",
                     (int)ole->files.count, (int)pss->size);
 #endif		
-            ole->files.file = realloc(ole->files.file,(ole->files.count+1)*sizeof(struct st_olefiles_data));
+            struct st_olefiles_data *grown = realloc(ole->files.file,(ole->files.count+1)*sizeof(struct st_olefiles_data));
+            if (grown == NULL) {
+                free(name);
+                total_bytes_read = -1;
+                goto cleanup;
+            }
+            ole->files.file = grown;
             ole->files.file[ole->files.count].name=name;
             ole->files.file[ole->files.count].start=pss->sstart;
             ole->files.file[ole->files.count].size=pss->size;
@@ -603,6 +619,8 @@ OLE2 *ole2_read_header_and_body(OLE2 *ole) {
 // Open in-memory buffer
 OLE2 *ole2_open_buffer(const void *buffer, size_t len) {
     OLE2 *ole = calloc(1, sizeof(OLE2));
+    if (ole == NULL)
+        return NULL;
 
     ole->buffer = buffer;
     ole->buffer_len = len;
@@ -621,7 +639,8 @@ OLE2* ole2_open_file(const char *file)
 #endif
 
 	if(xls_debug) printf("ole2_open: %s\n", file);
-    ole = calloc(1, sizeof(OLE2));
+    if ((ole = calloc(1, sizeof(OLE2))) == NULL)
+        return NULL;
 
     if (!(ole->file=ctools_fopen(file, "rb"))) {
         if(xls_debug) fprintf(stderr, "File not found\n");
@@ -707,6 +726,8 @@ static ssize_t read_MSAT_body(OLE2 *ole2, XLSDWORD sectorOffset, XLSDWORD sector
     XLSDWORD sectorNum = sectorOffset;
 
     XLSDWORD *sector = ole_malloc(ole2->lsector);
+    if (sector == NULL)
+        return -1;
     //printf("sid=%u (0x%x) sector=%u\n", sid, sid, ole2->lsector);
     while (sid != ENDOFCHAIN && sid != FREESECT) // FREESECT only here due to an actual file that requires it (old Apple Numbers bug)
     {

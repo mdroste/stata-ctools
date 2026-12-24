@@ -307,10 +307,11 @@ program define ctools, rclass
     di as text "{hline 60}"
     di as text ""
     di as text "{ul:Data Management}"
-    di as text "  {help cimport:cimport}      Import delimited/Excel data"
-    di as text "  {help cexport:cexport}      Export delimited/Excel data"
+    di as text "  {help cimport:cimport}      Import text, Excel, Parquet and other files"
+    di as text "  {help cexport:cexport}      Export text, Excel, Parquet and other files"
     di as text "  {help csql:csql}         SQL on data, Parquet, CSV and .dta files"
     di as text "  {help cdistinct:cdistinct}    Report distinct values"
+    di as text "  {help csummarize:csummarize}   Summary statistics (summarize)"
     di as text "  {help cegen:cegen}        Extensions to generate"
     di as text "  {help cgenerate:cgenerate}    Create variables (generate)"
     di as text "  {help creplace:creplace}     Replace values (exploratory)"
@@ -331,7 +332,6 @@ program define ctools, rclass
     di as text "  {help cdestring:cdestring}    String to numeric"
     di as text "  {help cwinsor:cwinsor}      Winsorize variables"
     di as text "  {help crangestat:crangestat}   Range statistics"
-    di as text ""
     di as text "  {help cinterpolate:cinterpolate} Linear and cubic interpolation"
     di as text "  {help ctsfill:ctsfill}      Fill in gaps in time series"
     di as text "  {help csplit:csplit}       Split strings into fields"
@@ -413,7 +413,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

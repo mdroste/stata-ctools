@@ -3,220 +3,175 @@
 *! original: Stata's replace (built in)
 *! original: see help creplace for details
 program define creplace, byable(onecall)
-    * Avoid parsing and loader work below the measured four-thread crossover.
-    * Evaluate _caller() before setting this program's implementation version.
-    if _N < 500000 & !_by() {
-        version `=_caller()': replace `0'
+    * Too few observations for C to pay: before anything else, so that the many
+    * statements on small datasets lose nothing. (CTOOLS_creplace_min: validation
+    * hook, the smallest size for C.)
+    if _N < 10000 & "$CTOOLS_creplace_min" == "" & !_by() {
+        version `=_caller()': replace `macval(0)'
         exit
     }
+    * Evaluate _caller() before setting this program's implementation version.
     local caller = _caller()
     version 14.1
-    if _by() {
-        version `caller': by `_byvars'`_byrc0': replace `0'
+    local by
+    if _by() local by "by `_byvars'`_byrc0':"
+    if "$CTOOLS_creplace_min" != "" global CTOOLS_creplace_used replace
+    if `caller' < 14.1 | _N > 2147483647 | _N < 10000 & "$CTOOLS_creplace_min" == "" {
+        version `caller': `by' replace `macval(0)'
         exit
     }
-    * Small datasets cannot amortize parsing and plugin dispatch. Preserve the
-    * caller's version for every native path, including future replace syntax.
-    if _N > 2147483647 | `caller' < 14.1 {
-        version `caller': replace `0'
-        exit
-    }
-    local original `"`0'"'
-    gettoken target rest : 0, parse(" =") quotes
-    gettoken equals rest : rest, parse(" =")
-    if !regexm(`"`target'"', "^[A-Za-z_][A-Za-z_0-9]*$") {
-        version `caller': replace `original'
-        exit
-    }
-    capture confirm variable `target'
-    if _rc | `"`equals'"' != "=" {
-        version `caller': replace `original'
-        exit
-    }
-    unab target : `target'
-    if `: word count `target'' != 1 {
-        version `caller': replace `original'
-        exit
-    }
-    * SPI stores into read-only frame aliases can succeed without writing.
-    * Keep native validation and messages; aliases used only as inputs are fine.
-    if c(stata_version) >= 18 {
-        local __cr_alias : isalias `target'
-        if `__cr_alias' {
-            version `caller': replace `original'
+    * The size crossover follows what replace itself costs. It works through
+    * integer and string targets one row at a time (20-40 ns), so C pays from
+    * 10,000 observations; through floats and doubles with all its processors, so
+    * C pays from 50,000 with a condition or function (20,000 with by), from
+    * 150,000 for plain arithmetic.
+    if _N < cond("`by'" != "", 20000, 50000) & "$CTOOLS_creplace_min" == "" {
+        gettoken target : 0, parse(" =")
+        capture local type : type `target'
+        if inlist("`type'", "float", "double") {
+            version `caller': `by' replace `macval(0)'
             exit
         }
     }
-    local sorted : sortedby
-    if `: list target in sorted' {
-        version `caller': replace `original'
-        exit
-    }
-    local 0 `"`rest'"'
-    capture syntax anything(equalok) [if] [in] [, NOPromote]
-    if _rc {
-        version `caller': replace `original'
-        exit
-    }
-    local __cr_expr `"`anything'"'
-    local __cr_if = substr(`"`if'"', 4, .)
-    local __cr_type : type `target'
-    * Double targets amortize dispatch at 1M; float, integer and strings at 500k.
-    local minrange = cond("`__cr_type'" == "double", 1000000, 500000)
-    if _N < `minrange' {
-        version `caller': replace `original'
-        exit
-    }
-    * Avoid plugin setup for small in-ranges, strL, promotions, and syntax
-    * outside the C grammar. Stata has already validated the in qualifier.
-    if `"`in'"' != "" {
-        local range = substr("`in'", 4, .)
-        gettoken first last : range, parse("/")
-        local last = substr("`last'", 2, .)
-        if "`last'" == "" local last "`first'"
-        foreach bound in first last {
-            if "``bound''" == "f" local `bound' 1
-            else if "``bound''" == "l" local `bound' = _N
-            else local `bound' = real("``bound''")
-            if ``bound'' < 0 local `bound' = _N + ``bound'' + 1
-        }
-        if missing(`first', `last') | `last' - `first' + 1 < `minrange' {
-            version `caller': replace `original'
-            exit
-        }
-    }
-    local numeric = substr("`__cr_type'", 1, 3) != "str"
-    if "`__cr_type'" == "strL" | (`numeric' & !inlist("`__cr_type'", "double", "float") & ///
-        !ustrregexm(`"`__cr_expr'"', "^[ ]*-?(([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?|\.[a-z]?)[ ]*$")) {
-        version `caller': replace `original'
-        exit
-    }
-    local scan `"`__cr_if'"'
-    if `numeric' local scan `"`__cr_expr' `__cr_if'"'
-    if strpos(`"`scan'"', "[") | strpos(`"`scan'"', char(34)) | strlen(`"`scan'"') > 8000 {
-        version `caller': replace `original'
-        exit
-    }
-    if strpos(`"`scan'"', "(") {
-        local check = ustrregexra(`"`scan'"', "\b(abs|sqrt|floor|ceil|int|sign|missing|min|max|inrange|cond)[ ]*(?=\()", " ")
-        if ustrregexm(`"`check'"', "[A-Za-z_][A-Za-z_0-9]*[ ]*\(") {
-            version `caller': replace `original'
-            exit
-        }
-    }
-    * Stata parses each decimal/exponent literal once. The plugin reads these
-    * temporary scalars exactly, avoiding a competing decimal-to-binary parser.
-    * Match whole numeric tokens only, never digits embedded in variable names.
-    local __cr_scalars ""
-    local __cr_literals ""
-    local unsupported 0
-    local fields "__cr_if"
-    if `numeric' local fields "__cr_expr __cr_if"
-    foreach field of local fields {
-        local rest `"``field''"'
-        if `"`rest'"' == "" continue
-        local rewritten ""
-        while ustrregexm(`"`rest'"', "^(.*?)(?<![A-Za-z_0-9.])([0-9]+\.[0-9]*(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+|[0-9]{16,})(?![A-Za-z_0-9.])(.*)$") {
-            local before = ustrregexs(1)
-            local number = ustrregexs(2)
-            local rest = ustrregexs(3)
-            local replacement "`number'"
-            if strpos("`number'", ".") | strpos(lower("`number'"), "e") | strlen("`number'") > 15 {
-                local pos : list posof "`number'" in __cr_literals
-                if !`pos' {
-                    tempname literal
-                    capture version `caller': scalar `literal' = `number'
-                    if _rc {
-                        local unsupported 1
-                        continue, break
-                    }
-                    local __cr_scalars `__cr_scalars' `literal'
-                    local __cr_literals `__cr_literals' `number'
-                    local replacement "`literal'"
-                }
-                else local replacement : word `pos' of `__cr_scalars'
-            }
-            local rewritten `"`rewritten'`before'`replacement'"'
-        }
-        local `field' `"`rewritten'`rest'"'
-        if `unsupported' continue, break
-    }
-    if `unsupported' {
-        version `caller': replace `original'
-        exit
-    }
-    local scan `"`__cr_if'"'
-    if `numeric' local scan `"`__cr_expr' `__cr_if'"'
-    if strpos(`"`scan'"', "(") {
-        local scan = ustrregexra(`"`scan'"', "\b(abs|sqrt|floor|ceil|int|sign|missing|min|max|inrange|cond)[ ]*(?=\()", " ")
-    }
-    * Pass only the target and referenced columns. Plugin setup can otherwise
-    * cost a full scan of unrelated columns on wide data.
-    local scan = ustrregexra(`"`scan'"', "\.[a-z]?", " ")
-    local tokens = ustrregexra(`"`scan'"', "[^A-Za-z_0-9]", " ")
-    local tokens : list uniq tokens
-    local __cr_vars `target'
-    local unsupported 0
-    foreach token of local tokens {
-        if !regexm("`token'", "^[0-9]") & !inlist("`token'", "_n", "_N") & !`: list token in __cr_scalars' {
-            capture confirm numeric variable `token', exact
-            if _rc {
-                local unsupported 1
-                continue, break
-            }
-            local __cr_vars `__cr_vars' `token'
-        }
-    }
-    if `unsupported' {
-        version `caller': replace `original'
-        exit
-    }
-    local __cr_vars : list uniq __cr_vars
-    if strlen(`"`__cr_expr'"') > 8000 | strlen(`"`__cr_if'"') > 8000 | strlen(`"`__cr_vars'"') > 8000 {
-        version `caller': replace `original'
-        exit
-    }
-    local __cr_target : list posof "`target'" in __cr_vars
-    local __cr_done 0
-    local __cr_changes 0
-    local __cr_missing 0
-    * No marksample, temporary columns, preserve, recast or extra data scans.
-    * The C recognizer refuses unsupported syntax before its first write.
-    * A loaded plugin can verify its identity without repeating path discovery.
-    * Missing or incompatible plugins still use the shared loader diagnostics.
-    * Stamped with the loader from config/release.json by sync_release.py.
-    local __ado_protocol "8"
-    capture plugin call ctools_plugin, "version"
+    * The statement's string literals can hold a dollar sign or left quote, which
+    * would be expanded again: the plugin reads local 0 itself, and replace gets
+    * it through macval().
+    * One plugin call splits the statement, lists its names and literals and
+    * identifies the plugin; it reads local 0.
+    local __cr_ok
+    local __ado_protocol "9"
+    capture plugin call ctools_plugin, "creplace scan"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
+        capture plugin call ctools_plugin, "creplace scan"
     }
-    local __cr_partial 0
-    * SPI stores do not set c(changed); mark it as replace does, also after a
-    * write-phase error that may have left some rows updated.
-    nobreak {
-        capture noisily plugin call ctools_plugin `__cr_vars' `in', "creplace"
-        local __cr_rc = _rc
-        if `__cr_changes' > 0 | "`__cr_partial'" == "1" {
-            mata: st_updata(1)
-        }
-    }
-    if `__cr_rc' {
-        exit `__cr_rc'
-    }
-    if !`__cr_done' {
-        version `caller': replace `original'
+    if "`__cr_ok'" == "" | ("`__cr_noby'" != "" & "`by'" != "") {
+        version `caller': `by' replace `macval(0)'
         exit
     }
-    local plural = cond(`__cr_changes' == 1, "", "s")
-    local count : display %12.0gc `__cr_changes'
-    local count = strtrim("`count'")
-    local suffix ""
-    if `__cr_missing' {
-        local missing : display %12.0gc `__cr_missing'
-        local missing = strtrim("`missing'")
-        local suffix ", `missing' to missing"
+    capture local type : type `__cr_target'
+    local minimum = cond(inlist("`type'", "float", "double"), cond("`by'" != "", 20000, ///
+        cond("`__cr_class'" == "plain", 150000, 50000)), 10000)
+    if "$CTOOLS_creplace_min" != "" local minimum $CTOOLS_creplace_min
+    if `__cr_rows' < `minimum' {
+        version `caller': `by' replace `macval(0)'
+        exit
     }
-    di as text "(`count' real change`plural' made`suffix')"
+    capture confirm variable `__cr_target' `__cr_names', exact
+    if _rc {
+        * An abbreviated target, or names of scalars. Variables come first, also
+        * abbreviated ones, which the plugin does not resolve.
+        capture unab __cr_target : `__cr_target', max(1)
+        local ok = !_rc
+        local names
+        foreach v of local __cr_names {
+            capture confirm variable `v', exact
+            if !_rc local names `names' `v'
+            else {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else local ok 0
+                if _rc local ok 0
+                local __cr_scalars `__cr_scalars' `v'
+            }
+        }
+        if !`ok' {
+            version `caller': `by' replace `macval(0)'
+            exit
+        }
+        local __cr_names `names'
+    }
+    local target `__cr_target'
+    local type : type `target'
+    local sorted : sortedby
+    local native = "`type'" == "strL" | ("`by'" != "" & `: list target in _byvars')
+    if c(stata_version) >= 18 {
+        if `: isalias `target'' local native 1
+    }
+    if `native' {
+        version `caller': `by' replace `macval(0)'
+        exit
+    }
+    * Stata parses each literal once, into a temporary scalar the plugin reads.
+    local __cg_scalars
+    foreach literal of local __cg_literals {
+        tempname s
+        capture version `caller': scalar `s' = `literal'
+        if _rc {
+            version `caller': `by' replace `macval(0)'
+            exit
+        }
+        local __cg_scalars `__cg_scalars' `s'
+    }
+    local __cg_scalars `__cg_scalars' `__cr_scalars'
+    local __cg_vars : list target | __cr_names
+    local __cg_bypos
+    if "`by'" != "" {
+        local __cg_vars : list __cg_vars | _byvars
+        foreach v of local _byvars {
+            local __cg_bypos `__cg_bypos' `: list posof "`v'" in __cg_vars'
+        }
+    }
+    * replace's own results: no fast versions of exp(), ln() and the like
+    local __cg_exact 1
+    local __cg_type auto
+    local __ctools_strw
+    if substr("`type'", 1, 3) == "str" _creplace_widths `__cg_vars'
+    local __cr_done 0
+    local __cr_changes 0
+    local __cr_partial
+    * SPI stores do not set c(changed) or clear the sort marker: do both as
+    * replace does, also after a write error that may have left rows updated.
+    nobreak {
+        capture noisily plugin call ctools_plugin `__cg_vars', "creplace run `type'"
+        local rc = _rc
+        if `__cr_changes' > 0 | "`__cr_partial'" == "1" {
+            mata: st_updata(1)
+            if `: list target in sorted' _creplace_unsort `target'
+        }
+    }
+    if `rc' exit `rc'
+    if !`__cr_done' {
+        version `caller': `by' replace `macval(0)'
+        exit
+    }
+    if "$CTOOLS_creplace_min" != "" global CTOOLS_creplace_used c
+    * replace writes the counts of a float or double without commas under by
+    local fmt = cond("`by'" != "" & inlist("`type'", "float", "double"), "%12.0f", "%12.0gc")
+    local count : display `fmt' `__cr_changes'
+    local count = strtrim("`count'")
+    local plural = cond(`__cr_changes' == 1, "", "s")
+    if `__cr_missing' {
+        local missing : display `fmt' `__cr_missing'
+        local missing ", `=strtrim("`missing'")' to missing"
+    }
+    di as text "(`count' real change`plural' made`missing')"
+end
+
+* String widths of the variables, for the longest result an expression can give.
+program define _creplace_widths
+    version 14.1
+    local widths
+    foreach v of local 0 {
+        local t : type `v'
+        local widths "`widths'`sep'`=cond(substr("`t'", 1, 3) == "str" & "`t'" != "strL", substr("`t'", 4, .), "0")'"
+        local sep ,
+    }
+    c_local __ctools_strw "`widths'"
+end
+
+* The target is a key the data are sorted by and has changed: change its first
+* value and put it back with replace itself, which cuts the marker to the
+* keys before the target, as replacing the whole variable does.
+program define _creplace_unsort
+    version 14.1
+    args v
+    tempname s
+    scalar `s' = `v'[1]
+    capture confirm string variable `v'
+    if _rc quietly replace `v' = cond(missing(`v'), 0, .) in 1
+    else quietly replace `v' = cond(`v' == "", "b", "") in 1
+    quietly replace `v' = `s' in 1
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
@@ -271,7 +226,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

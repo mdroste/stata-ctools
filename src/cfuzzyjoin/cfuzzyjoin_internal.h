@@ -180,7 +180,6 @@ stata_retcode cfj_load(ctools_filtered_data *fd, int first, int count, int flags
 void cfj_say(const char *fmt, ...);
 /* Text of option name(...) in args, or "" */
 int cfj_opt_text(const char *args, const char *name, char *out, size_t size);
-int cfj_opt_double(const char *args, const char *name, double *out);
 int cfj_opt_int(const char *args, const char *name, int *out);
 int cfj_flag(const char *args, const char *word);
 /* Numeric stores and reads through Stata's checked callbacks: the unchecked

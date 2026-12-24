@@ -177,5 +177,15 @@ capture noisily {
 }
 if _rc test_fail "unknown parselocale() fails as native" "r(`=_rc')"
 else test_pass "unknown parselocale() fails as native"
+capture noisily {
+    sysuse auto, clear
+    export delimited make price using "`dir'/threads.csv", replace
+    foreach n in -1 257 {
+        capture cimport delimited using "`dir'/threads.csv", clear threads(`n')
+        assert _rc==198
+    }
+}
+if _rc test_fail "threads() outside 1 to 256" "r(`=_rc')"
+else test_pass "threads() outside 1 to 256"
 print_summary "cimport reference options"
 global CTOOLS_TEST_COMPLETE "checks"

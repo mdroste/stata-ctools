@@ -6,8 +6,8 @@
  *
  * Usage:
  *   - Change CTOOLS_UNROLL_K to experiment with different unroll factors
- *   - Use CTOOLS_DOT_PRODUCT() for standard dot products
- *   - Use CTOOLS_REDUCE_SUM() for custom reduction operations
+ *   - Accumulate with CTOOLS_ACCUM_DOT() and the like, then add the partial
+ *     sums with CTOOLS_TREE_REDUCE()
  *
  * Part of the ctools Stata plugin suite.
  */

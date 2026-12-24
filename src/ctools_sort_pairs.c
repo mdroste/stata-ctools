@@ -2,7 +2,6 @@
  * ctools_sort_pairs.c
  * Parallel LSD Radix Sort for order pairs
  *
- * Extracted from cmerge_radix_sort.c for code reuse.
  * O(n) stable sort optimized for bounded integer keys with parallel execution.
  * Uses 4 passes of 8-bit radix sort (sufficient for Stata's 2^31 obs limit).
  */

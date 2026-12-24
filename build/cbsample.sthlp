@@ -30,7 +30,7 @@
 {synopt:{opt cl:uster(varlist)}}variables identifying resampling clusters{p_end}
 {synopt:{opt str:ata(varlist)}}variables identifying strata{p_end}
 {synopt:{opt id:cluster(newvar)}}identify each cluster draw in a new or overwritten variable. Requires {opt cluster()}{p_end}
-{synopt:{opt weight(varname)}}store bootstrap weights instead of resampling{p_end}
+{synopt:{opt w:eight(varname)}}store bootstrap weights instead of resampling{p_end}
 {synoptline}
 {syntab:Advanced}
 {synopt:{opt compat(bsample)}}use bsample for its exact draws, multiplicities, ordering and subsequent RNG state{p_end}
@@ -152,25 +152,26 @@ On nonempty data, a selection with no eligible observations gives error
 zero observations, or sets every draw count to zero with {opt weight()}.
 
 {phang}
-{opt weight(varname)} leaves the rows without a final sort on the plugin
-path. {cmd:bsample} can reorder them. Without {opt weight()}, {cmd:cbsample}
-drops zero counts and expands the rest. With {opt idcluster()} it also sorts
-the copies as described above.
-
-{phang}
 {opt weight(varname)} overwrites an existing numeric variable with bootstrap
 frequency weights. Create it first with {cmd:generate double bsweight = 0}.
 When this option is specified, all observations are kept and the weight
 variable indicates how many times each observation was selected (0 if not
 selected). Storing draw counts uses less memory than creating copies of the
-sampled observations.
+sampled observations. The observations keep their order; {cmd:bsample} can
+reorder them.
+
+{pmore}
+Without {opt weight()}, {cmd:cbsample} drops the observations not drawn and adds
+the repeated copies after the last observation, so the data are not sorted
+afterwards. With {opt idcluster()} it sorts them as described above.
 
 {dlgtab:Advanced}
 
 {phang}
 {opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
-The plugin can prepare the data in parallel but draws the sample on one thread.
+Reading, sorting and writing the data run in parallel; the draw itself uses one
+thread.
 
 {phang}
 {opt compat(bsample)} runs {cmd:bsample} under the caller's version before drawing any random
@@ -192,6 +193,10 @@ the sample is complete. If an error occurs while the sample is being expanded
 (for example, because memory runs out), the data are left partly sampled, and
 an existing {opt idcluster()} variable has already been replaced. Use
 {helpb preserve} first if you cannot reload the data.
+
+{pstd}
+A number of draws given as an expression, such as {cmd:_N/2}, is evaluated on a
+preserved copy of the data. Give a number to avoid the copy.
 
 
 {marker examples}{...}
@@ -254,8 +259,9 @@ an existing {opt idcluster()} variable has already been replaced. Use
 {synopt:{cmd:_cbsample_total_weight}}sum of draw counts across observations; size of the expanded sample{p_end}
 {synopt:{cmd:_cbsample_nobs}}number of eligible observations{p_end}
 {synopt:{cmd:_cbsample_threads}}threads used for the draw (1){p_end}
-{synopt:{cmd:_cbsample_nclusters}}number of clusters (if {opt cluster()} specified){p_end}
-{synopt:{cmd:_cbsample_nstrata}}number of strata (if {opt strata()} specified){p_end}
+{synopt:{cmd:_cbsample_nclusters}}number of sampling units: clusters, or eligible observations without {opt cluster()}{p_end}
+{synopt:{cmd:_cbsample_nstrata}}number of strata (1 without {opt strata()}){p_end}
+{synopt:{cmd:_cbsample_time_}{it:phase}}seconds in the plugin; {it:phase} is {cmd:load}, {cmd:sort}, {cmd:sample}, {cmd:store}, or {cmd:total}{p_end}
 
 
 {marker author}{...}

@@ -2,57 +2,88 @@
 
 [Developer guide](README.md) · [Style](STYLE.md)
 
-- [Interpolation, splitting, and interval joins](#interpolation-splitting-and-interval-joins)
-- [Geodetic nearest neighbors and distances (cgeonear)](#geodetic-nearest-neighbors-and-distances-cgeonear)
-- [SQL through DuckDB (csql)](#sql-through-duckdb-csql)
-- [Counting values and transforming fixed effects](#counting-values-and-transforming-fixed-effects)
-- [Reshaping](#reshaping)
-- [Results by group (cstatsby)](#results-by-group-cstatsby)
-- [Appending (cappend)](#appending-cappend)
+This page explains commands whose design is not clear from one source file. The
+table shows where each command is described and which source header to read
+first.
+
+| Command | Described in | Read first |
+|---------|--------------|------------|
+| `cappend` | [Appending](#appending-cappend) | `src/cappend/cappend_impl.c` |
+| `cbinscatter` | [HDFE solvers](REGRESSION.md#hdfe-solvers) (`absorb()`), [Recovery](RECOVERY.md) | `src/cbinscatter/cbinscatter_bins.h`, `cbinscatter_resid.h` |
+| `ccollapse` | [Recovery](RECOVERY.md) | `src/ccollapse/ccollapse_impl.h`: its two calls |
+| `cdistinct`, `chdfe` | [Counting values and transforming fixed effects](#counting-values-and-transforming-fixed-effects) | |
+| `cegen` | | `src/cegen/cegen_impl.h`: its calls |
+| `cencode`, `cdecode`, `cdestring` | [Recovery](RECOVERY.md) | `src/<command>/<command>_impl.c`: algorithm and argument format |
+| `cfuzzyjoin` | [Recovery](RECOVERY.md) | `src/cfuzzyjoin/cfuzzyjoin_impl.h`: its calls; `cfuzzyjoin_match.c`, `cfuzzyjoin_link.c`, `cfuzzyjoin_group.c` |
+| `cgenerate`, `creplace` | [Performance](PERFORMANCE.md) | `src/ctools_expr.h`, `src/cgenerate/cgenerate_impl.h` |
+| `cgeonear` | [Geodetic nearest neighbors](#geodetic-nearest-neighbors-and-distances-cgeonear) | |
+| `cimport`, `cexport` | [DTA writer](DTA_WRITER.md), [Recovery](RECOVERY.md), [file-format notes](../IO_PARITY.md) | `src/cimport/cimport_impl.c`, `src/cexport/cexport_impl.c`; other formats in `src/io/` and `src/formats/` |
+| `cineq` | | `src/cineq/cineq_impl.h`: its five calls |
+| `cinterpolate`, `crangejoin`, `csplit` | [Interpolation, splitting, and interval joins](#interpolation-splitting-and-interval-joins) | |
+| `cjoinby`, `cmerge` | [Runtime](RUNTIME.md), [Recovery](RECOVERY.md) | `src/cjoinby/cjoinby_impl.c`, `src/cmerge/cmerge_impl.c`: their calls |
+| `cpsmatch` | [Recovery](RECOVERY.md) | `src/cpsmatch/cpsmatch_impl.c`: `psmatch2`'s matching order |
+| `crangestat` | [Recovery](RECOVERY.md) | `src/crangestat/crangestat_impl.h` |
+| `creghdfe`, `civreghdfe`, `cppmlhdfe`, `cqreg`, `cregress`, `clogistic`, `cprobit` | [Regression internals](REGRESSION.md) | |
+| `creshape` | [Reshaping](#reshaping) | |
+| `csample`, `cbsample` | [Recovery](RECOVERY.md) | `src/csample/csample_impl.c`, `src/cbsample/cbsample_impl.c` |
+| `csort` | [Runtime](RUNTIME.md), [Recovery](RECOVERY.md) | `src/csort/csort_impl.c`, `csort_stream.h` |
+| `csql` | [SQL through DuckDB](#sql-through-duckdb-csql) | |
+| `cstatsby` | [Results by group](#results-by-group-cstatsby) | |
+| `csummarize` | [Summary statistics](#summary-statistics-csummarize) | |
+| `ctsfill` | [Filling gaps](#filling-gaps-ctsfill) | |
+| `cwinsor` | [Recovery](RECOVERY.md) | `src/cwinsor/cwinsor_impl.c`: `percentile_position()` has one rule for `by()` and another without it |
+
+The short names `cgen`, `creg`, `csu`, `csum` and `csumm` pass their arguments on
+to the full command. A command's Stata tests are in
+`tests/stata/commands/<command>/`; C tests are in `tests/c/`. The generated
+[command inventory](COMMAND_INVENTORY.md) lists the plugin's commands with their
+cleanup functions, and `ctools_command_begin()` in `src/ctools_runtime.c` says
+which calls may follow each other.
 
 ## Interpolation, splitting, and interval joins
 
-`cinterpolate` sorts observation indices once, preserving the order of ties, then
-scans each group. Linear mode preserves `ipolate` arithmetic and optional
-endpoint extrapolation. Cubic mode averages ties, maintains a rolling window
-of four distinct anchors, and evaluates a Lagrange polynomial only in the
-middle interval. Gaps without two anchors on each side remain missing;
-`cubic epolate` is rejected. Ratio products avoid cubing large x differences.
-The cubic scan needs only four anchor indices per worker, with no extra
-per-observation allocation. `tests/stata/commands/cinterpolate/parity.do` checks known
-polynomials, edge cases, grouped results, and SSC `cipolate` comparisons on
-unique x values (install SSC `cipolate` to run these comparisons). `csplit`
-first determines output sizes, then writes temporary variables. `crangejoin` keeps the using columns, finds matches, checks output
-counts and writes the expanded dataset. `csplit` and `crangejoin` register
-cleanup functions with `ctools_runtime` because they make multiple plugin calls;
-their ado wrappers clear retained data after errors.
+`cinterpolate` sorts observation indices once, keeping the order of ties, then
+scans each group. Linear mode keeps `ipolate`'s arithmetic and its optional
+extrapolation beyond the end points. Cubic mode averages ties, keeps a rolling
+window of four distinct x values and evaluates a Lagrange polynomial in the
+middle interval only. It multiplies ratios, so large differences in x are never
+cubed. Gaps without two x values on each side stay missing, and `cubic epolate`
+is rejected. `cubic compat(cipolate)` runs the installed SSC `cipolate`, which
+can take a duplicated x value twice and then returns a missing value.
 
-All three command tests run under pytest. Tests of `crangejoin`
-against SSC `rangejoin` require version 1.1.3 and `rangestat`. Using `crangejoin`
-itself requires neither package. Run
-`pytest -k test_split_tokens_native` to test the C
-functions with UndefinedBehaviorSanitizer and simulate each allocation failure.
-Set `CTOOLS_SANITIZERS=address,undefined` to add AddressSanitizer; Linux CI uses
-both. `benchmarks/commands.do` measures complete
-commands and compares their results.
+`csplit` calls the plugin twice: `scan` finds the number and widths of the parts,
+and `write` fills temporary variables. `crangejoin` calls it three times: `using`
+keeps the using columns, `prepare` finds the matches and checks the size of the
+result, and `write` writes the joined dataset. The plugin keeps a copy of the
+master until `clear`; `rollback` writes it back after a failure. See
+[Recovery](RECOVERY.md) and [Runtime](RUNTIME.md).
 
-The shared stable-sort function uses radix sorting for large numeric inputs,
-parallel merge sorting for string or mixed inputs, and skips sorting data already
-in order. It preserves extended missing values and the order of ties. Check it
-with `pytest -k test_order_parallel`. On macOS, set
-`CTOOLS_LIBOMP_PREFIX` to the OpenMP installation directory; Linux uses
-`-fopenmp`.
+`cinterpolate` and `crangejoin` sort with `ctools_order_stable()`
+(`src/ctools_order.h`), which skips data already in order, uses a radix sort for
+large numeric keys and a parallel merge sort for strings or mixed keys, and
+preserves extended missing values and the order of ties.
 
-`pytest -k test_split_tokens_native` checks in-place
-string storage, using test substitutes for SPI and allocation functions. It also
-accepts `CTOOLS_SANITIZERS`. The command's tests under `tests/stata/commands/`
-compare results with the original Stata or community commands; run it through
-`pytest tests/stata` to capture errors.
+The tests compare the commands with `ipolate`, `split`, SSC `cipolate` and SSC
+`rangejoin` 1.1.3, which needs `rangestat`. The commands themselves need none of
+the SSC packages. Two C tests cover the shared code:
 
-For repeated timings, use `python3 benchmarks/bench.py commands` and
-`python3 benchmarks/bench.py summarize-commands`.
-They run saved baseline and candidate plugins in separate processes and use a
-clock that cannot jump backward.
+- `pytest -k test_split_tokens_native` checks in-place string storage with
+  UndefinedBehaviorSanitizer and fails each allocation in turn.
+  `CTOOLS_SANITIZERS=address,undefined` adds AddressSanitizer, as Linux CI does.
+- `pytest -k test_order_parallel` checks the stable sort.
+
+To time `cinterpolate`, `csplit` and `crangejoin` in two saved builds (folders
+that hold a build's plugin and ado files):
+
+```sh
+python3 benchmarks/bench.py commands --baseline <build A> --candidate <build B> \
+    --output temp/commands --run
+```
+
+This runs the builds in separate Stata processes in the order A, B, B, A, with a
+clock that cannot jump backward, and writes `temp/commands/timings.csv`. Without
+`--run` it prints the Stata commands instead; after running them, use
+`python3 benchmarks/bench.py summarize-commands temp/commands --csv temp/commands/timings.csv`.
 
 ## Geodetic nearest neighbors and distances (cgeonear)
 
@@ -82,10 +113,15 @@ when it is given four coordinates. The wrapper picks the form with one
   with that many observations. The ado sorts it by baseid, distance and nborid
   while it has 0 observations, so that `set obs` keeps the sort marker.
 
-`clear` frees what is held, and the runtime rejects calls out of order. Base locations come
-first so that `geonear`'s errors come in its order (base data, then the file,
-then the neighbor data, then r(2001)). The distance form keeps nothing
-between calls; its scalars and macros are named `__cgeonear_d*` and
+In wide form, a result variable that exists already is kept, as `geonear`'s merge
+keeps it: the plugin fills a temporary variable in its place, and `r(skipped)`
+lists the names. `compat(geonear)` runs the installed `geonear`, which also
+accepts `strL` neighbor identifiers.
+
+`clear` frees what is held, and the runtime rejects calls out of order. Base
+locations come first so that `geonear`'s errors come in its order (base data,
+then the file, then the neighbor data, then r(2001)). The distance form keeps
+nothing between calls; its scalars and macros are named `__cgeonear_d*` and
 `cgeonear_d*`.
 
 **Distances to the last digit.** The kernels repeat `geonear`'s and
@@ -114,7 +150,8 @@ distances) or at its earth-centred position in km (the ellipsoid). A chord is
 never longer than the surface path between its ends, so a chord bound from the
 k-th nearest exact distance found so far keeps every neighbor that can still
 be nearer. The bound (`chord_bound2()`) has margins for rounding and for
-Vincenty's sub-millimetre error, and nothing is pruned beyond 15,000 km.
+Vincenty's sub-millimetre error. On the ellipsoid nothing is pruned beyond
+15,000 km, because Vincenty's formula is less exact near antipodes.
 Points that pass the bound get their exact distance; candidates are ranked by
 exact distance, then by location number (the rank of the identifier). The
 result equals a comparison of every base with every neighbor, and so equals
@@ -135,10 +172,12 @@ brute force (the same exact distances, every neighbor) for both models and
 forms, `nearcount()`, `within()` (also 0), `limit()`, `ignoreself`,
 co-located points, grids with many equal distances, the poles and the date
 line, trees built in parallel and one or four threads, and pins the kernels
-to `geodist`'s results. `tests/stata/commands/cgeonear/` compares the two
-forms with `geonear` and `geodist` in its cases `cgeonear` and
-`cgeonear_dist` (results, metadata, sort order, return codes, `e(sample)`,
-messages); `tests/options.py` has a differential case for every option.
+to `geodist`'s results. In `tests/stata/commands/cgeonear/`, `parity.do`
+compares the nearest-neighbor form with `geonear` and `distance.do` the
+distance form with `geodist` (results, metadata, sort order, return codes,
+`e(sample)`, messages). The other files cover existing outputs, long metadata,
+diagnostics and `strL` identifiers. `tests/options.py` has a differential case
+for every option.
 
 ## SQL through DuckDB (csql)
 
@@ -170,6 +209,12 @@ closes the session first (its handles belong to the old library's functions).
 - **Execution.** Statements run as pending results: the Stata thread executes
   DuckDB tasks one at a time and, between them, polls Break
   (`ctools_cancel_requested`, then `duckdb_interrupt`) and serves strL reads.
+  DuckDB clears an interrupt when a statement starts, so it is repeated at
+  every poll until the statement ends, and no statement starts after a Break.
+  A stopped scan reports an error, because an empty chunk would end its table
+  and let the statement commit the rows read so far. The set-up statements of
+  a call run without polls: one stopped halfway would leave a view or a
+  setting undone.
 - **Tables.** `__csql_stata()` (the data in memory, `csql_stata_scan.c`) and
   `read_dta()` with a replacement scan for `FROM 'file.dta'`
   (`csql_dta_scan.c`, formats 113–119, either byte order, file mapped into
@@ -184,7 +229,7 @@ closes the session first (its handles belong to the old library's functions).
   reads a scan, the scan decodes 32 chunks ahead on a private
   `ctools_persistent_pool` (created by the call, destroyed when it ends);
   OpenMP is not used on DuckDB's threads, whose thread teams would outlive
-  the call. This made a filtered 20M-row `.dta` read 4–5 times faster.
+  the call.
   Strings from a mapped `.dta` point into the mapping, which outlives the query.
 - **Results.** Loads and `.dta` files use a materialized result, read chunk by
   chunk through `duckdb_result_get_chunk` so that DuckDB's copy is the only one;
@@ -192,7 +237,10 @@ closes the session first (its handles belong to the old library's functions).
   column (integer range, longest string, NUL bytes) and fixes the Stata type,
   then `ctools_dta_write`'s producer interface pulls row groups of chunks on its
   worker threads (`csql_result.c`), and the ado runs `use`. Parquet, CSV and
-  JSON results go through `COPY (<last statement>) TO ...`. Columns of types
+  JSON results go through `COPY (<last statement>) TO ...`. The file is
+  published through a temporary (`ctools_output`) once the statement has ended
+  without a Break, since `COPY` moves its own file into place before a Break in
+  its last task is seen. Columns of types
   csql does not store are cast to `VARCHAR` by wrapping the last statement,
   which `csql_sql_last_statement` finds with the parser's quoting rules.
 - **Metadata.** A result column takes the variable label, format and value
@@ -219,7 +267,6 @@ closes the session first (its handles belong to the old library's functions).
   catalog (the SPI reads only the current frame); `frames.<current frame>` is
   a view of `__csql_stata()`. The run drops the copies when it ends, and
   `csql discard` drops them after an error in the ado.
-
 - **Selection.** `csql varlist if in` passes all variables, with `if` a
   marksample variable, to the plugin; `ctx->stata_cols` (the varlist) and
   `ctx->stata_obs` (the observations `SF_ifobs` selects) shape the table
@@ -257,8 +304,9 @@ closes the session first (its handles belong to the old library's functions).
   `enable_progress_bar`; the database config does not take it) every five
   seconds. `explain` runs `EXPLAIN ANALYZE` and lists the plan text.
 
-The tests are in `tests/stata/commands/csql/`; they are skipped where no DuckDB library is
-found (set `CSQL_DUCKDB` to the library file to run it).
+The tests in `tests/stata/commands/csql/` need a DuckDB library: install one with
+`csql, install`, or set the environment variable `CSQL_DUCKDB` to its file. They
+fail without one.
 
 ## Counting values and transforming fixed effects
 
@@ -299,10 +347,109 @@ Projection columns are processed in pools. The default calls
 effects, the symmetric Kaczmarz/conjugate-gradient iteration otherwise);
 `transform()` and `acceleration()` go through `partial_out_columns_options()`.
 
-Each call frees its C allocations before returning. Result variables are
-added only after all projections succeed. With `clear`, the original dataset is
-retained until the replacement dataset is ready. `tests/stata/commands/cdistinct/parity.do` and
-`tests/stata/commands/chdfe/parity.do` compare results with the reference commands and check outputs and error codes.
+Each call frees its C allocations before returning. Result variables are added
+only after all projections succeed. With `clear`, the original dataset is
+retained until the replacement dataset is ready.
+`tests/stata/commands/cdistinct/parity.do` and
+`tests/stata/commands/chdfe/parity.do` compare results with the reference
+commands and check outputs and error codes.
+
+## Summary statistics (csummarize)
+
+`csummarize` (`build/csummarize.ado`, `src/csummarize/`) computes every
+statistic of `summarize` in C. The ado parses the statement, returns `r()` and
+draws the output. `csu.ado`, `csum.ado` and `csumm.ado` pass their arguments
+on. There is no fallback to `summarize`.
+
+### Plugin calls
+
+| Call | Phase before | What it does | Phase after |
+|---|---|---|---|
+| `csummarize run ...` | — | Reads the data, computes the results, and stores the first `rows=` of them in the matrix the ado made; with `rows=1` the last one only | phase 1 |
+| `csummarize fetch from=# rows=#` | phase 1 | Stores later results in the matrix | phase 1 |
+| `csummarize clear` | — | Frees the results | freed |
+
+A result is a row of 8 statistics, 27 with `detail`, for each by-group and
+column. The ado asks for 400 rows at a time, because Stata limits the size of
+matrices, and for the last row alone when nothing is displayed (`c(noisily)`
+is 0). `src/csummarize/csummarize_impl.h` documents the arguments and the
+locals the plugin reads.
+
+### Computation
+
+One pass reads all variables, 256 rows at a time, in chunks of rows that the
+workers take as they finish. It evaluates the `if` condition
+(`src/ctools_expr.c`, always in exact mode), drops observations without
+weight, and adds up sums, weights and extremes. Deviations need the mean, so
+the values read are kept and a second pass over them adds up squares. At 1M
+observations of 10 doubles (Apple M4 Pro, 12 threads) the first pass took
+3.9 ms, most of it in the plugin interface's read function, and the
+second 0.5 ms. Reading the values from Stata again would double the first.
+
+`detail` runs two kinds of task side by side in its second pass:
+
+- **Moments** (`cs_moments`): one worker per column, because `summarize` adds
+  third and fourth powers in the order of the data in ordinary double
+  precision.
+- **Order statistics** (`src/csummarize/csummarize_order.c`): a sample gives up
+  to 127 splitters, most of them near the nine percentiles. Workers find the
+  bucket of every value and count the buckets, which locates every rank. Only
+  the buckets that hold a wanted rank, a few percent of the values, are collected and
+  selected from. The sample affects the time, not the result. Below
+  8,192 values one worker selects from a copy.
+
+### The same bits as summarize
+
+The header of `src/csummarize/csummarize_internal.h` gives the arithmetic. It
+was established by comparing candidate formulas with `summarize`'s results as
+`%21x` on random data: sums are double-double sums of terms rounded to double,
+`detail` groups the products differently from the plain call, and a weighted
+percentile treats a cumulative weight within 1e-7 of the total as equal to its
+target. When you change a kernel, keep the order of the operations. The number
+of running sums (`CS_LANES`) is the same for every vector width, and chunks
+depend on the data alone, so neither the CPU nor the number of threads changes
+a result.
+
+### The ado's part
+
+- **Condition.** From 5,000 observations, `_csummarize_scan` checks that the
+  condition's form suits the C grammar, and Stata turns its decimal literals
+  into scalars. Otherwise `_csummarize_mark` has Stata evaluate it into a
+  marker, under the by prefix, so that `_n` and subscripts count within groups.
+- **By-groups.** The program is `byable(onecall)`. The plugin finds the groups
+  (`src/ctools_bygroups.c`, shared with `cgenerate`) and computes all of them in
+  one call. The ado then runs a `byable(recall)` subprogram under the same
+  prefix, so Stata draws each group's header. With factor variables, whose
+  levels depend on the group, each group is a call of its own.
+- **Factor variables.** `fvexpand` names the terms with `set fvbase off`, as in
+  `summarize`: only `ib.` makes a base. `_csummarize_columns` describes each
+  term to the plugin as a product of variables and indicators, so no temporary
+  variable is created; time-series operators go through `tsrevar`. Stata's
+  `_ms_display` draws the row names. It shows value labels only for terms of
+  `e(b)`, so the ado holds the user's estimates and posts the terms while it
+  draws the table.
+- **Formats.** `_csummarize_format`, `_csummarize_cell` and
+  `_csummarize_count` hold `summarize`'s rules for display formats and for
+  counts too wide for their columns.
+
+### Files
+
+| File | Contents |
+|---|---|
+| `csummarize_impl.c` | The plugin calls, the first pass, variances, by-groups |
+| `csummarize_kernels.c`, `csummarize_kernels.inc` | The loops over the rows for 2 and 4 lanes |
+| `csummarize_order.c` | Percentiles, smallest and largest values |
+| `csummarize_internal.h` | The arithmetic and the types the parts share |
+
+### Validation
+
+`tests/stata/commands/csummarize/` compares every `r()` scalar with
+`summarize` bit for bit and the output line by line
+(`tests/stata/lib/csummarize_compare.do`). `test_csummarize_engine_native`
+(`tests/c/commands/csummarize_engine.c`) compares the engine with a reference
+that takes one value at a time, for several numbers of threads and vector
+widths, and pins a hash of all results; `test_csummarize_memory_native` fails
+every allocation in turn. `benchmarks/csummarize.do` times both commands.
 
 ## Reshaping
 
@@ -318,7 +465,7 @@ travel through a `.dta` file without observations.
 | `creshape plan long\|wide string=# report=# xilist=# maxvar=# verbose=#` | — | Stages every variable of every observation (`ctools_rowstage`), reads the request from the ado's locals (`__creshape_vars`, `_i`, `_j`, `_jv`, `_xij`, `_xi`, `_atwl`), checks it and plans the result; returns `__creshape_N`, `__creshape_k`, or `__creshape_fallback` when the ado must run `reshape` (strL, strings too wide to stage) | phase 1 |
 | `creshape schema` | phase 1 | Reads the template the ado saved (`__creshape_template`) and writes the result's description (`__creshape_schema`) | phase 2 |
 | `creshape store` | phase 2 | Fills the result, prints reshape's summary table, frees the staged copy | phase 3, nothing kept |
-| `creshape restore` | any phase | Writes the staged observations back in order (after the ado loaded the template and `set obs`) | freed |
+| `creshape restore` | phase 1 or 2 | Writes the staged observations back in order (after the ado loaded the template and `set obs`) | freed |
 | `creshape clear` | — | Frees everything | freed |
 
 Between `plan` and a successful `store` the staged copy is the only copy of
@@ -332,24 +479,36 @@ to the end.
 ### The ado's part
 
 ```stata
-unab __creshape_vars : *
-_ctools_strw `__creshape_vars'
-plugin call ctools_plugin `__creshape_vars', "creshape plan ..."
-drop in 1/l                                        // 1 ms on 2M x 34
+mata: _creshape_describe()                         // names and str# widths of all variables
+plugin call ctools_plugin *, "creshape plan ..."
+drop in 1/l
 save `"`__creshape_template'"', emptyok orphans    // the description; orphans keeps unattached labels
 plugin call ctools_plugin, "creshape schema"
-use `"`__creshape_schema'"', clear                 // 4 ms for 2,000 variables
-set obs `__creshape_N'                             // 0.04 s for 20M observations
+use `"`__creshape_schema'"', clear
+mata: st_local("__added", strofreal(_st_addobs(`__creshape_N', 1))); st_updata(1)
 plugin call ctools_plugin *, "creshape store"
 ```
 
+The second argument of `_st_addobs()` leaves the new observations unfilled,
+because the store writes every cell. If they cannot be added, `set obs` runs and
+gives its error message.
+
 The settings (`_dta[ReS_i]`, `_dta[ReS_j]`, `_dta[ReS_jv]`, `_dta[ReS_Xij]`,
 `_dta[ReS_atwl]`, `_dta[ReS_str]`, `_dta[Res_Xi]`) are reshape's own
-characteristics. The basic syntax sets them through `reshape clear`,
-`reshape i`, `reshape j` and `reshape xij`, as `reshape` does. Subcommands
+characteristics. For the basic syntax `_creshape_settings` writes them as
+`reshape clear`, `reshape i`, `reshape j` and `reshape xij` would, and calls these
+when their parser or error messages are needed (values listed in `j()`,
+`atwl()`, a `j` of the other kind). Subcommands
 that only declare, show or clear them are passed to `reshape`, as are data
-declared in Stata 10 syntax (`_dta[ReS_ver]` is `v.1`). The measurements above and below are from StataNow 19.5 MP on a
-Ryzen 9 9950X under Windows 11 (November 26, 2026).
+declared in Stata 10 syntax (`_dta[ReS_ver]` is `v.1`).
+
+`compat(reshape)` and datasets of more than 2,147,483,647 observations go to
+`reshape` before anything is parsed, so that it sees the settings unchanged. With
+an active `e(sample)` the wrapper holds the estimates and leaves the sample in the
+data as a temporary variable. The plugin stages it with the others and leaves it
+out of the result. After a failure it comes back with the original rows, and
+`reshape` finds it when the wrapper hands the data over
+([Recovery](RECOVERY.md)).
 
 ### Files
 
@@ -359,34 +518,36 @@ Ryzen 9 9950X under Windows 11 (November 26, 2026).
 | `creshape_names.c` | Names and `j` values as text (no Stata calls): `real()` of what a name can hold, numbers as Stata writes them in a macro, valid names, the name table |
 | `creshape_plan.c` | The request from the ado's locals; for `long`, the `j` values from the names, each stub's variables and their string/numeric agreement; the xi variables; the result's variable list with name checks |
 | `creshape_keys.c` | Everything that reads the staged rows: order by `i` (and `j`), uniqueness, the `j` values in long data, groups of `i`, the row of each (group, value) cell, constant xi variables |
+| `creshape_scan.c` | What the rows say, read while they are staged: `j` values, order, runs of `i`, constant xi variables; the group and cell of each row |
 | `creshape_schema.c` | The result's description from the template: types, formats, labels, characteristics, notes, the labels reshape sets aside for a round trip, the summary characteristics, the sort list |
 | `creshape_store.c` | The parallel writers for long and wide results |
 | `formats/ctools_dta_schema.{h,c}` | Read a format 118/119 file's description, edit it, write it with no observations; fields are copied byte for byte and value labels stay in their file encoding |
 
 ### Facts the design relies on
 
-- **A sort marker without a sort.** `use` of a file without observations
-  takes the file's sort list, `set obs` from zero observations keeps it, and
-  SPI stores do not clear it. The description names the result as sorted by
-  `i` (and `j`), and the store writes the observations in that order, so Stata
-  never sorts or verifies: `sort` on 20M already sorted observations takes
-  0.29 s, more than the whole of `creshape`. The order must therefore be
-  exactly Stata's (numbers as doubles with the missing values last in their
-  order, strings by their bytes); `creshape_order_rows()` uses the shared
-  sorter, and the suite sorts each result again and compares the order.
-- **Data in order are not sorted.** One parallel pass compares neighbouring
-  rows. For long data the same pass (`keys_scan_j`) collects the `j` values in
-  per-thread sets, checks them, and flags where `i` changes; the sorter runs
-  only if a row is out of order.
-- **Wide results.** `creshape_wide_groups()` gathers the group starts from the
-  flags (each thread its share, laid end to end) and fills one cell per group
-  and `j` value with the staged row that holds it. Groups are contiguous in
-  the order, so threads write disjoint cells; the same loop compares each
-  row's xi variables with the first row of its group.
-- **Stores.** As in `ctools_rowstage.c`, each thread owns a range of result
-  observations and writes every variable of a tile of them (about 64 KiB of
-  records) before the next tile; a tile gathers and prefetches its source
-  rows first.
+- **A sort marker without a sort.** `use` of a file without observations takes
+  the file's sort list, adding observations to none keeps it, and SPI
+  stores do not clear it. The description names the result as sorted by `i` (and
+  `j`), and the store writes the observations in that order, so Stata never
+  sorts them or checks the order, which costs a pass over the data even when
+  they are sorted. The order must therefore be exactly Stata's (numbers as doubles
+  with the missing values last in their order, strings by their bytes);
+  `creshape_order_rows()` uses the shared sorter, and the suite sorts each
+  result again and compares the order.
+- **Rows are looked at once, while they are staged.**
+  `ctools_rowstage_load_scan()` hands each tile to `creshape_scan_tile()` while it
+  is in the cache. That notes for each row its `j` value, whether `i` changes and
+  whether the carried (xi) variables do, and checks the order. Carried variables
+  are staged once for each run of equal rows.
+- **Wide data are not sorted.** For rows in order the groups are the runs of
+  equal `i`, and the cell of a pair follows from its position. Other rows get the
+  number of their group in key order: by rank for one whole-number `i`, by
+  `ccollapse`'s grouping otherwise. Only unordered rows with values listed in
+  `j()` are sorted (`creshape_order_rows()`, `creshape_wide_groups()`).
+- **Stores.** As in `ctools_rowstage.c`, threads take 16 tiles of result
+  observations at a time as they finish, and write every variable of a tile
+  (about 64 KiB of records) before the next one. A tile gathers and prefetches
+  its source rows first. See [Data transfer](DATA_TRANSFER_TILES.md).
 - **`SF_error` prints SMCL literally; `SF_display` reads it.** Error text goes
   through `SF_error` so that it shows under `quietly`, and is turned into
   plain, wrapped lines first (`creshape_error_text()`). Neither function may
@@ -410,6 +571,83 @@ form is loaded and sized (`store`); `tests/stata/commands/creshape/` checks with
 with `reshape` in both directions on labelled, random and large datasets.
 `tests/stata/shared/plugin_wire_arguments.do` checks that `schema` and `store` are refused
 without a plan and that `clear` can be repeated.
+
+## Filling gaps (ctsfill)
+
+`ctsfill` (`build/ctsfill.ado`, `src/ctsfill/`) gives what `tsfill` gives: the
+same observations, sort order, messages and return codes. The plugin finds the
+gaps with `tsfill`'s own double arithmetic, in the same order of operations. Two
+routes then add the observations: the *staged* route rewrites the dataset from a
+copy in memory, and the *medium* route appends them and lets Stata sort. An empty
+panel dataset succeeds, where `tsfill` stops with r(111).
+
+### Plugin calls
+
+| Call | Does | Afterwards |
+|------|------|------------|
+| `ctsfill plan ppos=# tpos=# ttype=# full=# delta=<scalar> stage=#` | Loads the panel and time variables only, orders them, finds the gaps, and returns the route (`ctsfill_route`), the added observations and the size of the result. Changes nothing in Stata. | phase 1 |
+| `ctsfill write stage=1 tpos=# ppos=#` | Copies every observation, each value at its storage width (types in `__ctsfill_types`). `ctsfill_staged` is 0 when the data hold a `strL` or `str2045` or memory is short; the ado then takes the medium route. | phase 1 |
+| `ctsfill write gen=#` | Writes the filled dataset after the ado has emptied and resized it. Reports a failure in `ctsfill_wrc`, returns 0 and keeps the copy. | phase 1; the copy is freed after a success |
+| `ctsfill write restore=1` | Writes the original observations back; a failure keeps the copy for another try | phase 1 |
+| `ctsfill write info=1` | Returns the number of observations held (`ctsfill_held`) | phase 1 |
+| `ctsfill fill ppos=# tpos=# gpos=#` | Medium route, after `set obs`: writes panel, time and marker of the added observations at the end of the data | freed |
+| `ctsfill clear` | Frees everything | freed |
+
+All calls but `plan` and `clear` require phase 1. The calls that handle the copy are all
+named `write` because the phase rules keep the state from `plan` through `write`.
+
+### Routes
+
+`plan` returns one of the first four routes, or `add`, for which the ado chooses
+between staged and medium:
+
+| Route | When | What the ado does |
+|-------|------|-------------------|
+| `error_full`, `error_repeated` | A missing time with `full`; a repeated time | Sorts, as `tsfill` does before it checks, then r(451) |
+| `toomany` | More than 2,147,483,647 observations would result | r(901), data unchanged |
+| `tsfill` | Times off the delta grid, an added time the storage type cannot hold, a delta that is not positive, `compat(tsfill)`, or too many observations for the plugin | Runs `tsfill` |
+| `sort` | Nothing to add | Sorts, or nothing if the data are sorted |
+| staged | At least 3,000 observations per variable, no `e(sample)`, and the copy succeeded | Empties the dataset and rewrites it |
+| medium | Otherwise | `set obs`, `fill`, then Stata's `sort` |
+
+The staged route moves every variable through the plugin, which pays on long
+data. On short, wide data Stata's sort is faster; the two break even near 3,000
+observations per variable. With an active `e(sample)` the medium route keeps the
+estimation sample, which emptying the dataset would lose.
+
+### The staged route
+
+The order of the steps limits what a failure can cost:
+
+1. `set obs` to the final size. If memory runs out, nothing has changed.
+2. Drop all observations. `niceness 0` keeps their memory for step 4.
+3. Create the `generate()` marker, and sort by panel and time. A sort of no
+   observations sets the sort order at once, and `set obs` and the plugin's writes
+   keep it. The plugin must therefore write the rows in exactly that order.
+4. `set obs` again, then `ctsfill write`.
+
+From `plan` to the end the ado runs under `nobreak`, because after step 2 the
+plugin holds the only copy of the observations. A failure from there on empties
+the dataset, puts back the original sort order and size, and calls
+`write restore=1`. If that fails too, the globals `CTOOLS_ctsfill_held_*` describe
+the held data, and `ctsfill, restore` tries again. Any other ctools command frees
+them ([Recovery](RECOVERY.md)).
+
+### Files and tests
+
+| File | Role |
+|------|------|
+| `ctsfill_impl.c` | The plugin calls and the state |
+| `ctsfill_plan.c` | The gaps and the layout of the result. Its header gives `tsfill`'s arithmetic. |
+| `ctsfill_stage.c` | The copy and the staged route's writes, one tile of rows at a time |
+| `ctsfill_write.c` | The medium route's added observations |
+
+`tests/stata/commands/ctsfill/parity.do` compares observations, variables, sort
+order, `tsset` settings and errors with `tsfill` on every route. To force a
+route it sets `$CTOOLS_ctsfill_route` (`stage`, `medium`, `tsfill`), and to fail
+the staged route at one of its steps `$CTOOLS_ctsfill_fault` (`grow`, `drop`,
+`setobs`, `write`, `restore`). `esample.do` checks that the estimation sample
+survives.
 
 ## Results by group (cstatsby)
 
@@ -440,8 +678,9 @@ plugin, which frees whatever another command kept.
   refuses), and the ado then takes the generic route. For `regress` and
   `mean` the ado posts a placeholder `e(b)` (`_cstatsby_fakepost`) so that
   `_prefix_expand` names the columns as after the real first call. Rows the
-  plugin cannot vouch for have status 2 and run in Stata; so does the last row
-  the plugin computed, which leaves `e()` as statsby does.
+  plugin cannot vouch for have status 2 and run in Stata. With `regress` and
+  `mean` the last row the plugin computed also runs in Stata, so that `e()` is
+  what statsby leaves.
 - **Generic**: statsby's own first call, then `plan` with kind `none`. The
   Mata loop `_cstatsby_loop` copies each group's observations (from the main
   frame, by observation number) into a work frame made once with

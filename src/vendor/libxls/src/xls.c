@@ -52,6 +52,7 @@
 #include "../include/libxls/xls_endian.h"
 #include "../include/libxls/xls_locale.h"
 #include "../include/xls.h"
+#include "../include/libxls/xls_alloc.h" /* ctools: */
 
 #ifndef min
 #define min(a,b) ((a) < (b) ? (a) : (b))
@@ -134,14 +135,14 @@ static xls_error_t xls_addSST(xlsWorkBook* pWB,SST* sst,XLSDWORD size)
     pWB->sst.lastsz=0;
 
     if (sst->num > (1<<26)) // 64 MB
-        return LIBXLS_ERROR_MALLOC;
+        return LIBXLS_ERROR_PARSE; /* ctools: a false count, not a lack of memory */
 
     if (pWB->sst.string)
         return LIBXLS_ERROR_PARSE;
 
-    if ((pWB->sst.string = calloc(pWB->sst.count = sst->num,
-                    sizeof(struct str_sst_string))) == NULL)
+    if ((pWB->sst.string = calloc(sst->num, sizeof(struct str_sst_string))) == NULL)
         return LIBXLS_ERROR_MALLOC;
+    pWB->sst.count = sst->num; /* ctools: only once the array exists */
 
     return xls_appendSST(pWB, sst->strings, size - offsetof(SST, strings));
 }
@@ -257,6 +258,8 @@ static xls_error_t xls_appendSST(xlsWorkBook* pWB, XLSBYTE* buf, XLSDWORD size)
         } else {
             ret = strdup("");
         }
+        if (ret == NULL)
+            return LIBXLS_ERROR_MALLOC;
 
         if (ln_toread > 0 || !pWB->sst.continued) {
             // Concat string if it's a continue, or add string in table
@@ -389,11 +392,12 @@ static xls_error_t xls_addSheet(xlsWorkBook* pWB, BOUNDSHEET *bs, XLSDWORD size)
 		printf("   name: %s\n", name);
 	}
 
-    pWB->sheets.sheet = realloc(pWB->sheets.sheet,(pWB->sheets.count+1)*sizeof (struct st_sheet_data));
-    if (pWB->sheets.sheet == NULL) {
+    struct st_sheet_data *grown = realloc(pWB->sheets.sheet,(pWB->sheets.count+1)*sizeof (struct st_sheet_data));
+    if (grown == NULL) {
         free(name);
         return LIBXLS_ERROR_MALLOC;
     }
+    pWB->sheets.sheet = grown;
 
     pWB->sheets.sheet[pWB->sheets.count].name=name;
     pWB->sheets.sheet[pWB->sheets.count].filepos=filepos;
@@ -443,9 +447,9 @@ static xls_error_t xls_makeTable(xlsWorkSheet* pWS)
         tmp->fcell=0;
         tmp->lcell=pWS->rows.lastcol;
 
-		tmp->cells.count = pWS->rows.lastcol+1;
-        if ((tmp->cells.cell = calloc(tmp->cells.count, sizeof(struct st_cell_data))) == NULL)
+        if ((tmp->cells.cell = calloc(pWS->rows.lastcol+1, sizeof(struct st_cell_data))) == NULL)
             return LIBXLS_ERROR_MALLOC;
+        tmp->cells.count = pWS->rows.lastcol+1; /* ctools: only once the cells exist */
 
         for (i=0;i<=pWS->rows.lastcol;i++)
         {
@@ -642,9 +646,10 @@ static char *xls_addFont(xlsWorkBook* pWB, FONT* font, XLSDWORD size)
 
     verbose("xls_addFont");
 
-    pWB->fonts.font = realloc(pWB->fonts.font,(pWB->fonts.count+1)*sizeof(struct st_font_data));
-    if (pWB->fonts.font == NULL)
+    struct st_font_data *grown = realloc(pWB->fonts.font,(pWB->fonts.count+1)*sizeof(struct st_font_data));
+    if (grown == NULL)
         return NULL;
+    pWB->fonts.font = grown;
 
     tmp=&pWB->fonts.font[pWB->fonts.count];
 
@@ -670,9 +675,10 @@ static xls_error_t xls_addFormat(xlsWorkBook* pWB, FORMAT* format, XLSDWORD size
     struct st_format_data* tmp;
 
     verbose("xls_addFormat");
-    pWB->formats.format = realloc(pWB->formats.format, (pWB->formats.count+1)*sizeof(struct st_format_data));
-    if (pWB->formats.format == NULL)
+    struct st_format_data *grown = realloc(pWB->formats.format,(pWB->formats.count+1)*sizeof(struct st_format_data));
+    if (grown == NULL)
         return LIBXLS_ERROR_MALLOC;
+    pWB->formats.format = grown;
 
     tmp = &pWB->formats.format[pWB->formats.count];
     tmp->index = format->index;
@@ -688,9 +694,10 @@ static xls_error_t xls_addXF8(xlsWorkBook* pWB,XF8* xf)
     struct st_xf_data* tmp;
 
     verbose("xls_addXF");
-    pWB->xfs.xf= realloc(pWB->xfs.xf, (pWB->xfs.count+1)*sizeof(struct st_xf_data));
-    if (pWB->xfs.xf == NULL)
+    struct st_xf_data *grown = realloc(pWB->xfs.xf,(pWB->xfs.count+1)*sizeof(struct st_xf_data));
+    if (grown == NULL)
         return LIBXLS_ERROR_MALLOC;
+    pWB->xfs.xf = grown;
 
     tmp=&pWB->xfs.xf[pWB->xfs.count];
 
@@ -716,9 +723,10 @@ static xls_error_t xls_addXF5(xlsWorkBook* pWB,XF5* xf)
     struct st_xf_data* tmp;
 
     verbose("xls_addXF");
-    pWB->xfs.xf = realloc(pWB->xfs.xf, (pWB->xfs.count+1)*sizeof(struct st_xf_data));
-    if (pWB->xfs.xf == NULL)
+    struct st_xf_data *grown = realloc(pWB->xfs.xf,(pWB->xfs.count+1)*sizeof(struct st_xf_data));
+    if (grown == NULL)
         return LIBXLS_ERROR_MALLOC;
+    pWB->xfs.xf = grown;
 
     tmp=&pWB->xfs.xf[pWB->xfs.count];
 
@@ -745,9 +753,10 @@ static xls_error_t xls_addColinfo(xlsWorkSheet* pWS,COLINFO* colinfo)
     struct st_colinfo_data* tmp;
 
     verbose("xls_addColinfo");
-    pWS->colinfo.col =  realloc(pWS->colinfo.col,(pWS->colinfo.count+1)*sizeof(struct st_colinfo_data));
-    if (pWS->colinfo.col == NULL)
+    struct st_colinfo_data *grown = realloc(pWS->colinfo.col,(pWS->colinfo.count+1)*sizeof(struct st_colinfo_data));
+    if (grown == NULL)
         return LIBXLS_ERROR_MALLOC;
+    pWS->colinfo.col = grown;
 
     tmp=&pWS->colinfo.col[pWS->colinfo.count];
     tmp->first=colinfo->first;
@@ -875,11 +884,13 @@ xls_error_t xls_parseWorkBook(xlsWorkBook* pWB)
  		if(xls_debug) xls_showBOF(&bof1);
 
         if (bof1.size) {
-            if ((buf = realloc(buf, bof1.size)) == NULL) {
+            XLSBYTE *grown = realloc(buf, bof1.size);
+            if (grown == NULL) {
                 if (xls_debug) fprintf(stderr, "Error: failed to allocate buffer of size %d\n", (int)bof1.size);
                 retval = LIBXLS_ERROR_MALLOC;
                 goto cleanup;
             }
+            buf = grown;
             if (ole2_read(buf, 1, bof1.size, pWB->olestr) != bof1.size) {
                 if (xls_debug) fprintf(stderr, "Error: failed to read OLE block\n");
                 retval = LIBXLS_ERROR_READ;
@@ -1121,11 +1132,13 @@ static xls_error_t xls_preparseWorkSheet(xlsWorkSheet* pWS)
         }
         xlsConvertBof(&tmp);
         if (tmp.size) {
-            if ((buf = realloc(buf, tmp.size)) == NULL) {
+            XLSBYTE *grown = realloc(buf, tmp.size);
+            if (grown == NULL) {
                 if (xls_debug) fprintf(stderr, "Error: failed to allocate buffer of size %d\n", (int)tmp.size);
                 retval = LIBXLS_ERROR_MALLOC;
                 goto cleanup;
             }
+            buf = grown;
             if((read = ole2_read(buf, 1, tmp.size, pWS->workbook->olestr)) != tmp.size) {
                 if (xls_debug) fprintf(stderr, "Error: failed to read OLE block\n");
                 retval = LIBXLS_ERROR_READ;
@@ -1274,6 +1287,7 @@ xls_error_t xls_parseWorkSheet(xlsWorkSheet* pWS)
 	xlsWorkBook *pWB = pWS->workbook;
 
     verbose ("xls_parseWorkSheet");
+    xls_alloc_failed = 0;
 
     if ((retval = xls_preparseWorkSheet(pWS)) != LIBXLS_OK) {
         goto cleanup;
@@ -1307,11 +1321,13 @@ xls_error_t xls_parseWorkSheet(xlsWorkSheet* pWS)
         }
         xlsConvertBof((BOF *)&tmp);
         if (tmp.size) {
-            if ((buf = realloc(buf, tmp.size)) == NULL) {
+            XLSBYTE *grown = realloc(buf, tmp.size);
+            if (grown == NULL) {
                 if (xls_debug) fprintf(stderr, "Error: failed to allocate buffer of size %d\n", (int)tmp.size);
                 retval = LIBXLS_ERROR_MALLOC;
                 goto cleanup;
             }
+            buf = grown;
             if((read = ole2_read(buf, 1, tmp.size, pWS->workbook->olestr)) != tmp.size) {
                 if (xls_debug) fprintf(stderr, "Error: failed to read OLE block\n");
                 retval = LIBXLS_ERROR_READ;
@@ -1440,6 +1456,8 @@ xls_error_t xls_parseWorkSheet(xlsWorkSheet* pWS)
     while ((!pWS->workbook->olestr->eof)&&(tmp.id!=XLS_RECORD_EOF));
 
 cleanup:
+    if (xls_alloc_failed) /* ctools: a cell's text may be missing */
+        retval = LIBXLS_ERROR_MALLOC;
     if (buf)
         free(buf);
 
@@ -1451,7 +1469,8 @@ xlsWorkSheet * xls_getWorkSheet(xlsWorkBook* pWB,int num)
     xlsWorkSheet * pWS = NULL;
     verbose ("xls_getWorkSheet");
     if (num >= 0 && num < (int)pWB->sheets.count) {
-        pWS = calloc(1, sizeof(xlsWorkSheet));
+        if ((pWS = calloc(1, sizeof(xlsWorkSheet))) == NULL)
+            return NULL;
         pWS->filepos=pWB->sheets.sheet[num].filepos;
         pWS->workbook=pWB;
         pWS->rows.lastcol=0;
@@ -1465,12 +1484,20 @@ static xlsWorkBook *xls_open_ole(OLE2 *ole, const char *charset, xls_error_t *ou
     xlsWorkBook* pWB;
     xls_error_t retval = LIBXLS_OK;
 
-    pWB = calloc(1, sizeof(xlsWorkBook));
+    if ((pWB = calloc(1, sizeof(xlsWorkBook))) == NULL) {
+        ole2_close(ole);
+        if (outError)
+            *outError = LIBXLS_ERROR_MALLOC;
+        return NULL;
+    }
     verbose ("xls_open_ole");
 
     if ((pWB->olestr=ole2_fopen(ole, "\005SummaryInformation")))
     {
-        pWB->summary = calloc(1,4096);
+        if ((pWB->summary = calloc(1,4096)) == NULL) {
+            retval = LIBXLS_ERROR_MALLOC;
+            goto cleanup;
+        }
 		if (ole2_read(pWB->summary, 4096, 1, pWB->olestr) == -1) {
             if (xls_debug) fprintf(stderr, "SummaryInformation not found\n");
             retval = LIBXLS_ERROR_READ;
@@ -1481,7 +1508,10 @@ static xlsWorkBook *xls_open_ole(OLE2 *ole, const char *charset, xls_error_t *ou
 
     if ((pWB->olestr=ole2_fopen(ole, "\005DocumentSummaryInformation")))
     {
-        pWB->docSummary = calloc(1, 4096);
+        if ((pWB->docSummary = calloc(1, 4096)) == NULL) {
+            retval = LIBXLS_ERROR_MALLOC;
+            goto cleanup;
+        }
 		if (ole2_read(pWB->docSummary, 4096, 1, pWB->olestr) == -1) {
             if (xls_debug) fprintf(stderr, "DocumentSummaryInformation not found\n");
             retval = LIBXLS_ERROR_READ;
@@ -1518,11 +1548,16 @@ static xlsWorkBook *xls_open_ole(OLE2 *ole, const char *charset, xls_error_t *ou
     pWB->sheets.count=0;
     pWB->xfs.count=0;
     pWB->fonts.count=0;
-    pWB->charset = strdup(charset ? charset : "UTF-8");
+    if ((pWB->charset = strdup(charset ? charset : "UTF-8")) == NULL) {
+        retval = LIBXLS_ERROR_MALLOC;
+        goto cleanup;
+    }
 
     retval = xls_parseWorkBook(pWB);
 
 cleanup:
+    if (xls_alloc_failed) /* ctools: a name, string or format may be missing */
+        retval = LIBXLS_ERROR_MALLOC;
     if (retval != LIBXLS_OK) {
         if (!pWB->olestr)
             ole2_close(ole);
@@ -1543,10 +1578,11 @@ xlsWorkBook* xls_open(const char *file, const char* charset)
 xlsWorkBook* xls_open_file(const char *file, const char* charset, xls_error_t *outError) {
     OLE2* ole = NULL;
 
+    xls_alloc_failed = 0;
     if (!(ole=ole2_open_file(file)))
     {
         if (xls_debug) fprintf(stderr, "File \"%s\" not found\n",file);
-        if (outError) *outError = LIBXLS_ERROR_OPEN;
+        if (outError) *outError = xls_alloc_failed ? LIBXLS_ERROR_MALLOC : LIBXLS_ERROR_OPEN;
         return NULL;
     }
 
@@ -1557,9 +1593,10 @@ xlsWorkBook *xls_open_buffer(const unsigned char *buffer, size_t len,
         const char *charset, xls_error_t *outError) {
     OLE2* ole = NULL;
 
+    xls_alloc_failed = 0;
     if (!(ole=ole2_open_buffer(buffer, len)))
     {
-        if (outError) *outError = LIBXLS_ERROR_OPEN;
+        if (outError) *outError = xls_alloc_failed ? LIBXLS_ERROR_MALLOC : LIBXLS_ERROR_OPEN;
         return NULL;
     }
 

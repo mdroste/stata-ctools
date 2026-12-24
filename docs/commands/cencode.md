@@ -8,18 +8,18 @@ Convert strings to labeled numeric variables.
 
 ## Syntax
 
-```stata
-cencode varlist [if] [in], {generate(newvarlist) | replace} [options]
+```text
+cencode varlist [if] [in], {generate(newvars) | replace} [options]
 ```
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
-| `generate(newvarlist)` | Names of the new variables, one per source variable; required unless `replace` is specified |
+| `generate(newvars)` | Names of the new variables, one per source variable; ranges such as `id1-id2` are not allowed. Required unless `replace` is specified |
 | `replace` | Replace each source with its encoded numeric variable; cannot be combined with `generate()` |
 | `label(name)` | Name for the value label (default: same as newvar) |
-| `noextend` | Do not extend existing value label |
+| `noextend` | Use the value label named in `label()`, which is required, without adding to it. A string that is not in the label, or a label that does not exist, is an error (459) |
 | `verbose` | Display a timing breakdown |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 

@@ -41,6 +41,14 @@ int main(int argc, char **argv)
         }
         xlsx_zip_close(zip);
     }
+    /* Entry names with backslashes or a leading slash; an exact name wins. */
+    char slashes[4096]; snprintf(slashes, sizeof(slashes), "%s/slashes.xlsx", argv[1]);
+    xlsx_zip_archive *named = xlsx_zip_open_file(slashes); assert(named);
+    assert(xlsx_zip_locate_file(named, "xl/workbook.xml") == 0);
+    assert(xlsx_zip_locate_file(named, "xl/styles.xml") == 1);
+    assert(xlsx_zip_locate_file(named, "xl/both.xml") == 3);
+    assert(xlsx_zip_locate_file(named, "workbook.xml") == (size_t)-1);
+    xlsx_zip_close(named);
     const char *good = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>123</v></c></row></sheetData></worksheet>";
     scan(good, 0);
     /* Every premature EOF, including between complete rows, must fail. */

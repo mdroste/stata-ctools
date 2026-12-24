@@ -15,17 +15,35 @@
 *
 * default_xb: margins reads it by the name in e(predict) and then treats the
 * default prediction as linear in the coefficients, as for regress.
-program define cregress_p, rclass properties(default_xb)
+* The program is not rclass: predict leaves r() (r(table)) alone, as after
+* regress, and estat's r() is what the rclass program Estat returns.
+program define cregress_p, properties(default_xb)
     version 14.1
     if "`e(cmd)'" != "cregress" error 301
     gettoken first rest : 0, parse(" ,")
     if `"`first'"' == "@estat" {
         local vv : di "version " string(_caller()) ":"
         `vv' Estat `rest'
-        return add
         exit
     }
     local zero : copy local 0
+    * margins, vce(unconditional) asks for the scores with a stub* and the
+    * option scores in full; one name or a stub*, as regres_p. suest asks with
+    * the abbreviation score, which stays on the path below and refuses the
+    * stub*: suest treats only results named regress as linear regressions,
+    * and would combine these scores with a covariance in other units.
+    capture syntax [anything] [if] [in] [, SCORES *]
+    if !_rc & "`scores'" != "" {
+        _score_spec `anything', `options'
+        local vtyp `s(typlist)'
+        local varn `s(varlist)'
+        tempvar xb
+        quietly _predict double `xb' `if' `in', xb
+        generate `vtyp' `varn' = `e(depvar)' - `xb' `if' `in'
+        label variable `varn' "equation-level score from cregress"
+        exit
+    }
+    local 0 : copy local zero
     local myopts Residuals SCores Cooksd Hat Leverage RSTAndard RSTUdent STDF STDR ///
         COVratio DFBeta(string) DFIts Welsch E(string) Pr(string) YStar(string)
     _pred_se "`myopts'" `0'

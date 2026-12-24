@@ -848,8 +848,8 @@ static int cexport_write_cell(const cexport_context *ctx, size_t j, double val, 
     }
     /* A value without a label is the number of an unlabeled column. Under
      * quote it is written bare, as export delimited writes it; otherwise it
-     * shares the label text's cell rules and is quoted when it holds the
-     * delimiter. */
+     * is quoted when it holds the delimiter, so the file can be read back.
+     * export delimited writes it bare then too. */
     char number[CEXPORT_DBL_BUFFER_SIZE];
     const int len = cexport_double_to_str(val, number, CEXPORT_DBL_BUFFER_SIZE, false, vtype);
     if (len < 0) return -1;
@@ -1053,7 +1053,8 @@ int cexport_format_header(const cexport_context *ctx, char *buf, size_t buf_size
         const char *name = ctx->varnames[j];
         size_t name_len = strlen(name);
 
-        /* Check if name needs quoting */
+        /* A name that holds the delimiter is quoted, so the file can be read
+         * back; export delimited writes it bare. */
         bool need_quote = (ctx->quote_if_needed && cexport_string_needs_quoting(name, ctx->delimiter));
 
         if (need_quote) {

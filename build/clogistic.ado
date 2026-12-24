@@ -58,10 +58,32 @@ end
 * __cbinary_* carry the settings in and the results out; __cbinary_b,
 * __cbinary_V, __cbinary_Vmb and __cbinary_g are in e(b)'s layout (the
 * terms, then the constant), __cbinary_flags flags each term (0 estimated,
-* 1 base, 2 omitted as collinear, 3 omitted by a perfect-prediction rule),
+* 1 base, 2 omitted as collinear, 3 omitted by a perfect-prediction rule,
+* 4 a base level, named by ib#., that has no observations),
 * __cbinary_rules holds the rules (operator, value, code, observations, term)
 * and __cbinary_lls the iteration log.
 program define _ctools_binary, eclass
+    version 14.1
+    * A failure or Break leaves none of the plugin's scalars and matrices, no
+    * running fit and, from the post to the last result (__cbinary_posting,
+    * set by _cbinary_fit), no placeholders or partial results in e(). Break
+    * is recognized only inside _cbinary_fit.
+    local __cbinary_posting
+    nobreak {
+        capture noisily break _cbinary_fit `0'
+        local rc = _rc
+        if `rc' {
+            if "`__cbinary_posting'" != "" ereturn clear
+            local cmd = cond("`: word 1 of `0''" == "logit", "clogistic", "cprobit")
+            capture plugin call ctools_plugin, "`cmd' fitdrop"
+            capture _ctools_cleanup cbinary
+            exit `rc'
+        }
+    }
+end
+
+* The estimation, with _ctools_binary's arguments
+program define _cbinary_fit, eclass
     version 14.1
     gettoken link 0 : 0
     gettoken ver 0 : 0
@@ -84,12 +106,16 @@ program define _ctools_binary, eclass
 
     * The plugin addresses at most 2^31 - 1 observations
     if _N > 2147483647 {
-        _cbinary_orig `link' `ver' `bymark' "more than 2,147,483,647 observations" `zero'
+        _cbinary_orig `link' `ver' `bymark' "more than 2,147,483,647 observations" "" "" `zero'
         exit
     }
 
     * vce(bootstrap) and vce(jackknife): the prefix runs the command itself
     syntax [anything(equalok)] [if] [in] [fw pw iw aw] [, VCE(string) *]
+    if "`bymark'" != "." & "`in'" != "" {
+        di as error "'in' may not be combined with 'by'"
+        exit 190
+    }
     if `"`vce'"' != "" {
         local vk = strlower(word(`"`vce'"', 1))
         local vk : subinstr local vk "," ""
@@ -97,6 +123,8 @@ program define _ctools_binary, eclass
         local native = (`len' >= 2 & "`vk'" == substr("cluster", 1, `len')) | ///
             ("`vk'" == substr("robust", 1, max(`len', 1))) | inlist("`vk'", "oim", "opg")
         if !`native' {
+            * _vce_parserun refuses by:, which it cannot see from here
+            if "`bymark'" != "." _cbinary_by_vce `"`vce'"' `"`options'"'
             local 0 : copy local zero
             `vv' _vce_parserun `cmd', mark(OFFset CLuster) : `0'
             if "`s(exit)'" != "" {
@@ -106,18 +134,57 @@ program define _ctools_binary, eclass
         }
     }
 
+    * An if or a weight that names stored results (r(), s(), e(), _b[], _se[],
+    * [eq]name) is evaluated here, once: the helpers below replace r() and
+    * s(), and the overlapped fit replaces e() before Stata's command may have
+    * to run instead (syntax too evaluates an if again). From here on the
+    * arguments name the variables that hold the values; if_typed and
+    * exp_typed keep the text for e(cmdline) and e(wexp).
+    local stored "(^|[^A-Za-z0-9_])([rse]\(|_(b|se|coef|r_[a-z]+) *\[)|\] *[A-Za-z_\[]"
+    local if_typed
+    local exp_typed
+    if `"`if'"' != "" {
+        if ustrregexm(`"`if'"', "`stored'") {
+            tempvar ifmark
+            mark `ifmark' `if' `in'
+            local if_typed : copy local if
+            local if "if `ifmark'"
+        }
+    }
+    if "`weight'" != "" {
+        if ustrregexm(`"`exp'"', "`stored'") {
+            tempvar wtvar
+            quietly generate double `wtvar' `exp'
+            local exp_typed : copy local exp
+            local exp "= `wtvar'"
+        }
+    }
+    if `"`if_typed'`exp_typed'"' != "" {
+        local zero `"`anything' `if' `in'"'
+        if "`weight'" != "" local zero `"`zero' [`weight'`exp']"'
+        if `"`vce'"' != "" local options `"vce(`vce') `options'"'
+        local zero `"`zero', `options'"'
+    }
+
     local 0 : copy local zero
     syntax varlist(fv ts) [if] [in] [fw pw iw] [, noCONstant OFFset(varname numeric) ASIS ///
         VCE(string) Robust CLuster(passthru) OR noTABle noHEader NOCOEF GROUPED ///
         NOLOg LOg ITERate(integer -1) TOLerance(real 1e-6) LTOLerance(real 1e-7) ///
         NRTOLerance(real 1e-5) NONRTOLerance noWARNing ///
         THReads(integer 0) Verbose COMPat(string) *]
+    local exp_shown : copy local exp
+    if `"`exp_typed'"' != "" local exp_shown : copy local exp_typed
     local hasfv = ("`s(fvops)'" == "true")
     local hasts = ("`s(tsops)'" == "true")
     _get_diopts diopts options, `options'
     * or is logit's (probit refuses it, as an option it does not have)
     if "`or'" != "" & "`link'" == "probit" {
         di as error "option {bf:or} not allowed"
+        exit 198
+    }
+    opts_exclusive "`log' `nolog'"
+    if "`robust'" != "" & `"`vce'"' != "" {
+        di as error "options {bf:vce()} and {bf:robust} may not be combined"
         exit 198
     }
     if !inlist("`compat'", "", "`link'") {
@@ -136,7 +203,8 @@ program define _ctools_binary, eclass
     local why
     if "`compat'" != "" local why compat
     else if `"`options'"' != "" local why options
-    else if `iterate' < -1 | `tolerance' < 0 | `ltolerance' < 0 | `nrtolerance' < 0 local why options
+    else if `iterate' < -1 | `tolerance' < 0 | `ltolerance' < 0 | `nrtolerance' < 0 | ///
+        missing(`tolerance', `ltolerance', `nrtolerance') local why options
     gettoken depvar rhs : varlist
     local rhs : list retokenize rhs
     if "`why'" == "" & strpos("`depvar'", ".") local why "a time-series operator on the outcome"
@@ -166,7 +234,7 @@ program define _ctools_binary, eclass
     }
     if "`why'" != "" {
         if inlist("`why'", "compat", "options") local why
-        _cbinary_orig `link' `ver' `bymark' "`why'" `zero'
+        _cbinary_orig `link' `ver' `bymark' "`why'" `"`if_typed'"' `"`exp_typed'"' `zero'
         exit
     }
     _fv_check_depvar `depvar'
@@ -175,7 +243,10 @@ program define _ctools_binary, eclass
         local header noheader
     }
     local nolog = ("`nolog'" != "" | ("`log'" == "" & "`c(iterlog)'" == "off"))
-    if `iterate' == -1 local iterate = c(maxiter)
+    * ml ends with r(430) when the default maximum of iterations is reached
+    * without convergence, with r(0) when iterate() gave the maximum
+    local itgiven = (`iterate' != -1)
+    if !`itgiven' local iterate = c(maxiter)
 
     * The plugin, before the sample marker and _ctools_fvnative need it
     _ctools_load
@@ -187,11 +258,34 @@ program define _ctools_binary, eclass
 
     * The sample. With plain numeric names the plugin drops the rows with a
     * missing value as it loads (screen 1), so marksample reads only the
-    * qualifiers and the weight.
+    * qualifiers and the weight. The same holds with i.f terms of the forms
+    * _ctools_fvnative builds (screen 3): their levels are then found before
+    * the missing values are dropped, and the plugin checks that each still
+    * has a row; when one has none (logit would name other levels) the terms
+    * are built again on the marker as the plugin left it (screen 0).
     local screen 0
-    if !`hasfv' & !`hasts' {
-        capture confirm numeric variable `varlist' `offset' `clustvar', exact
-        if !_rc local screen 1
+    local fvbase
+    if !`hasts' {
+        if !`hasfv' {
+            capture confirm numeric variable `varlist' `offset' `clustvar', exact
+            if !_rc local screen 1
+        }
+        else if "`__ctools_plugin_hdfe_fvlevels'" == "1" {
+            local fvok 1
+            foreach term of local rhs {
+                if !ustrregexm("`term'", "^((i|ib[0-9]+|ibn|ib\(first\)|ib\(last\))\.)?[A-Za-z_][A-Za-z0-9_]*$") {
+                    local fvok 0
+                }
+            }
+            if `fvok' {
+                capture fvrevar `rhs', list
+                if !_rc {
+                    local fvbase `r(varlist)'
+                    capture confirm numeric variable `depvar' `fvbase' `offset' `clustvar', exact
+                    if !_rc local screen 3
+                }
+            }
+        }
     }
     if `screen' marksample touse, novarlist
     else {
@@ -201,170 +295,183 @@ program define _ctools_binary, eclass
     }
     if "`bymark'" != "." quietly replace `touse' = 0 if !`bymark'
 
-    * The terms: i.f by the plugin (_ctools_fvnative), time-series
-    * operators through fvrevar and fvexpand, plain names as they are
-    local names
-    local tvars
-    local tlev
-    local isbase
-    local rmcoll 0
-    if "`rhs'" != "" {
-        if `hasfv' {
-            local __fvn_ok 0
-            if !`hasts' & "`__ctools_plugin_hdfe_fvlevels'" == "1" {
-                _ctools_fvnative `rhs', touse(`touse') plugin(`__ctools_plugin') `thropt'
+    * Twice at most: a second time when the i.f terms of screen 3 do not
+    * serve (they are then built on a marker without missing values)
+    forvalues pass = 1/2 {
+        * The terms: i.f by the plugin (_ctools_fvnative), time-series
+        * operators through fvrevar and fvexpand, plain names as they are
+        local names
+        local tvars
+        local tlev
+        local isbase
+        local rmcoll 0
+        if "`rhs'" != "" {
+            if `hasfv' {
+                local __fvn_ok 0
+                if !`hasts' & "`__ctools_plugin_hdfe_fvlevels'" == "1" {
+                    _ctools_fvnative `rhs', touse(`touse') plugin(`__ctools_plugin') `thropt'
+                }
+                if `screen' == 3 & !`__fvn_ok' {
+                    * not the plugin's terms after all: the missing values here
+                    markout `touse' `depvar' `fvbase' `offset'
+                    if "`clustvar'" != "" markout `touse' `clustvar'
+                    local screen 0
+                    continue
+                }
+                if `__fvn_ok' {
+                    local names `__fvn_names'
+                    local tvars `__fvn_vars'
+                    local tlev `__fvn_levels'
+                }
+                else {
+                    * Other factor-variable forms (interactions, c., time-series
+                    * operators with factor variables): _rmcoll's own
+                    * expansion, checks and notes, called as logit calls it; the
+                    * plugin then fits its terms as they are (asis), and
+                    * e(rules) and e(mns) are its
+                    local rmopts `constant' `asis'
+                    if "`offset'" != "" local rmopts `rmopts' offset(`offset')
+                    if `nolog' local rmopts `rmopts' noskipline
+                    local wgt0
+                    if "`weight'" != "" local wgt0 [`weight'`exp']
+                    `vv' _rmcoll `depvar' `rhs' `wgt0' if `touse', `link' expand touse(`touse') `rmopts'
+                    local rmlist `r(varlist)'
+                    tempname rmrules rmmns
+                    matrix `rmrules' = r(rules)
+                    matrix `rmmns' = r(mns)
+                    gettoken rmdep names : rmlist
+                    local names : list retokenize names
+                    if "`names'" != "" {
+                        fvrevar `names' if `touse'
+                        local tvars `r(varlist)'
+                    }
+                    local rmcoll 1
+                }
+                _ctools_fvsplit, names(`names')
+                local isbase `r(base)'
             }
-            if `__fvn_ok' {
-                local names `__fvn_names'
-                local tvars `__fvn_vars'
-                local tlev `__fvn_levels'
+            else if `hasts' {
+                fvrevar `rhs' if `touse'
+                local tvars `r(varlist)'
+                fvexpand `rhs' if `touse'
+                local names `r(varlist)'
             }
             else {
-                * Other factor-variable forms (interactions, c., time-series
-                * operators with factor variables): _rmcoll's own
-                * expansion, checks and notes, called as logit calls it; the
-                * plugin then fits its terms as they are (asis), and
-                * e(rules) and e(mns) are its
-                local rmopts `constant' `asis'
-                if "`offset'" != "" local rmopts `rmopts' offset(`offset')
-                if `nolog' local rmopts `rmopts' noskipline
-                local wgt0
-                if "`weight'" != "" local wgt0 [`weight'`exp']
-                `vv' _rmcoll `depvar' `rhs' `wgt0' if `touse', `link' expand touse(`touse') `rmopts'
-                local rmlist `r(varlist)'
-                tempname rmrules rmmns
-                matrix `rmrules' = r(rules)
-                matrix `rmmns' = r(mns)
-                gettoken rmdep names : rmlist
-                local names : list retokenize names
-                if "`names'" != "" {
-                    fvrevar `names' if `touse'
-                    local tvars `r(varlist)'
-                }
-                local rmcoll 1
+                local names `rhs'
+                local tvars `rhs'
             }
-            _ctools_fvsplit, names(`names')
-            local isbase `r(base)'
+            local dups : list dups names
+            if "`dups'" != "" {
+                _cbinary_orig `link' `ver' `bymark' "" `"`if_typed'"' `"`exp_typed'"' `zero'
+                exit
+            }
         }
-        else if `hasts' {
-            fvrevar `rhs' if `touse'
-            local tvars `r(varlist)'
-            fvexpand `rhs' if `touse'
-            local names `r(varlist)'
-        }
-        else {
-            local names `rhs'
-            local tvars `rhs'
-        }
-        local dups : list dups names
-        if "`dups'" != "" {
-            _cbinary_orig `link' `ver' `bymark' "" `zero'
-            exit
-        }
-    }
-    local K : word count `names'
-    local cons = ("`constant'" == "")
-    local T = `K' + `cons'
+        local K : word count `names'
+        local cons = ("`constant'" == "")
+        local T = `K' + `cons'
 
-    * Weights: one numeric variable is read as it is
-    local wcode 0
-    local wvar
-    if "`weight'" != "" {
-        local wcode = cond("`weight'" == "fweight", 2, cond("`weight'" == "pweight", 3, 4))
-        local wexp = strtrim(substr(strtrim(`"`exp'"'), 2, .))
-        capture confirm numeric variable `wexp', exact
-        if _rc | `: word count `wexp'' != 1 {
-            tempvar wvar
-            quietly generate double `wvar' `exp' if `touse'
-            local wexp `wvar'
+        * Weights: one numeric variable is read as it is
+        local wcode 0
+        local wvar
+        if "`weight'" != "" {
+            local wcode = cond("`weight'" == "fweight", 2, cond("`weight'" == "pweight", 3, 4))
+            local wexp = strtrim(substr(strtrim(`"`exp'"'), 2, .))
+            capture confirm numeric variable `wexp', exact
+            if _rc | `: word count `wexp'' != 1 {
+                tempvar wvar
+                quietly generate double `wvar' `exp' if `touse'
+                local wexp `wvar'
+            }
+            local wvar `wexp'
         }
-        local wvar `wexp'
-    }
-    * A string cluster variable is numbered first
-    local clvar_p
-    if "`clustvar'" != "" {
-        local clvar_p `clustvar'
-        capture confirm numeric variable `clustvar'
-        if _rc {
-            tempvar clnum
-            quietly _ctools_group `clustvar' if `touse', generate(`clnum')
-            local clvar_p `clnum'
+        * A string cluster variable is numbered first
+        local clvar_p
+        if "`clustvar'" != "" {
+            local clvar_p `clustvar'
+            capture confirm numeric variable `clustvar'
+            if _rc {
+                tempvar clnum
+                quietly _ctools_group `clustvar' if `touse', generate(`clnum')
+                local clvar_p `clnum'
+            }
         }
-    }
 
-    mata: _cbinary_columns("`depvar'", "`tvars'", "`tlev'", "`isbase'")
-    local nsrc : word count `srcvars'
-    * With factor variables, the plugin picks the rows on which e(b) is
-    * posted with buildfvinfo (_ctools_fvpost); their factor variables come
-    * before the marker
-    local fvh_vars
-    if `hasfv' {
-        _ctools_fvpost_setup `rhs', stub(__cbinary) names(`K') ///
-            varlist(`srcvars' `offset' `clvar_p' `wvar')
-        if `__fvh_ok' local fvh_vars `__fvh_append'
-    }
-    local vcecode = cond("`vcekind'" == "oim", 0, cond("`vcekind'" == "opg", 1, ///
-        cond("`vcekind'" == "robust", 2, 3)))
-    scalar __cbinary_K = `K'
-    scalar __cbinary_nsrc = `nsrc'
-    scalar __cbinary_cons = `cons'
-    scalar __cbinary_wtype = `wcode'
-    scalar __cbinary_vce = `vcecode'
-    scalar __cbinary_offset = ("`offset'" != "")
-    scalar __cbinary_cluster = (`vcecode' == 3)
-    scalar __cbinary_asis = ("`asis'" != "" | `rmcoll')
-    scalar __cbinary_screen = `screen'
-    scalar __cbinary_verbose = ("`verbose'" != "")
-    scalar __cbinary_iterate = `iterate'
-    scalar __cbinary_tol = `tolerance'
-    scalar __cbinary_ltol = `ltolerance'
-    scalar __cbinary_nrtol = `nrtolerance'
-    scalar __cbinary_use_nrtol = ("`nonrtolerance'" == "")
-    local nlog = min(`iterate', 799) + 1
-    matrix __cbinary_lls = J(2, `nlog', .)
-    matrix __cbinary_rules = J(`K' + 1, 5, 0)
-    matrix __cbinary_flags = J(1, max(`K', 1), 0)
-    matrix __cbinary_mns = J(1, max(`K', 1), 0)
-    matrix __cbinary_ilog = J(1, 20, 0)
-    if `T' > 0 {
-        matrix __cbinary_b = J(1, `T', 0)
-        matrix __cbinary_g = J(1, `T', 0)
-        matrix __cbinary_V = J(`T', `T', 0)
-        if `vcecode' >= 2 matrix __cbinary_Vmb = J(`T', `T', 0)
-    }
+        mata: _cbinary_columns("`depvar'", "`tvars'", "`tlev'", "`isbase'")
+        local nsrc : word count `srcvars'
+        * With factor variables, the plugin picks the rows on which e(b) is
+        * posted with buildfvinfo (_ctools_fvpost); their factor variables come
+        * before the marker
+        local fvh_vars
+        if `hasfv' {
+            _ctools_fvpost_setup `rhs', stub(__cbinary) names(`K') ///
+                varlist(`srcvars' `offset' `clvar_p' `wvar')
+            if `__fvh_ok' local fvh_vars `__fvh_append'
+        }
+        local vcecode = cond("`vcekind'" == "oim", 0, cond("`vcekind'" == "opg", 1, ///
+            cond("`vcekind'" == "robust", 2, 3)))
+        scalar __cbinary_K = `K'
+        scalar __cbinary_nsrc = `nsrc'
+        scalar __cbinary_cons = `cons'
+        scalar __cbinary_wtype = `wcode'
+        scalar __cbinary_vce = `vcecode'
+        scalar __cbinary_offset = ("`offset'" != "")
+        scalar __cbinary_cluster = (`vcecode' == 3)
+        scalar __cbinary_asis = ("`asis'" != "" | `rmcoll')
+        scalar __cbinary_screen = (`screen' > 0)
+        scalar __cbinary_levelcheck = (`screen' == 3)
+        scalar __cbinary_verbose = ("`verbose'" != "")
+        scalar __cbinary_iterate = `iterate'
+        scalar __cbinary_tol = `tolerance'
+        scalar __cbinary_ltol = `ltolerance'
+        scalar __cbinary_nrtol = `nrtolerance'
+        scalar __cbinary_use_nrtol = ("`nonrtolerance'" == "")
+        local nlog = min(`iterate', 799) + 1
+        matrix __cbinary_lls = J(2, `nlog', .)
+        matrix __cbinary_rules = J(`K' + 1, 5, 0)
+        matrix __cbinary_flags = J(1, max(`K', 1), 0)
+        matrix __cbinary_mns = J(1, max(`K', 1), 0)
+        matrix __cbinary_ilog = J(1, 20, 0)
+        if `T' > 0 {
+            matrix __cbinary_b = J(1, `T', 0)
+            matrix __cbinary_g = J(1, `T', 0)
+            matrix __cbinary_V = J(`T', `T', 0)
+            if `vcecode' >= 2 matrix __cbinary_Vmb = J(`T', `T', 0)
+        }
 
-    * The fit's computation overlaps Stata's e(sample) pass (ereturn post
-    * reads every observation: about 5 ms at 1M rows): fitstart reads the
-    * data, runs the checks and the perfect-prediction screen and writes the
-    * sample marker, then leaves the computation running; e(sample) is
-    * posted with placeholders for e(b) and e(V), and fitfinish returns the
-    * results, which ereturn repost puts in place. Only without factor
-    * variables (their estimability information is posted with the fit's
-    * names). fitstart finishes a small fit, or one its checks settle,
-    * itself (__cbinary_started 0) and the usual post follows. A failure or
-    * Break from the post to the results leaves no results.
-    local async = !`hasfv'
-    local fitop = cond(`async', "fitstart", "fit")
-    if "`verbose'" != "" quietly _ctools_clock __ct_call
-    capture noisily plugin call ctools_plugin `srcvars' `offset' `clvar_p' `wvar' `fvh_vars' `touse', ///
-        "`cmd' `fitop' `thropt'"
-    local rc = _rc
-    if "`verbose'" != "" quietly _ctools_clock __ct_called
-    if `rc' {
-        _ctools_cleanup cbinary
-        exit `rc'
+        * The fit's computation overlaps Stata's e(sample) pass (ereturn post
+        * reads every observation: about 5 ms at 1M rows): fitstart reads the
+        * data, runs the checks and the perfect-prediction screen and writes the
+        * sample marker, then leaves the computation running; e(sample) is
+        * posted with placeholders for e(b) and e(V), and fitfinish returns the
+        * results, which ereturn repost puts in place. Only without factor
+        * variables (their estimability information is posted with the fit's
+        * names). fitstart finishes a small fit, or one its checks settle,
+        * itself (__cbinary_started 0) and the usual post follows. A failure or
+        * Break from the post to the results leaves no results.
+        local async = !`hasfv'
+        local fitop = cond(`async', "fitstart", "fit")
+        if "`verbose'" != "" quietly _ctools_clock __ct_call
+        capture noisily plugin call ctools_plugin `srcvars' `offset' `clvar_p' `wvar' `fvh_vars' `touse', ///
+            "`cmd' `fitop' `thropt'"
+        local rc = _rc
+        if "`verbose'" != "" quietly _ctools_clock __ct_called
+        if `rc' exit `rc'
+        if `screen' == 3 {
+            if scalar(__cbinary_status) == 6 {
+                local screen 0
+                continue
+            }
+        }
+        continue, break
     }
     if `async' local async = (scalar(__cbinary_started) == 1)
     if `async' {
-        capture noisily _cbinary_async, n(`T') touse(`touse') depname(`depvar') ///
+        * (a failure from here on: _ctools_binary clears the placeholders
+        * and the plugin's fit)
+        c_local __cbinary_posting 1
+        _cbinary_async, n(`T') touse(`touse') depname(`depvar') ///
             obs(`=scalar(__cbinary_N)') fitop(`cmd' fitfinish `thropt') `verbose'
-        local rc = _rc
-        if `rc' {
-            ereturn clear
-            capture plugin call ctools_plugin, "`cmd' fitdrop"
-            _ctools_cleanup cbinary
-            exit `rc'
-        }
+        if "$CTOOLS_cbinary_fault" == "post" exit 1
     }
     local status = scalar(__cbinary_status)
     if `status' == 4 {
@@ -373,7 +480,10 @@ program define _ctools_binary, eclass
             cond(`w' == 2, "a Hessian that is not concave", ///
             cond(`w' == 3, "a nearly singular Hessian", "")))
         _ctools_cleanup cbinary
-        _cbinary_orig `link' `ver' `bymark' "`msg'" `zero'
+        * the overlapped fit's placeholders are nobody's results
+        if `async' ereturn clear
+        c_local __cbinary_posting
+        _cbinary_orig `link' `ver' `bymark' "`msg'" `"`if_typed'"' `"`exp_typed'"' `zero'
         exit
     }
     * no observations and a single one leave the previous results, as
@@ -461,6 +571,7 @@ program define _ctools_binary, eclass
     tempname b V Cns
     mata: _cbinary_results("`b'", "`V'", "`Cns'", "`names'", `cons', "`depvar'")
     local ncns = `ncns'
+    c_local __cbinary_posting 1
     local cnsopt
     if `ncns' > 0 local cnsopt cns(`Cns')
     if `async' {
@@ -475,7 +586,11 @@ program define _ctools_binary, eclass
     else if `ncns' > 0 ereturn post `b' `V' `Cns', esample(`touse') depname(`depvar') obs(`N')
     else ereturn post `b' `V', esample(`touse') depname(`depvar') obs(`N')
 
-    local rank = scalar(__cbinary_rank)
+    * e(rank) as ml counts it, from invsym(e(V))
+    tempname Vi
+    matrix `Vi' = e(V)
+    matrix `Vi' = invsym(`Vi')
+    local rank = rowsof(`Vi') - diag0cnt(`Vi')
     local ll = scalar(__cbinary_ll)
     ereturn scalar rank = `rank'
     ereturn scalar ic = `ic'
@@ -483,7 +598,7 @@ program define _ctools_binary, eclass
     ereturn scalar k_eq = 1
     ereturn scalar k_dv = 1
     ereturn scalar converged = `conv'
-    ereturn scalar rc = 0
+    ereturn scalar rc = cond(!`conv' & !`itgiven', 430, 0)
     ereturn scalar ll = `ll'
     ereturn scalar k_eq_model = 1
     if `vcecode' == 3 ereturn scalar N_clust = scalar(__cbinary_N_clust)
@@ -558,7 +673,7 @@ program define _ctools_binary, eclass
     ereturn local cmdline `"`cmdline'"'
     if "`weight'" != "" {
         ereturn local wtype `weight'
-        ereturn local wexp `"`exp'"'
+        ereturn local wexp `"`exp_shown'"'
     }
     if "`offset'" != "" ereturn local offset `offset'
     ereturn local deriv_useminbound "off"
@@ -590,6 +705,7 @@ program define _ctools_binary, eclass
     ereturn hidden local marginsderiv default Pr
     ereturn local ctools_cmd `cmd'
     ereturn local cmd `link'
+    c_local __cbinary_posting
     if "`verbose'" != "" quietly _ctools_clock __ct_posted
 
     * The display: logit's and probit's replay
@@ -598,13 +714,17 @@ program define _ctools_binary, eclass
         local title = cond("`link'" == "logit", "title(Logistic regression for grouped data)", ///
             "title(Probit regression for grouped data)")
     }
-    _prefix_display, `table' `header' norules `or' `title' `diopts'
+    * (it ends with the error e(rc) names, as after logit and probit; the
+    * results stay)
+    capture noisily _prefix_display, `table' `header' norules `or' `title' `diopts'
+    local rc = _rc
     if "`verbose'" != "" {
         if `async' _cbinary_timing `cmd' `__ct_start' `__ct_call' `__ct_called' `__ct_posted' ///
             `__ct_post' `__ct_finished'
         else _cbinary_timing `cmd' `__ct_start' `__ct_call' `__ct_called' `__ct_posted'
     }
     _ctools_cleanup cbinary
+    exit `rc'
 end
 
 * The overlap of the fit with e(sample): posts e(sample) from the marker
@@ -612,7 +732,8 @@ end
 * size (ereturn repost replaces them), while the plugin computes; then waits
 * for the fit (fitop: the plugin's fitfinish). $CTOOLS_cbinary_fault, for
 * the tests: "between" fails between the two plugin calls (as Break there
-* would), "finish" makes the second call fail.
+* would), "finish" makes the second call fail, "post" fails after it, before
+* the results replace the placeholders.
 program define _cbinary_async, eclass
     syntax, n(integer) touse(name) depname(string) obs(string) fitop(string) [Verbose]
     tempname b0 V0
@@ -635,25 +756,57 @@ program define _cbinary_async, eclass
     }
 end
 
+* Refuses vce(bootstrap) and vce(jackknife) under by:, as _vce_parserun does
+* (which refuses the option robust with them first)
+program define _cbinary_by_vce
+    args vce options
+    local 0 `", `options'"'
+    capture syntax [, Robust *]
+    if "`robust'" != "" exit
+    gettoken type : vce, parse(" ,")
+    local 0 `", `type'"'
+    capture syntax [, BOOTstrap BStrap JACKknife JACKNife JKnife *]
+    if "`bootstrap'`bstrap'`jackknife'`jacknife'`jknife'" != "" {
+        di as err "prefix {bf:by} may not be combined with option {bf:vce(`type')}"
+        exit 190
+    }
+end
+
 * Stata's own logit or probit, with the arguments the command was given
 * (less threads(), verbose and compat()); under by: on the by group. why:
-* the reason in the note, empty for a plain note.
-program define _cbinary_orig
+* the reason in the note, empty for a plain note. if_typed and exp_typed:
+* the if and the weight as typed where the arguments name variables that
+* hold their values, or empty; e(cmdline) and e(wexp) are posted with them.
+* After r(430) (no convergence) logit leaves results, but no e(cmdline).
+program define _cbinary_orig, eclass
     gettoken link 0 : 0
     gettoken ver 0 : 0
     gettoken bymark 0 : 0
     gettoken why 0 : 0
+    gettoken if_typed 0 : 0
+    gettoken exp_typed 0 : 0
     local cmd = cond("`link'" == "logit", "clogistic", "cprobit")
     syntax [anything(equalok)] [if] [in] [fw pw iw aw] [, THReads(passthru) Verbose COMPat(passthru) *]
+    if `"`options'"' != "" local options , `options'
     if "`weight'" != "" local wgt [`weight'`exp']
+    if `"`why'"' != "" di as text `"(`cmd': `why'; estimated by Stata's `link')"'
+    else di as text "(`cmd': estimated by Stata's `link')"
+    if "`bymark'" == "." & `"`if_typed'`exp_typed'"' == "" {
+        version `ver': `link' `anything' `if' `in' `wgt' `options'
+        exit
+    }
+    if `"`if_typed'"' == "" local if_typed : copy local if
+    if `"`exp_typed'"' == "" local exp_typed : copy local exp
+    if "`weight'" != "" local wgt_typed [`weight'`exp_typed']
     if "`bymark'" != "." {
         if `"`if'"' == "" local if if `bymark'
         else local if `"if (`=substr(`"`if'"', 4, .)') & `bymark'"'
     }
-    if `"`why'"' != "" di as text `"(`cmd': `why'; estimated by Stata's `link')"'
-    else di as text "(`cmd': estimated by Stata's `link')"
-    if `"`options'"' != "" local options , `options'
-    version `ver': `link' `anything' `if' `in' `wgt' `options'
+    capture noisily version `ver': `link' `anything' `if' `in' `wgt' `options'
+    local rc = _rc
+    if !`rc' ereturn local cmdline `"`link' `anything' `if_typed' `in' `wgt_typed'`options'"'
+    if inlist(`rc', 0, 430) & "`weight'" != "" ereturn local wexp `"`exp_typed'"'
+    exit `rc'
 end
 
 * verbose: the timing breakdown. With the overlap (post and finished given),
@@ -805,8 +958,9 @@ void _cbinary_named(string scalar mname, string scalar src, string scalar names,
 }
 
 /* e(rules): the perfect-prediction rules in order, then a row (4, 0, 0, 0)
- * for each term omitted as collinear, in term order; rows named by the
- * terms; J(1, 4, 0) when there are none */
+ * for each term omitted as collinear and (7, 0, 0, 0) for a base level
+ * without observations, in term order; rows named by the terms; J(1, 4, 0)
+ * when there are none */
 void _cbinary_rules_matrix(string scalar mname, string scalar names)
 {
     string rowvector nm, rn
@@ -828,8 +982,8 @@ void _cbinary_rules_matrix(string scalar mname, string scalar names)
     }
     flags = (K ? st_matrix("__cbinary_flags")[1, 1..K] : J(1, 0, .))
     for (k = 1; k <= K; k++) {
-        if (flags[k] != 2) continue
-        R = R \ (4, 0, 0, 0)
+        if (flags[k] != 2 & flags[k] != 4) continue
+        R = R \ ((flags[k] == 2 ? 4 : 7), 0, 0, 0)
         rn = rn, nm[k]
     }
     if (rows(R) == 0) {
@@ -841,7 +995,8 @@ void _cbinary_rules_matrix(string scalar mname, string scalar names)
 }
 
 /* "note: x omitted because of collinearity." for each term omitted as
- * collinear, in term order */
+ * collinear, and "note: x identifies no observations in the sample." for a
+ * base level without any, in term order */
 void _cbinary_collnotes(string scalar names)
 {
     string rowvector nm
@@ -853,8 +1008,11 @@ void _cbinary_collnotes(string scalar names)
     if (!K) return
     flags = st_matrix("__cbinary_flags")[1, 1..K]
     for (k = 1; k <= K; k++) {
-        if (flags[k] != 2) continue
-        printf("{txt}note: {bf:%s} omitted because of collinearity.\n", nm[k])
+        if (flags[k] == 2) printf("{txt}note: {bf:%s} omitted because of collinearity.\n", nm[k])
+        if (flags[k] == 4) {
+            printf("{txt}note: {bf:%s} identifies no observations in the sample.\n",
+                subinstr(nm[k], "b.", ".", 1))
+        }
     }
 }
 
@@ -1862,7 +2020,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

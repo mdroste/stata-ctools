@@ -20,10 +20,20 @@ ST_int cbinscatter_solve_with_collinearity(const ST_double *XtX,
  * OLS Residualization (Controls Only)
  * ======================================================================== */
 
+/* The regression whose choice of collinear controls to omit is followed; it
+ * goes by the share of a control's variance that the others leave:
+ * CBS_AS_REGRESS: the control with the most variance left first, below 1e-9
+ * CBS_AS_AREG:    in the order given, below 1e-8; also regress with factor
+ *                 variables
+ * CBS_AS_REGHDFE: in the order given, below 1e-9 (as regress when that omits
+ *                 another number of controls) */
+typedef enum { CBS_AS_REGRESS, CBS_AS_AREG, CBS_AS_REGHDFE } cbinscatter_reference;
+
 /*
- * Residualize y and x on control variables using OLS
- * y_resid = y - X*(X'X)^-1*X'y
- * x_resid = x - X*(X'X)^-1*X'x
+ * Residualize y and x on a constant and the control variables using OLS.
+ * Ordinary designs go through the normal equations, ill-conditioned ones
+ * through orthogonalized columns, without the controls that the
+ * reference regression omits.
  *
  * Parameters:
  *   y           - y values (N), modified in-place
@@ -33,6 +43,9 @@ ST_int cbinscatter_solve_with_collinearity(const ST_double *XtX,
  *   K           - number of control variables
  *   weights     - observation weights (NULL if unweighted)
  *   weight_type - 0=none, 1=aweight, 2=fweight, 3=pweight
+ *   reference   - which regression decides on the controls to omit
+ *   absorbed    - for controls net of absorbed effects, 1 for a control that
+ *                 the effects took out whole; NULL otherwise
  *
  * Returns:
  *   0 on success, error code on failure
@@ -44,7 +57,9 @@ ST_retcode ols_residualize(
     ST_int N,
     ST_int K,
     const ST_double *weights,
-    ST_int weight_type
+    ST_int weight_type,
+    cbinscatter_reference reference,
+    const int *absorbed
 );
 
 /* ========================================================================

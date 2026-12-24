@@ -15,7 +15,7 @@
 
 {title:Syntax}
 
-{p 8 12 2}{cmd:ctsfill} [{cmd:,} {opt f:ull} {opt g:enerate(newvar)} {opt compat(tsfill)} {opt threads(#)} {opt verbose}]
+{p 8 12 2}{cmd:ctsfill} [{cmd:,} {opt f:ull} {opt g:enerate(newvar)} {opt compat(tsfill)} {opt thr:eads(#)} {opt v:erbose}]
 
 {p 8 12 2}{cmd:ctsfill, restore}
 
@@ -61,6 +61,11 @@ the data, instead of from its own first to its last time.
 for the added observations and 0 for the others, as the last variable. It is
 a ctools extension; {cmd:tsfill} has no such option.
 
+{pstd}{opt compat(tsfill)} runs Stata's {cmd:tsfill}. Use it to reproduce its
+order of observations with the same missing time value or its error on panel
+data without observations, or to fill beyond 2,147,483,647 observations. It
+cannot be combined with {opt restore}.
+
 {pstd}{opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
 
@@ -97,21 +102,19 @@ observations it added:
 {marker remarks}{...}
 {title:Remarks}
 
-{pstd}
-{opt compat(tsfill)} uses Stata's {cmd:tsfill} for the original ordering, empty-panel errors and expansion beyond the plugin row limit. Use it only on a fill request.
-
 {pstd}The plugin works out the added observations from the panel and time
 variables and, on long data, copies every observation and writes the whole
 result at once, without Stata's {cmd:expand} and sorts. Wide, short data
-(fewer than about 3,000 observations per variable), and data with {cmd:strL}
-or {cmd:str2045} variables (which a plugin cannot write), get the added
-observations at the end and are then sorted by Stata. When a panel's times
-are not on the grid of the delta (possible when the data change after
-{cmd:tsset}), {cmd:ctsfill} calls Stata's {cmd:tsfill}.
+(fewer than about 3,000 observations per variable), data with {cmd:strL}
+or {cmd:str2045} variables (which a plugin cannot write), and data with
+{cmd:e(sample)} set get the added observations at the end and are then sorted
+by Stata. When a panel's times are not on the grid of the delta (possible when
+the data change after {cmd:tsset}), or the time variable's storage type cannot
+hold an added time exactly, {cmd:ctsfill} calls Stata's {cmd:tsfill}.
 
 {pstd}When nothing is to be added, {cmd:ctsfill} only sorts by panel and time,
 as {cmd:tsfill} does (data already sorted that way are left alone), so
-{cmd:c(changed)} stays as it was.
+{cmd:c(changed)} stays as it was unless {opt generate()} adds its variable.
 
 {pstd}If {cmd:ctsfill} fails after it has emptied the dataset (for example when
 memory runs out), it puts the original data back, sort order included. If even

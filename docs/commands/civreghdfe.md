@@ -8,41 +8,47 @@ Instrumental variables regression with high-dimensional fixed effects.
 
 ## Syntax
 
-```stata
-civreghdfe depvar [(endogvars = instruments)] [exogvars] [if] [in] [weight] [, absorb(varlist) options]
+```text
+civreghdfe depvar [([endogvars] = instruments)] [exogvars] [if] [in] [weight] [, absorb(varlist) options]
 civreghdfe [, first ffirst rf sfirst dropfirst droprf dropsfirst level(#) noheader nofooter ///
               eform(string) plus noomitted vsquish noemptycells baselevels allbaselevels nowildtable]
+civreghdfe, version
 ```
 
 Omit the estimator option for 2SLS. Typing `2sls` as an option gives error
-198. Omitting the parenthesized instrument specification fits OLS.
+198. Omitting the parenthesized instrument specification fits OLS. Without
+endogenous variables, as in `(= z)`, the command fits OLS and tests the
+excluded instruments `z` (Sargan or Hansen), as `ivreg2` does.
 
 The second syntax replays a compiled fit. Use `first`, `rf` or `sfirst`
 to display equations stored by `savefirst`, `saverf` or `savesfirst`,
 respectively. `ffirst` displays the summary in `e(first)`. The three
-`drop*` options discard the corresponding stored equations. Replay accepts
+`drop*` options discard the corresponding stored equations. The replay
+displays a message in place of results that were not stored. It accepts
 only the options shown above. For instance, `coeflegend` works at estimation
 and gives error 198 on replay. Replay with `by:` gives error 601, and
 replay after an unrelated estimation command gives error 301.
 
 ## Options
 
+This page lists the main options and stored results. `help civreghdfe` lists all.
+
 ### Main options
 
 | Option | Description |
 |--------|-------------|
 | `absorb(varlist)` | Categorical fixed effects to absorb (optional). Heterogeneous slopes are specified as in reghdfe (`id#c.x`, `id##c.x`, `id##c.(x z)`, up to ten intercepts and slopes in the compiled fit) and are not allowed with `vce(bootstrap)`, `fevce()` or `wildbootstrap()` |
-| `absorb(newvar=absvar ...)`, `absorb(..., savefe)` | Save named effects in `newvar` and unnamed effects in `__hdfe#__` with `savefe`. The first effect with an intercept includes the constant. The command recovers the coefficients of partialled controls before computing the effects. See [Prediction](#prediction) for the distinction between a saved effect and `predict, d` |
+| `absorb(newvar=absvar ...)`, `absorb(..., savefe)` | Save named effects in `newvar` and unnamed effects in `__hdfe#__` with `savefe`. The names must be new, and `__hdfe#__` must not exist even for an effect you name. The first effect with an intercept includes the constant. The command recovers the coefficients of partialled controls before computing the effects. See [Prediction](#prediction) for the distinction between a saved effect and `predict, d` |
 
 ### Variance and standard error options
 
 | Option | Description |
 |--------|-------------|
-| `vce(vcetype)` | `unadjusted` or `ols`, `robust` or `r`, `cluster clustvar`, or `cluster clustvar1 clustvar2`. The compiled fit rejects `vce(un)` and `vce(rob)` |
+| `vce(vcetype)` | `unadjusted` or `ols`, `robust` or `r`, `cluster clustvar`, or `cluster clustvar1 clustvar2`. The compiled fit rejects `vce(un)`, `vce(rob)` and `vce(conventional)` |
 | `vce(conley #, latitude(var) longitude(var) [conleyopts])` | Conley spatial HAC standard errors with a cutoff of `#` km (a ctools addition; below) |
 | `robust`, `cluster(varlist)` | Aliases for `vce(robust)` and `vce(cluster varlist)` |
 | `bw(#)` | Kernel bandwidth: AC standard errors, or HAC with `robust` (data must be `tsset`); `bw(auto)` selects it (Newey-West 1994, time series only) |
-| `kernel(string)` | Kernel for `bw()`: `bartlett` (default), `parzen`, `qs`, `truncated`, `thann`, `thamm` (Tukey-Hamming), `dan` (Daniell), `ten` (Tent) |
+| `kernel(string)` | Kernel for `bw()`: `bartlett` (default), `parzen`, `qs`, `truncated`, `thann`, `thamm` (Tukey-Hamming), `dan` (Daniell), `ten` (Tent). `help civreghdfe` lists the other accepted names; no other abbreviations work |
 | `center` | Centered moments in the robust, cluster and kernel S matrix |
 | `dkraay(#)` | Driscoll-Kraay standard errors with bandwidth `#` (tsset panel data) |
 | `kiefer` | Kiefer standard errors: within-panel autocorrelation (tsset panel data) |
@@ -125,8 +131,8 @@ at least one endogenous regressor and either `vce(robust)` or one-way
 `vce(conley #, latitude(var) longitude(var) [conleyopts])` allows correlation
 between observations up to `#` km apart (coordinates in degrees) and, with
 `lagcutoff()`, within a panel unit over time (Conley 1999). `ivreghdfe` and
-`ivreg2` have no such option. The word may be abbreviated to `conl`, in any case;
-`vce(con)` and `vce(conv)` keep their old meaning. The `conleyopts` are those
+`ivreg2` have no such option. The word may be abbreviated to `conl`, in any case.
+The `conleyopts` are those
 of [creghdfe](creghdfe.md#conley-standard-errors): `distcutoff(#)`, `time()`,
 `panel()` (or `id()`), `notime`, `nopanel`, `lagcutoff(#)`, `bartlett`,
 `acreg`, `lagdistcutoff(#)` and `hac`, with its two conventions: by default
@@ -170,9 +176,9 @@ observation share its location and are correlated with each other (as in
 | Option | Description |
 |--------|-------------|
 | `tolerance(#)` | Fixed-effect solver convergence tolerance (default: 1e-8) |
-| `maxiter(#)` | Maximum solver iterations, default 16,000. `iterate()` is a synonym. A dot sets the cap to 2,147,483,646. A limit below 1,000 selects reghdfe's iteration |
-| `liml`, `fuller(#)`, `kclass(#)` | [LIML and k-class estimators](#liml-and-k-class-estimators). Specify `fuller(#)` alone with a positive parameter for Fuller's correction |
-| `gmm2s`, `cue` | Two-step or continuously updated GMM |
+| `maxiter(#)` | Maximum solver iterations, default 16,000. `iterate()` is a synonym. A dot sets the cap to 2,147,483,646. A limit below 1,000 selects reghdfe's alternating projections |
+| `liml`, `fuller(#)`, `kclass(#)` | [LIML and k-class estimators](#liml-and-k-class-estimators). A positive `fuller(#)` applies Fuller's correction, also with `liml` |
+| `gmm2s`, `cue` | Two-step or continuously updated GMM. If the CUE search has not converged after 100 iterations, the command prints a warning and posts the last estimates without an error; `maxiter()` and `tolerance()` do not apply to it |
 | `b0(matrix)` | Evaluate the CUE objective, covariance and residual statistics at supplied coefficients. Implies `noid` |
 | `wmatrix(matrix)`, `smatrix(matrix)` | `ivreg2`'s user-supplied weighting matrix W (the `gmmw` model; first step of `gmm2s`) and covariance matrix S |
 | `partial(varlist)` | Partial out the listed exogenous regressors. `fwl()` is a synonym. `_cons` partials out the constant without `absorb()` or `noconstant`. `_all` selects all included exogenous regressors. Implies `bvclean` except with `vce(bootstrap)`, `fevce()` or `wildbootstrap` |
@@ -180,6 +186,10 @@ observation share its location and are correlated with each other (as in
 | `tvar()`, `ivar()` | `ivreg2`'s time and panel variables: they must be the `tsset` ones (error 5 otherwise, as in `ivreg2`) |
 | `bvclean` | `e(b)` and `e(V)` without base levels and omitted terms (factor levels named as `ivreg2` names them, e.g. `1bn.a`); not with the bootstraps |
 | `fvall`, `fvsep`, `useqr` | Choose `compat(ivreg2)` or `compat(ivreghdfe)` for the corresponding expansion and factorization rules. The compiled fit keeps its own expansion and solver and reports this choice |
+| `nocollin` | Skip `ivreg2`'s collinearity checks of the variables |
+| `keepsingletons` | Keep singleton groups of the absorbed effects |
+| `dofadjustments(list)` | Absorbed degrees of freedom, as in `reghdfe`: `all` (default), `none`, `firstpair`, `pairwise`, `clusters`, `continuous`; see [creghdfe](creghdfe.md) |
+| `dofminus(#)`, `sdofminus(#)` | Subtract the integer # (default 0) from the residual degrees of freedom, or only in the small-sample covariance multiplier |
 | `groupvar(newvar)` | `reghdfe`'s mobility group of the first two absorbed effects on `e(sample)` (with two or more effects) |
 | `technique()`, `transform()`, `acceleration()` | With `absorb()`, `technique(map)` runs alternating projections. Choose `symmetric_kaczmarz` (default), `kaczmarz` or `cimmino` with `transform()` and `cg` (default), `sd`, `aitken` or `none` with `acceleration()`. The same settings apply to first-stage and reduced-form refits |
 | `preconditioner()` | Applies to `technique(lsmr)` and `technique(lsqr)` through the installed `ivreghdfe`. Specified alone, selects MAP, which has no preconditioner |
@@ -249,7 +259,7 @@ civreghdfe ln_wage (tenure = union) age, absorb(idcode) verbose
 The following templates require your own panel data. The Conley examples
 use a county panel declared with `xtset county year` and coordinates in degrees.
 
-```stata
+```stata template
 * Conley standard errors within 500 km and up to two years apart
 civreghdfe y (x = z1 z2) w, absorb(county year) vce(conley 500, latitude(lat) longitude(lon) lagcutoff(2))
 * Use acreg's conventions
@@ -321,12 +331,13 @@ retained observations for unweighted fits, `aweight`s and `pweight`s.
 For `fweight`s and `iweight`s it is the sum of the retained weights.
 The command rejects `α > N_eff − L` with error 198.
 
-Specify `fuller(α)` alone with positive α. The command ignores `fuller(0)`.
-A negative parameter alone selects unmodified LIML. Adding `liml` to
-positive `fuller()` also gives unmodified LIML, while adding it to negative
-`fuller()` gives error 198. A positive `kclass()` supplies k directly.
+The command ignores `fuller(0)`. A negative parameter alone selects
+unmodified LIML. Adding `liml` to a positive `fuller()` changes nothing, as in
+`ivreg2`, while adding it to negative `fuller()` gives error 198. A positive `kclass()` supplies k directly.
 With `liml kclass(#)` and a positive value, the fit is labeled LIML and
 `e(lambda)` is missing. `kclass(1)` gives 2SLS and `kclass(0)` is ignored.
+A k above 1 so large that X'(I - kM_Z)X is not positive definite gives error
+198; `ivreg2` reports such a fit with zero standard errors.
 
 In this example `partial(weight)` removes the regressor `weight` and the constant
 from `Z`. Two instruments remain, so `fuller(1)` subtracts 1/72 from λ.
@@ -400,7 +411,7 @@ The kernel-based estimators follow `ivreg2`:
 - The bandwidth may not exceed the time span of the sample.
 - All of `ivreg2`'s kernels are available. As in `ivreg2`, `e(kernel)` is "Danielle" for the Daniell kernel, and the Quadratic Spectral, Daniell and Tent kernels use every lag up to the time span.
 - `bw(auto)` is Newey and West's (1994) selection from the first-step residuals, as in `ivreg2`. It works with the Bartlett, Parzen and Quadratic Spectral kernels (others get bw=1 with a warning) and with time series only (error 198 with panel data), and is not allowed with LIML, k-class or `b0()`. The chosen bandwidth is stored in `e(bw)`, and the choice is described in `e(bwchoice)`.
-- `center` centers the moments of the robust, cluster and kernel S as `ivreg2` does; as in `ivreg2`, the identification statistics are not centered.
+- `center` centers the moments of the robust, cluster and kernel S as `ivreg2` does. The 2SLS variances change only with aweights or pweights, because otherwise the 2SLS moments are orthogonal to the mean. As in `ivreg2`, the identification statistics are not centered.
 
 The J statistic, the `orthog()` C statistic, the `endogtest()` statistic and
 the `gmm2s` and `cue` weighting matrices use the moment covariance S for the
@@ -415,6 +426,10 @@ strength or exogeneity. The usual homoskedastic diagnostics are the Anderson
 LM and Cragg–Donald Wald F. The robust and clustered diagnostics use the
 Kleibergen–Paap rk LM and Wald F when available. Stock–Yogo critical values
 apply to the Cragg–Donald statistic under independent homoskedastic errors.
+They are read from the library installed with `ivreg2` or `ivreghdfe`. Without
+either, the output has only the maximal IV size values for 2SLS with one
+endogenous regressor and one to three excluded instruments, or two endogenous
+regressors and three.
 
 With a kernel VCE, the identification and redundancy statistics and the
 model re-estimated for `endogtest()` use the Bartlett kernel regardless of
@@ -429,8 +444,10 @@ coefficients in `e(b)`. It omits absorbed effects and partialled controls.
 out terms without `absorb()`, only `residuals` is available.
 
 Save the structural residual `r` during estimation with `residuals(r)` or
-`residuals2`. Keep this variable for `xbd`, `d` and `dresiduals` and for
-`residuals` with absorbed effects. Saving fixed effects alone is insufficient.
+`residuals2`. Keep this variable, whose name is in `e(resid)`, under the same
+name for `xbd`, `d` and `dresiduals` and for `residuals` with absorbed effects.
+Saving fixed effects alone is insufficient. `score` is a synonym for `residuals`.
+`suest` is refused after `civreghdfe` (error 322), as after `ivreg2`.
 
 | Prediction | Value with absorbed effects |
 |---|---|
@@ -488,20 +505,20 @@ overidentification results remain available for IV fits.
 | `e(df_r)` | Structural residual degrees of freedom with `small` or `absorb()`. Omitted with `vce(bootstrap)` |
 | `e(chi2)`, `e(p)` | Wald test of the regressors (with `vce(bootstrap)`, in place of `e(F)`) |
 | `e(N_reps)`, `e(N_misreps)` | Bootstrap replicates, and those incomplete (with `vce(bootstrap)`) |
-| `e(fe_N_reps)`, `e(fe_split_reps)`, `e(fe_norm_warning)` | As `creghdfe` (with `fevce(bootstrap)`) |
+| `e(fe_N_reps)`, `e(fe_split_reps)`, `e(fe_norm_warning)`, `e(fe_level)` | As `creghdfe` (with `fevce(bootstrap)`) |
 | `e(wb_reps)`, `e(wb_misreps)`, `e(wb_enumerated)`, `e(wb_N_clust)`, `e(wb_level)` | As `creghdfe` (with `wildbootstrap`) |
-| `e(df_a)` | Absorbed degrees of freedom |
-| `e(K)` | Number of regressors |
+| `e(df_a)` | Absorbed degrees of freedom, without the effects nested in the clusters |
+| `e(K)` | Number of regressors, including any constant |
 | `e(K_endog)` | Number of endogenous regressors |
-| `e(K_exog)` | Number of exogenous regressors |
-| `e(K_iv)` | Expanded count of excluded instruments and included exogenous terms before partialling and rank reductions |
+| `e(K_exog)` | Number of exogenous regressors, including any constant (`e(inexog_ct)` leaves it out) |
+| `e(K_iv)` | Expanded count of excluded instruments and included exogenous terms, with any constant, before partialling and rank reductions |
 | `e(rankzz)` | Retained instrument count used in Fuller's correction |
 | `e(lambda)`, `e(kclass)` | LIML root before any correction and the k used for estimation. A supplied positive `kclass()` sets k directly |
 | `e(fuller)` | Fuller parameter when the correction applies |
 | `e(G)` | Number of absorbed intercepts and slopes |
 | `e(N_hdfe)`, `e(N_hdfe_extended)` | Number of absorbed effects, and of their intercepts and slopes (as reghdfe) |
 | `e(N_clust)` | Cluster count, the smaller count for two-way clustering and the number of time periods for Driscoll–Kraay |
-| `e(N_clust1)`, `e(N_clust2)` | Cluster counts in the order specified for two-way clustering |
+| `e(N_clust1)`, `e(N_clust2)` | Cluster counts in the first (or only) and the second dimension |
 | `e(bw)` | Kernel bandwidth (kernel-based VCE; the time span for `kiefer`) |
 | `e(F_first#)` | Excluded-instrument F for endogenous term `#` in the original order, even without `first`. Missing for a dropped term |
 | `e(partial_r2_#)` | Partial R² for each retained term in the same numbering when `e(first)` is stored |
@@ -513,6 +530,9 @@ overidentification results remain available for IV fits.
 | `e(j)`, `e(jdf)`, `e(jp)` | Sargan or Hansen J statistic, degrees of freedom and p-value when overidentified. With `b0()`, `e(j)` is the CUE objective at the supplied coefficients |
 | `e(arf)`, `e(arfp)`, `e(ardf)`, `e(ardf_r)`, `e(archi2)`, `e(archi2p)` | Anderson-Rubin Wald tests (with `first`, `ffirst`, `sfirst`, `savefirst`, `savesfirst`) |
 | `e(sstat)`, `e(sstatp)`, `e(sstatdf)` | Stock-Wright LM S statistic |
+| `e(cstat)`, `e(cstat_df)`, `e(cstat_p)` | C statistic, degrees of freedom and p-value (with `orthog()`) |
+| `e(endogtest)`, `e(endogtest_df)`, `e(endogtest_p)` | The same for `endogtest()` |
+| `e(redund)`, `e(redund_df)`, `e(redund_p)` | The same for `redundant()` |
 | `e(center)` | 1 with `center` |
 | `e(conley_cutoff)`, `e(conley_lag)` | Conley distance cutoff (km) and lag cutoff (if `vce(conley)`); `e(conley_lagdist)`, `e(conley_hac)` with `acreg` |
 | `e(conley_pairs)`, `e(conley_periods)`, `e(conley_units)` | Pairs with nonzero weight (ordered, each observation with itself), periods and panel units (if `vce(conley)`) |
@@ -532,8 +552,9 @@ overidentification results remain available for IV fits.
 | `e(extended_absvars)` | Absorbed intercepts and slopes, as reghdfe names them |
 | `e(transform)`, `e(acceleration)` | Canonical settings for explicit MAP requests |
 | `e(rank_omitted_x)`, `e(rank_omitted_z)` | Regressors and excluded instruments dropped by the numerical rank checks |
+| `e(resid)` | Variable holding the saved residuals (with `residuals()` or `residuals2`); `predict` reads it |
 | `e(savefe)` | Variables holding the saved fixed effects |
-| `e(vcetype)` | VCE type (`Bootstrap` with `vce(bootstrap)`, `Conley` with `vce(conley)`) |
+| `e(vcetype)` | `Robust` with a robust, clustered or Driscoll–Kraay VCE or `pweight`s, `Conley` with `vce(conley)`, `Bootstrap` with `vce(bootstrap)` (`Bstrap *` with its `mse`), otherwise empty. `e(vce)` tells one-way from two-way clusters |
 | `e(model)` | `ivreg2`'s estimator: `iv`, `ols` (no endogenous regressors), `liml` (also Fuller's), `kclass`, `gmm2s`, `cue` (also `b0()`), `gmmw` |
 | `e(title)`, `e(subtitle)`, `e(hacsubtitleB)`, `e(hacsubtitleV)`, `e(hacsubtitleV2)` | `ivreg2`'s titles (`title()` sets `e(title)`) |
 | `e(vce)` | `ivreg2`'s VCE description (`robust`, `cluster`, `two-way cluster`, `hac`/`ac` with kernel and bandwidth, `psd0`/`psda`); `conley` with `vce(conley)` |
@@ -542,7 +563,7 @@ overidentification results remain available for IV fits.
 | `e(clist)`, `e(elist)`, `e(redlist)`, `e(partialsmall)` | `ivreg2`'s tested-variable lists and small-sample flag |
 | `e(absvars)`, `e(title2)`, `e(dofmethod)` | `reghdfe`'s footnote results (with `absorb()`) |
 | `e(vce)`, `e(prefix)`, `e(rngstate)`, `e(draws)`, `e(cluster_bs)`, `e(strata_bs)` | `bootstrap` and its settings (with `vce(bootstrap)`) |
-| `e(fevce)`, `e(fe_se)`, `e(fe_nrep)`, `e(fe_dse)` | As `creghdfe` (with `fevce(bootstrap)`) |
+| `e(fevce)`, `e(fe_se)`, `e(fe_nrep)`, `e(fe_lb)`, `e(fe_ub)`, `e(fe_dse)`, `e(fe_rngstate)`, `e(fe_draws)`, `e(fe_cluster_bs)`, `e(fe_strata_bs)` | As `creghdfe` (with `fevce(bootstrap)`) |
 | `e(wb_method)` | `wre`, or `wue` with `nonull` (with `wildbootstrap`) |
 | `e(wb_weighttype)`, `e(wb_ptype)`, `e(wb_coefs)`, `e(wb_bootclust)`, `e(wb_fe_path)`, `e(wb_rngstate)` | As `creghdfe` (with `wildbootstrap`) |
 | `e(clustvar)` | Cluster variable (if clustered) |
@@ -583,17 +604,19 @@ overidentification results remain available for IV fits.
 
 ## Errors
 
-`maxiter()` and `tolerance()` must be positive. If the fixed-effect solver reaches its iteration limit without converging, `civreghdfe` exits with error 430.
+`maxiter()` and `tolerance()` must be positive.
 
-## See also
+| Error | Cause |
+|---|---|
+| 430 | The fixed-effect solver reached its iteration limit without converging |
+| 459 | A cluster dimension has fewer than two clusters |
+| 481 | Fewer excluded instruments than endogenous regressors |
+| 506 | `gmm2s` or `cue` with a moment covariance that is not of full rank |
+| 2001 | No observations, or without `absorb()` no more observations than instruments (constant included) |
 
-- [ctools Overview](../../README.md)
-- [creghdfe](creghdfe.md) - OLS regression with HDFE
-- ivreghdfe - Original implementation (if installed)
-- [ivreg2](https://ideas.repec.org/c/boc/bocode/s425401.html) - Alternative IV estimation
-- Conley, T. G. 1999. GMM estimation with cross sectional dependence. *Journal of Econometrics* 92: 1-45.
-- Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with economic production in the Caribbean and Central America. *Proceedings of the National Academy of Sciences* 107: 15367-15372.
-- Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper 12584.
+An error, even a rejected option, can clear the previous estimation results.
+Store those you need with `estimates store`. They stay with `noreturn` and when
+the command line refers to `e()`, `_b[]`, `_se[]` or `_coef[]`.
 
 ## Explicit reference behavior
 
@@ -623,7 +646,7 @@ The compiled fit keeps its safeguards against projection noise. It marks
 absorbed regressors with `o.` except in an all-zero system of plain
 regressors, which retains the original names.
 
-```stata
+```stata template
 civreghdfe y (x = z), absorb(h1-h11) compat(ivreghdfe)
 civreghdfe y (x = z), absorb(id year) accel(none)
 ```
@@ -639,3 +662,14 @@ fits require the reference estimator and its dependencies. Use reference
 estimation options on those calls. Speed, results, inference, predictions
 and replay follow the installed version. `e(cmd)` is `ivreghdfe` or `ivreg2` and
 `e(ctools_cmd)` records `civreghdfe`.
+
+## See also
+
+- [ctools Overview](../../README.md)
+- [creghdfe](creghdfe.md) - OLS regression with HDFE
+- ivreghdfe - Original implementation (if installed)
+- [ivreg2](https://ideas.repec.org/c/boc/bocode/s425401.html) - Alternative IV estimation
+- `help civreghdfe` lists the references for the other methods.
+- Conley, T. G. 1999. GMM estimation with cross sectional dependence. *Journal of Econometrics* 92: 1-45.
+- Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with economic production in the Caribbean and Central America. *Proceedings of the National Academy of Sciences* 107: 15367-15372.
+- Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper 12584.

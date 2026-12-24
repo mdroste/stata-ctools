@@ -57,6 +57,65 @@ void creg_layout_free(creg_layout *lay)
     memset(lay, 0, sizeof(*lay));
 }
 
+int creg_levels_present(const ST_double *const *cols, const ST_double *level, ST_int n, ST_int N)
+{
+    /* the distinct columns, each with a table level -> 0 not wanted, 1
+     * wanted, 2 found */
+    const size_t cap = (size_t)(n > 0 ? n : 1);
+    const ST_double **x = (const ST_double **)malloc(cap * sizeof(ST_double *));
+    ST_int *of = (ST_int *)malloc(cap * sizeof(ST_int)), *size = (ST_int *)calloc(cap, sizeof(ST_int));
+    unsigned char **seen = (unsigned char **)calloc(cap, sizeof(unsigned char *));
+    ST_int nx = 0, pending = 0;
+    int ok = x && of && size && seen ? 1 : -1;
+    for (ST_int k = 0; k < n && ok == 1; k++)
+    {
+        if (level[k] < 0)
+            continue;
+        if (!(level[k] <= CREG_FACTOR_MAXLEVEL) || level[k] != floor(level[k]))
+        {
+            ok = -1;
+            break;
+        }
+        /* (a term's neighbours are mostly of the same variable) */
+        ST_int j = nx - 1;
+        while (j >= 0 && x[j] != cols[k])
+            j--;
+        if (j < 0)
+            x[j = nx++] = cols[k];
+        of[k] = j;
+        if ((ST_int)level[k] + 1 > size[j])
+            size[j] = (ST_int)level[k] + 1;
+    }
+    for (ST_int j = 0; j < nx && ok == 1; j++)
+        if (!(seen[j] = (unsigned char *)calloc((size_t)size[j], 1)))
+            ok = -1;
+    for (ST_int k = 0; k < n && ok == 1; k++)
+        if (level[k] >= 0 && !seen[of[k]][(ST_int)level[k]])
+        {
+            seen[of[k]][(ST_int)level[k]] = 1;
+            pending++;
+        }
+    for (ST_int i = 0; i < N && pending > 0 && ok == 1; i++)
+        for (ST_int j = 0; j < nx; j++)
+        {
+            const ST_double v = x[j][i];
+            if (v >= 0 && v < size[j] && v == floor(v) && seen[j][(ST_int)v] == 1)
+            {
+                seen[j][(ST_int)v] = 2;
+                pending--;
+            }
+        }
+    if (ok == 1 && pending > 0)
+        ok = 0;
+    for (ST_int j = 0; j < nx && seen; j++)
+        free(seen[j]);
+    free(seen);
+    free(size);
+    free(of);
+    free(x);
+    return ok;
+}
+
 int creg_layout_dense(creg_layout *lay, ST_int K)
 {
     memset(lay, 0, sizeof(*lay));

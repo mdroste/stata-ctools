@@ -353,6 +353,11 @@ static void parser_and_tiles(void)
     v = eval_num("strpos(s, \"\")", 0, NULL);
     SAME(v[0], 1);
     SAME(v[2], 0);
+    v = eval_num("strpos(s, s)", 0, NULL);
+    for (int i = 0; i < 12; i++)
+        SAME(v[i], i == 2 ? 0 : 1);
+    v = eval_num("strpos(\"\", \"\")", 0, NULL);
+    SAME(v[0], 0);
     v = eval_num("s < \"a\"", 0, NULL);
     SAME(v[7], 1); /* "B" < "a" */
     SAME(v[2], 1); /* "" < "a" */

@@ -33,6 +33,7 @@ typedef struct sas7bdat_column_text_s {
 typedef struct sas7bdat_column_text_array_s {
     int64_t                    count;
     sas7bdat_column_text_t   **column_texts;
+    int                        ctools_failed; /* ctools: a text was lost for lack of memory */
 } sas7bdat_column_text_array_t;
 
 typedef struct sas7bdat_write_ctx_s {
@@ -87,7 +88,12 @@ static int32_t sas7bdat_count_data_pages(readstat_writer_t *writer, sas_header_i
 
 static sas7bdat_column_text_t *sas7bdat_column_text_init(int64_t index, size_t len) {
     sas7bdat_column_text_t *column_text = calloc(1, sizeof(sas7bdat_column_text_t));
-    column_text->data = malloc(len);
+    if (column_text == NULL) /* ctools */
+        return NULL;
+    if ((column_text->data = malloc(len)) == NULL) { /* ctools */
+        free(column_text);
+        return NULL;
+    }
     column_text->capacity = len;
     column_text->index = index;
     return column_text;
@@ -114,13 +120,20 @@ static sas_text_ref_t sas7bdat_make_text_ref(sas7bdat_column_text_array_t *colum
     sas7bdat_column_text_t *column_text = column_text_array->column_texts[
         column_text_array->count-1];
     if (column_text->used + padded_len > column_text->capacity) {
-        column_text_array->count++;
-        column_text_array->column_texts = realloc(column_text_array->column_texts,
-                sizeof(sas7bdat_column_text_t *) * column_text_array->count);
+        /* ctools: checks both allocations */
+        sas7bdat_column_text_t **grown = realloc(column_text_array->column_texts,
+                sizeof(sas7bdat_column_text_t *) * (column_text_array->count + 1));
+        if (grown)
+            column_text_array->column_texts = grown;
 
-        column_text = sas7bdat_column_text_init(column_text_array->count-1,
-                column_text->capacity);
-        column_text_array->column_texts[column_text_array->count-1] = column_text;
+        column_text = grown ? sas7bdat_column_text_init(column_text_array->count,
+                column_text->capacity) : NULL;
+        if (column_text == NULL) {
+            sas_text_ref_t none = { 0 };
+            column_text_array->ctools_failed = 1;
+            return none;
+        }
+        column_text_array->column_texts[column_text_array->count++] = column_text;
     }
     sas_text_ref_t text_ref = {
         .index = column_text->index,
@@ -150,9 +163,14 @@ static readstat_error_t sas7bdat_emit_header(readstat_writer_t *writer, sas_head
 
 static sas7bdat_subheader_t *sas7bdat_subheader_init(uint32_t signature, size_t len) {
     sas7bdat_subheader_t *subheader = calloc(1, sizeof(sas7bdat_subheader_t));
+    if (subheader == NULL) /* ctools */
+        return NULL;
     subheader->signature = signature;
     subheader->len = len;
-    subheader->data = calloc(1, len);
+    if ((subheader->data = calloc(1, len)) == NULL) { /* ctools */
+        free(subheader);
+        return NULL;
+    }
 
     return subheader;
 }
@@ -162,6 +180,8 @@ static sas7bdat_subheader_t *sas7bdat_row_size_subheader_init(readstat_writer_t 
     sas7bdat_subheader_t *subheader = sas7bdat_subheader_init(
             SAS_SUBHEADER_SIGNATURE_ROW_SIZE,
             hinfo->u64 ? 808 : 480);
+    if (subheader == NULL) /* ctools */
+        return NULL;
 
     if (hinfo->u64) {
         int64_t row_length = sas7bdat_row_length(writer);
@@ -207,6 +227,8 @@ static sas7bdat_subheader_t *sas7bdat_col_size_subheader_init(readstat_writer_t 
     sas7bdat_subheader_t *subheader = sas7bdat_subheader_init(
             SAS_SUBHEADER_SIGNATURE_COLUMN_SIZE,
             hinfo->u64 ? 24 : 12);
+    if (subheader == NULL) /* ctools */
+        return NULL;
     if (hinfo->u64) {
         int64_t col_count = writer->variables_count;
         memcpy(&subheader->data[8], &col_count, sizeof(int64_t));
@@ -229,6 +251,8 @@ static sas7bdat_subheader_t *sas7bdat_col_name_subheader_init(readstat_writer_t 
     uint16_t remainder = sas_subheader_remainder(len, signature_len);
     sas7bdat_subheader_t *subheader = sas7bdat_subheader_init(
             SAS_SUBHEADER_SIGNATURE_COLUMN_NAME, len);
+    if (subheader == NULL) /* ctools */
+        return NULL;
     memcpy(&subheader->data[signature_len], &remainder, sizeof(uint16_t));
     
     int i;
@@ -255,6 +279,8 @@ static sas7bdat_subheader_t *sas7bdat_col_attrs_subheader_init(readstat_writer_t
     uint16_t remainder = sas_subheader_remainder(len, signature_len);
     sas7bdat_subheader_t *subheader = sas7bdat_subheader_init(
             SAS_SUBHEADER_SIGNATURE_COLUMN_ATTRS, len);
+    if (subheader == NULL) /* ctools */
+        return NULL;
     memcpy(&subheader->data[signature_len], &remainder, sizeof(uint16_t));
 
     char *ptrs = &subheader->data[signature_len+8];
@@ -294,6 +320,8 @@ static sas7bdat_subheader_t *sas7bdat_col_format_subheader_init(readstat_variabl
     sas7bdat_subheader_t *subheader = sas7bdat_subheader_init(
             SAS_SUBHEADER_SIGNATURE_COLUMN_FORMAT,
             hinfo->u64 ? 64 : 52);
+    if (subheader == NULL) /* ctools */
+        return NULL;
     const char *format = readstat_variable_get_format(variable);
     const char *label = readstat_variable_get_label(variable);
     off_t format_offset = hinfo->u64 ? 46 : 34;
@@ -326,69 +354,14 @@ static sas7bdat_subheader_t *sas7bdat_col_text_subheader_init(readstat_writer_t 
     size_t len = sas7bdat_col_text_subheader_length(hinfo, column_text);
     sas7bdat_subheader_t *subheader = sas7bdat_subheader_init(
             SAS_SUBHEADER_SIGNATURE_COLUMN_TEXT, len);
+    if (subheader == NULL) /* ctools */
+        return NULL;
 
     uint16_t used = sas_subheader_remainder(len, signature_len);
     memcpy(&subheader->data[signature_len], &used, sizeof(uint16_t));
     memset(&subheader->data[signature_len+12], ' ', 8);
     memcpy(&subheader->data[signature_len+28], column_text->data, column_text->used);
     return subheader;
-}
-
-static sas7bdat_subheader_array_t *sas7bdat_subheader_array_init(readstat_writer_t *writer,
-        sas_header_info_t *hinfo) {
-    sas7bdat_column_text_array_t *column_text_array = calloc(1, sizeof(sas7bdat_column_text_array_t));
-    column_text_array->count = 1;
-    column_text_array->column_texts = malloc(sizeof(sas7bdat_column_text_t *));
-    column_text_array->column_texts[0] = sas7bdat_column_text_init(0, 
-            hinfo->page_size - hinfo->page_header_size - hinfo->subheader_pointer_size - 
-            sas7bdat_col_text_subheader_length(hinfo, NULL));
-
-    sas7bdat_subheader_array_t *sarray = calloc(1, sizeof(sas7bdat_subheader_array_t));
-    sarray->count = 4+writer->variables_count;
-    sarray->subheaders = calloc(sarray->count, sizeof(sas7bdat_subheader_t *));
-
-    long idx = 0;
-    int i;
-    sas7bdat_subheader_t *col_name_subheader = NULL;
-    sas7bdat_subheader_t *col_attrs_subheader = NULL;
-    sas7bdat_subheader_t **col_format_subheaders = NULL;
-
-    col_name_subheader = sas7bdat_col_name_subheader_init(writer, hinfo, column_text_array);
-    col_attrs_subheader = sas7bdat_col_attrs_subheader_init(writer, hinfo);
-
-    sarray->subheaders[idx++] = sas7bdat_row_size_subheader_init(writer, hinfo, column_text_array);
-    sarray->subheaders[idx++] = sas7bdat_col_size_subheader_init(writer, hinfo);
-
-    col_format_subheaders = calloc(writer->variables_count, sizeof(sas7bdat_subheader_t *));
-    for (i=0; i<writer->variables_count; i++) {
-        readstat_variable_t *variable = readstat_get_variable(writer, i);
-        col_format_subheaders[i] = sas7bdat_col_format_subheader_init(variable, hinfo, column_text_array);
-    }
-    sarray->count += column_text_array->count;
-    sarray->subheaders = realloc(sarray->subheaders, sarray->count * sizeof(sas7bdat_subheader_t *));
-    for (i=0; i<column_text_array->count; i++) {
-        sarray->subheaders[idx++] = sas7bdat_col_text_subheader_init(writer, hinfo, 
-                column_text_array->column_texts[i]);
-    }
-    sas7bdat_column_text_array_free(column_text_array);
-
-    sarray->subheaders[idx++] = col_name_subheader;
-    sarray->subheaders[idx++] = col_attrs_subheader;
-
-    for (i=0; i<writer->variables_count; i++) {
-        sarray->subheaders[idx++] = col_format_subheaders[i];
-    }
-    free(col_format_subheaders);
-
-    sarray->capacity = sarray->count;
-
-    if (writer->compression == READSTAT_COMPRESS_ROWS) {
-        sarray->capacity = (sarray->count + writer->row_count);
-        sarray->subheaders = realloc(sarray->subheaders, 
-                sarray->capacity * sizeof(sas7bdat_subheader_t *));
-    }
-
-    return sarray;
 }
 
 static void sas7bdat_subheader_free(sas7bdat_subheader_t *subheader) {
@@ -408,6 +381,85 @@ static void sas7bdat_subheader_array_free(sas7bdat_subheader_array_t *sarray) {
     free(sarray);
 }
 
+static sas7bdat_subheader_array_t *sas7bdat_subheader_array_init(readstat_writer_t *writer,
+        sas_header_info_t *hinfo) {
+    /* ctools: every allocation is checked; NULL when one failed */
+    long idx = 0;
+    int i, done = 0;
+    sas7bdat_subheader_t *col_name_subheader = NULL;
+    sas7bdat_subheader_t *col_attrs_subheader = NULL;
+    sas7bdat_subheader_t **col_format_subheaders = calloc(writer->variables_count, sizeof(sas7bdat_subheader_t *));
+    sas7bdat_column_text_array_t *column_text_array = calloc(1, sizeof(sas7bdat_column_text_array_t));
+    sas7bdat_subheader_array_t *sarray = calloc(1, sizeof(sas7bdat_subheader_array_t));
+    if (col_format_subheaders == NULL || column_text_array == NULL || sarray == NULL)
+        goto cleanup;
+
+    column_text_array->column_texts = malloc(sizeof(sas7bdat_column_text_t *));
+    if (column_text_array->column_texts == NULL)
+        goto cleanup;
+    column_text_array->column_texts[0] = sas7bdat_column_text_init(0, 
+            hinfo->page_size - hinfo->page_header_size - hinfo->subheader_pointer_size - 
+            sas7bdat_col_text_subheader_length(hinfo, NULL));
+    if (column_text_array->column_texts[0] == NULL)
+        goto cleanup;
+    column_text_array->count = 1;
+
+    col_name_subheader = sas7bdat_col_name_subheader_init(writer, hinfo, column_text_array);
+    col_attrs_subheader = sas7bdat_col_attrs_subheader_init(writer, hinfo);
+    sas7bdat_subheader_t *row_size_subheader = sas7bdat_row_size_subheader_init(writer, hinfo, column_text_array);
+    for (i=0; i<writer->variables_count; i++) {
+        readstat_variable_t *variable = readstat_get_variable(writer, i);
+        col_format_subheaders[i] = sas7bdat_col_format_subheader_init(variable, hinfo, column_text_array);
+    }
+
+    sarray->capacity = 4+writer->variables_count+column_text_array->count;
+    if (writer->compression == READSTAT_COMPRESS_ROWS)
+        sarray->capacity += writer->row_count;
+    sarray->subheaders = calloc(sarray->capacity, sizeof(sas7bdat_subheader_t *));
+    if (sarray->subheaders == NULL) {
+        sas7bdat_subheader_free(row_size_subheader);
+        goto cleanup;
+    }
+
+    sarray->subheaders[idx++] = row_size_subheader;
+    sarray->subheaders[idx++] = sas7bdat_col_size_subheader_init(writer, hinfo);
+    for (i=0; i<column_text_array->count; i++) {
+        sarray->subheaders[idx++] = sas7bdat_col_text_subheader_init(writer, hinfo, 
+                column_text_array->column_texts[i]);
+    }
+
+    sarray->subheaders[idx++] = col_name_subheader;
+    sarray->subheaders[idx++] = col_attrs_subheader;
+    col_name_subheader = col_attrs_subheader = NULL;
+
+    for (i=0; i<writer->variables_count; i++) {
+        sarray->subheaders[idx++] = col_format_subheaders[i];
+        col_format_subheaders[i] = NULL;
+    }
+    sarray->count = idx;
+
+    done = !column_text_array->ctools_failed;
+    for (i=0; i<sarray->count; i++) {
+        if (sarray->subheaders[i] == NULL)
+            done = 0;
+    }
+
+cleanup:
+    if (column_text_array)
+        sas7bdat_column_text_array_free(column_text_array);
+    sas7bdat_subheader_free(col_name_subheader);
+    sas7bdat_subheader_free(col_attrs_subheader);
+    for (i=0; col_format_subheaders && i<writer->variables_count; i++)
+        sas7bdat_subheader_free(col_format_subheaders[i]);
+    free(col_format_subheaders);
+    if (!done && sarray) {
+        sas7bdat_subheader_array_free(sarray);
+        sarray = NULL;
+    }
+
+    return sarray;
+}
+
 static int sas7bdat_subheader_type(uint32_t signature) {
     return (signature == SAS_SUBHEADER_SIGNATURE_COLUMN_TEXT ||
             signature == SAS_SUBHEADER_SIGNATURE_COLUMN_NAME ||
@@ -423,6 +475,9 @@ static readstat_error_t sas7bdat_emit_meta_pages(readstat_writer_t *writer) {
     int16_t page_type = SAS_PAGE_TYPE_META;
     char *page = malloc(hinfo->page_size);
     int64_t shp_written = 0;
+
+    if (page == NULL) /* ctools */
+        return READSTAT_ERROR_MALLOC;
 
     while (sarray->count > shp_written) {
         memset(page, 0, hinfo->page_size);
@@ -536,6 +591,12 @@ static sas7bdat_write_ctx_t *sas7bdat_write_ctx_init(readstat_writer_t *writer) 
 
     sas_header_info_t *hinfo = sas_header_info_init(writer, writer->is_64bit);
 
+    if (ctx == NULL || hinfo == NULL) { /* ctools */
+        free(ctx);
+        free(hinfo);
+        return NULL;
+    }
+
     size_t row_length = sas7bdat_row_length(writer);
 
     while (sas7bdat_page_is_too_small(writer, hinfo, row_length)) {
@@ -544,6 +605,11 @@ static sas7bdat_write_ctx_t *sas7bdat_write_ctx_init(readstat_writer_t *writer) 
 
     ctx->hinfo = hinfo;
     ctx->sarray = sas7bdat_subheader_array_init(writer, hinfo);
+    if (ctx->sarray == NULL) { /* ctools */
+        free(hinfo);
+        free(ctx);
+        return NULL;
+    }
 
     return ctx;
 }
@@ -588,6 +654,8 @@ static readstat_error_t sas7bdat_begin_data(void *writer_ctx) {
     readstat_error_t retval = READSTAT_OK;
 
     writer->module_ctx = sas7bdat_write_ctx_init(writer);
+    if (writer->module_ctx == NULL) /* ctools */
+        return READSTAT_ERROR_MALLOC;
 
     if (writer->compression == READSTAT_COMPRESS_NONE) {
         retval = sas7bdat_emit_header_and_meta_pages(writer);
@@ -709,6 +777,10 @@ static readstat_error_t sas7bdat_write_row_uncompressed(readstat_writer_t *write
                 ? writer->row_count - writer->current_row
                 : rows_per_page);
         char *header = calloc(hinfo->page_header_size, 1);
+        if (header == NULL) { /* ctools */
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
         memcpy(&header[hinfo->page_header_size-6], &page_row_count, sizeof(int16_t));
         memcpy(&header[hinfo->page_header_size-8], &page_type, sizeof(int16_t));
         retval = readstat_write_bytes(writer, header, hinfo->page_header_size);
@@ -736,6 +808,8 @@ static readstat_error_t sas7bdat_write_row_compressed(readstat_writer_t *writer,
     sas7bdat_subheader_t *subheader = NULL;
     if (compressed_len < len) {
         subheader = sas7bdat_subheader_init(0, compressed_len);
+        if (subheader == NULL) /* ctools */
+            return READSTAT_ERROR_MALLOC;
         subheader->is_row_data = 1;
         subheader->is_row_data_compressed = 1;
         size_t actual_len = sas_rle_compress(subheader->data, subheader->len, bytes, len);
@@ -745,6 +819,8 @@ static readstat_error_t sas7bdat_write_row_compressed(readstat_writer_t *writer,
         }
     } else {
         subheader = sas7bdat_subheader_init(0, len);
+        if (subheader == NULL) /* ctools */
+            return READSTAT_ERROR_MALLOC;
         subheader->is_row_data = 1;
         memcpy(subheader->data, bytes, len);
     }

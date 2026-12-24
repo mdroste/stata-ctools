@@ -27,14 +27,8 @@
 /* Compiler hints */
 #if defined(__GNUC__) || defined(__clang__)
 #define CQREG_RESTRICT   __restrict__
-#define CQREG_LIKELY(x)   __builtin_expect(!!(x), 1)
-#define CQREG_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#define CQREG_ALIGNED(n)  __attribute__((aligned(n)))
 #else
 #define CQREG_RESTRICT
-#define CQREG_LIKELY(x)   (x)
-#define CQREG_UNLIKELY(x) (x)
-#define CQREG_ALIGNED(n)
 #endif
 
 /* VCE types */
@@ -141,6 +135,7 @@ typedef struct {
      * with zero residuals that define beta (qreg's r(basis)) */
     ST_int *basis;            /* Observation indices (K) */
     ST_int basis_ok;          /* 1 if the solution is that basic solution */
+    ST_int no_memory;         /* 1 if the crossover's arrays could not be allocated */
 } cqreg_ipm_state;
 
 /* Sparsity estimation state */
@@ -188,6 +183,7 @@ typedef struct {
     ST_double *X;             /* Regressors (N x K), constant is last column - contiguous copy */
     ST_double *x_shift;       /* Original origins of normalized design columns */
     int *x_exponent;          /* X_original = x_shift + 2^x_exponent X */
+    int vce_singular;         /* 1: the robust or cluster Hessian was singular */
     int vce_unshifted;        /* 1: V is in the scaled but unshifted basis
                                  (cqreg_compute_vce redid a singular sandwich
                                  there, as qreg's g-inverse), so restoring

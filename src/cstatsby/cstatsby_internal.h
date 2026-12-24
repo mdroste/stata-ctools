@@ -3,7 +3,7 @@
  *
  * Types shared by the cstatsby modules:
  *   cstatsby_impl.c   arguments, the plan, rows and store calls, the groups
- *   cstatsby_stats.c  the results of count, summarize and regress on one
+ *   cstatsby_stats.c  the results of count, summarize, regress and mean on one
  *                     sample of rows
  *
  * Index spaces: rows are zero-based positions among the loaded (marked)

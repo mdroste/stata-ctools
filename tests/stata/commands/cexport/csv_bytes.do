@@ -27,6 +27,28 @@ forvalues variant=1/3 {
     else test_pass "noquoteif raw CSV `variant'"
     restore
 }
+/* A name or an unlabeled value that holds the delimiter is quoted, so the
+   file can be read back. */
+clear
+set obs 2
+gen byte x_y = cond(_n==1,1,-9)
+label define dash 1 "one"
+label values x_y dash
+gen byte z = 5
+tempfile held
+cexport delimited using "`held'", delimiter(-) replace
+mata: fh=fopen(st_local("held"),"r"); st_local("ok",strofreal(fread(fh,1000)=="x_y-z"+char(10)+"one-5"+char(10)+char(34)+"-9"+char(34)+"-5"+char(10))); fclose(fh)
+if !`ok' test_fail "unlabeled value holding the delimiter" "not quoted"
+else test_pass "unlabeled value holding the delimiter"
+cexport delimited using "`held'", delimiter(_) replace
+mata: fh=fopen(st_local("held"),"r"); st_local("ok",strofreal(fread(fh,1000)==char(34)+"x_y"+char(34)+"_z"+char(10)+"one_5"+char(10)+"-9_5"+char(10))); fclose(fh)
+if !`ok' test_fail "variable name holding the delimiter" "not quoted"
+else test_pass "variable name holding the delimiter"
+scalar drop _all
+cexport delimited using "`held'", replace verbose
+local left : all scalars
+if "`left'"!="" test_fail "cexport delimited leaves no scalars" "`left'"
+else test_pass "cexport delimited leaves no scalars"
 }
 print_summary "cexport csv bytes"
 global CTOOLS_TEST_COMPLETE "checks"

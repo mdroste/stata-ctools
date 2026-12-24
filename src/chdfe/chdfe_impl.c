@@ -179,6 +179,7 @@ ST_retcode chdfe_main(const char *args)
     int nin = (int)fd.data.nobs;
     if (!nin)
     {
+        ctools_error("chdfe", "no observations");
         rc = 2000;
         goto cleanup;
     }
@@ -242,6 +243,7 @@ ST_retcode chdfe_main(const char *args)
     int n = nin - dropped;
     if (!n)
     {
+        ctools_error("chdfe", "no observations left after dropping singletons");
         rc = 2000;
         goto cleanup;
     }
@@ -550,9 +552,7 @@ ST_retcode chdfe_main(const char *args)
                              "convergence not achieved in %d iterations; try increasing "
                              "maxiter() or decreasing tol()",
                              maxiter);
-            else if (rc == 920)
-                ctools_error_alloc("chdfe");
-            else if (rc != 1)
+            else if (rc != 1 && rc != 920)
                 ctools_error("chdfe", "fixed-effect projection failed (error %d)", (int)rc);
             goto cleanup;
         }
@@ -731,6 +731,8 @@ ST_retcode chdfe_main(const char *args)
         times[5] = write_time;
     }
 cleanup:
+    if (rc == 920)
+        ctools_error_alloc("chdfe");
     /* The loaded columns, factors, solver buffers and row arrays (over 1 GB
      * at 10M rows) are returned by the helper thread after the call
      * (ctools_release.h); small blocks are freed here */

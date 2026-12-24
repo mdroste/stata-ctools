@@ -1,5 +1,5 @@
 /*
- * cimport_xlsx_xml.h
+ * xlsx_xml.h
  * Lightweight SAX-style XML parser for XLSX files
  *
  * Memory-efficient parser designed specifically for XLSX worksheet processing.

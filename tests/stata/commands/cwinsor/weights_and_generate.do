@@ -149,5 +149,28 @@ capture noisily {
 }
 if _rc test_fail "WINS-01 label as winsor2's" "r(`=_rc')"
 else test_pass "WINS-01 label as winsor2's"
+* replace with a by-variable as the target: the groups are its old values
+capture noisily {
+    clear
+    set obs 20
+    set seed 11
+    gen double v = rnormal()
+    gen byte grp = 1 + mod(_n, 2)
+    gen str1 s = cond(_n <= 10, "a", "b")
+    gen byte grp0 = grp
+    foreach by in "grp" "s grp" {
+        quietly replace grp = grp0
+        local by0 : subinstr local by "grp" "grp0", word
+        capture drop expected
+        quietly gstats winsor v, by(`by0') cuts(20 80) gen(expected)
+        local groups = r(J)
+        quietly cwinsor v, by(`by') cuts(20 80) gen(grp) replace
+        assert r(J) == `groups'
+        assert reldif(grp, expected) < 1e-12
+        quietly recast byte grp, force
+    }
+}
+if _rc test_fail "by() variable as the replaced target" "r(`=_rc')"
+else test_pass "by() variable as the replaced target"
 print_summary "cwinsor_weights_and_generate"
     global CTOOLS_TEST_COMPLETE "checks"

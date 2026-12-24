@@ -68,6 +68,23 @@ static void formats(const char *path,int spss) {
     }
     checked(readstat_end_writing(w));readstat_writer_free(w);if(fclose(file))exit(1);
 }
+/* SPSS formats whose display depends on the width and decimals. */
+static void widths(const char *path) {
+    const char *f[]={"TIME5","TIME8","TIME8.2","TIME11.2","MTIME5","MTIME8","DTIME8","DTIME9","DTIME12","DTIME15.2",
+        "DATETIME16","DATETIME17","DATETIME19","DATETIME20","DATETIME22.2","DATETIME23.2","DATE9","DATE11","ADATE8",
+        "EDATE8","SDATE8","JDATE5","MOYR6","QYR6","WKYR8","WKDAY3","MONTH3","DOLLAR8"};
+    int k=(int)(sizeof(f)/sizeof(*f));
+    FILE *file=fopen(path,"wb");if(!file)exit(1);
+    readstat_writer_t *w=readstat_writer_init();readstat_set_data_writer(w,output);
+    readstat_variable_t *v[40];char name[16];
+    for(int j=0;j<k;j++) {
+        snprintf(name,sizeof(name),"v%d",j+1);v[j]=readstat_add_variable(w,name,READSTAT_TYPE_DOUBLE,0);
+        readstat_variable_set_format(v[j],f[j]);
+    }
+    checked(readstat_begin_writing_sav(w,file,1));checked(readstat_begin_row(w));
+    for(int j=0;j<k;j++)checked(readstat_insert_double_value(w,v[j],13816612861.0));
+    checked(readstat_end_row(w));checked(readstat_end_writing(w));readstat_writer_free(w);if(fclose(file))exit(1);
+}
 static void companion(const char *path) {
     FILE *file=fopen(path,"wb");if(!file)exit(1);
     readstat_writer_t *w=readstat_writer_init();readstat_set_data_writer(w,output);
@@ -189,6 +206,7 @@ int main(int argc,char **argv) {
     snprintf(path,sizeof(path),"%s/long.sas7bdat",argv[1]);dataset(path,0);
     snprintf(path,sizeof(path),"%s/labels.sas7bcat",argv[1]);catalog(path);
     snprintf(path,sizeof(path),"%s/formats.sav",argv[1]);formats(path,1);
+    snprintf(path,sizeof(path),"%s/widths.sav",argv[1]);widths(path);
     snprintf(path,sizeof(path),"%s/formats.sas7bdat",argv[1]);formats(path,0);
     snprintf(path,sizeof(path),"%s/raw.v8xpt",argv[1]);companion(path);
     snprintf(path,sizeof(path),"%s/nonint.sav",argv[1]);nonint(path);

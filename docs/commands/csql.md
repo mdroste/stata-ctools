@@ -39,7 +39,7 @@ files much larger than memory and load only the result into Stata.
 
 ## Syntax
 
-```stata
+```text
 csql [varlist] [if] [in] [using filename], query(sql) | file(filename) [args(values)
     clear frame(name [, replace]) generate replace saving(filename [, saveopts])
     scalar(names) local(names) matrix(name) explain rows(#) nolabel nodatetime
@@ -56,8 +56,9 @@ csql, version [library(filename)]
 The rows of the last statement are listed (`rows()`, 20 by default), loaded
 with `clear` or into another frame with `frame()`, stored in the data in
 memory with `generate` or `replace`, or saved with `saving()`; `scalar()`,
-`local()` and `matrix()` put them in Stata objects, and a one-row result leaves
-its columns in `r()`. A varlist, `if` and `in` select what the table `stata`
+`local()` and `matrix()` put them in Stata objects. A one-row result that is
+listed, loaded, stored or saved in one `.dta` file also leaves its columns in
+`r()`. A varlist, `if` and `in` select what the table `stata`
 has. See `help csql` for every option.
 
 **Save a copy before using `clear`, `replace` or `frame(name, replace)`.**
@@ -102,7 +103,7 @@ or `stata_n`, and supply the files or frames it references. Save any
 data you need first. The examples with `clear` replace the current data,
 and the file-writing examples can overwrite existing output.
 
-```stata
+```stata template
 * Aggregate a Parquet file larger than memory
 csql using "transactions.parquet", query("SELECT firm_id, year, SUM(sales) AS sales FROM data GROUP BY firm_id, year") clear
 
@@ -137,7 +138,9 @@ csql, query("SELECT s.*, f.industry FROM stata s JOIN frames.firms f USING (firm
 csql, query("SELECT count(*), avg(wage) FROM 'panel.dta' WHERE year = ?") args(2020) scalar(n mean)
 csql, query("SELECT industry, avg(wage), avg(hours) FROM stata GROUP BY ALL ORDER BY 1") matrix(M)
 
-* One .dta (or Parquet) file per value; COPY to .dta inside a script
+* One .dta (or Parquet) file per value; COPY to .dta inside a script. replace keeps
+* the files of values that are no longer in the result: delete the folder first.
+* compress the data before partitioning: a float year gives year=2020.0
 csql, query("SELECT * FROM 'panel.parquet'") saving(byyear.dta, partition(year) replace)
 csql, query("COPY (SELECT * FROM stata WHERE year > 2010) TO 'recent.dta'; SELECT count(*) FROM 'recent.dta'")
 
@@ -162,7 +165,13 @@ extensions and secrets made by one call are there for the next, and calls
 after the first take milliseconds. `stata`, `stata_n` and `data` always mean
 the data of the call that reads them, so a view of `stata` reads the data in
 memory of each later call; nothing of the data in memory or of a `.dta` file
-is kept between calls. `database()` attaches its file for the call only, and
+is kept between calls. This holds beside a table so named in `database()`, the
+session or an attached database: write that one with its database, as in
+`work.data` (`memory.data` for one of the session), also to drop it or to
+insert into it. A call whose SQL does not use the name alone leaves it to the
+table, for views of the database that read it; in other calls such views read
+the data of the call, and a note says so. Your own temporary table or view with
+one of these names keeps it, also with a note. `database()` attaches its file for the call only, and
 `memory()` sets the limit for the call only.
 
 ## Storing rows in the data
@@ -252,35 +261,25 @@ missing. `csql` reports how many values each affects.
 
 ## Speed
 
-Measured on 20 million rows (Windows, 16 threads, `firm_id`, `year`, `sales`,
-a `str10` category):
-
-| Task | Stata | csql |
-| --- | ---: | ---: |
-| Sum by `firm_id year` in memory | `collapse` 2.5 s | 0.5 s |
-| The same from a Parquet file | — | 0.7 s |
-| Group-by over a `.dta` file, not loaded | — | 0.1–0.2 s |
-| Load the rows of one year from a `.dta` file | `use if` 0.54 s | 0.22–0.26 s |
-| Load all rows from Parquet | (`use` of `.dta` 0.27 s) | 1.1 s |
-
-Loading a whole file into Stata is bound by Stata's `use`, which `csql` calls
-on the `.dta` file it writes; `csql` is for the work before that.
-
-Storing into the data in memory, 20 million rows, 100,000 groups:
-
-| Task | Stata | csql |
-| --- | ---: | ---: |
-| Group mean as a new variable | `egen mean()` 11.0 s | `avg() OVER` + `generate` 0.9 s |
-| Lag within groups | `sort` + `by: gen x[_n-1]` 6.9 s | `lag() OVER` + `generate` 2.5 s |
-| A copy, `2 * x` | `generate` 0.27 s | `generate` 0.41 s |
-| A call that starts no session | — | 5 ms |
+A query runs on several threads and reads only the columns (and, in Parquet
+files, the row groups) it needs, so filters, aggregates and window functions
+over files avoid loading them. Loading a whole
+file into Stata is bound by Stata's `use`, which `csql` calls on the `.dta` file
+it writes: to load every row of a `.dta` file, `use` is faster. For a new
+variable that is a simple function of others, use `generate` or `cgenerate`.
 
 ## How it works
 
-Invalid UTF-8 causes an error identifying the variable. Stata strL scans use
-one DuckDB thread, including when `threads()` requests more, so a query
-error cannot deadlock a worker waiting for Stata. Fractional daily dates
-require `nodatetime` to keep their numeric values. `local()` preserves
+Invalid UTF-8 causes an error identifying the variable. Strings and labels of
+`.dta` files in formats 113–117 (Stata 13 and older, and `saveold`) that are not
+valid UTF-8 are read as Windows-1252 (Latin-1) and converted. A damaged `.dta`
+file causes error 610. If any variable in
+memory is a `strL`, DuckDB uses one thread for every query, even one that reads
+only files: drop the `strL` variables, or query from an empty dataset, to use
+`threads()`. `strL` variables in `.dta` files and in other frames do not limit
+the query. A fractional `%td`, `%tm`, `%tq`, `%th` or `%tw`
+value, or a date outside the range of SQL dates, stops the query: `nodatetime`
+reads such variables as numbers. `local()` preserves
 integer text exactly; scalars still have Stata's double precision limit.
 Partitioned `.dta` output supports up to 16 columns and percent-encodes
 uppercase letters and filesystem-sensitive bytes in folder values.
@@ -291,7 +290,10 @@ requested columns, decode in parallel, and keep row order. The rows of the last
 statement are measured once (integer ranges, string lengths) and written by
 ctools' parallel `.dta` writer, which Stata then loads with `use`; Parquet,
 CSV and JSON results are written by DuckDB's `COPY` as they are produced.
-Break interrupts a running query. See the [developer
+Break interrupts a running query and leaves the data in memory, the
+`saving()` file (each file of a `partition()` folder is written on its own)
+and the table a statement was changing as they were. A `COPY` written in the
+query can have written its file when Break stops it. See the [developer
 guide](../development/COMMANDS.md#sql-through-duckdb-csql).
 
 ## Installing DuckDB

@@ -11,10 +11,11 @@
  * is zero pivot on the largest remaining diagonal, otherwise use column
  * order. direct_division matches Mata's division order when the rounded
  * inverse enters another calculation. Existing estimators multiply by the
- * reciprocal. The return value is the rank. */
-static inline ST_int ctools_invsym_sweep_work(const ST_double *A, ST_int K, ST_double *W,
-                                              ST_double *inv, ST_int *swept, int in_order,
-                                              int direct_division)
+ * reciprocal. A column whose remaining diagonal is below tol times its
+ * original one is dependent. The return value is the rank. */
+static inline ST_int ctools_invsym_sweep_tol(const ST_double *A, ST_int K, ST_double *W,
+                                             ST_double *inv, ST_int *swept, int in_order,
+                                             int direct_division, ST_double tol)
 {
     ST_int i, j;
     /* 0 = not yet pivoted, 1 = swept, 2 = dependent (zeroed) */
@@ -37,7 +38,7 @@ static inline ST_int ctools_invsym_sweep_work(const ST_double *A, ST_int K, ST_d
 
         ST_double d = W[(size_t)p * K + p];
         ST_double d0 = A[(size_t)p * K + p];
-        if (!(d > 0.0) || !(d0 > 0.0) || d < 1e-9 * d0 || d < 1e-19)
+        if (!(d > 0.0) || !(d0 > 0.0) || d < tol * d0 || d < 1e-19)
         {
             swept[p] = 2;
             continue;
@@ -109,6 +110,14 @@ static inline ST_int ctools_invsym_sweep_work(const ST_double *A, ST_int K, ST_d
     }
 
     return rank;
+}
+
+/* The sweep with invsym()'s tolerance */
+static inline ST_int ctools_invsym_sweep_work(const ST_double *A, ST_int K, ST_double *W,
+                                              ST_double *inv, ST_int *swept, int in_order,
+                                              int direct_division)
+{
+    return ctools_invsym_sweep_tol(A, K, W, inv, swept, in_order, direct_division, 1e-9);
 }
 
 #endif

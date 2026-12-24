@@ -138,8 +138,10 @@ static char *xedit_attr(const xedit_node *n, const char *key) {
   if (!xedit_attr_span(n, key, &a, &b, &v, &len))
     return NULL;
   char *s = malloc(len + 1);
-  if (!s)
+  if (!s) {
+    xlsx_nomem = 1; /* not an absent attribute */
     return NULL;
+  }
   memcpy(s, v, len);
   s[len] = 0;
   len = xlsx_xml_decode_entities(s, len);
@@ -198,14 +200,19 @@ static char *xedit_insert(const char *xml, const char *parent,
 }
 static char *xedit_zip_text(mz_zip_archive *zip, const char *name) {
   size_t len;
+  mz_zip_clear_last_error(zip);
   char *raw = mz_zip_reader_extract_file_to_heap(zip, name, &len, 0);
-  if (!raw)
+  if (!raw) {
+    if (mz_zip_get_last_error(zip) == MZ_ZIP_ALLOC_FAILED)
+      xlsx_nomem = 1;
     return NULL;
+  }
   char *s = malloc(len + 1);
   if (s) {
     memcpy(s, raw, len);
     s[len] = 0;
-  }
+  } else
+    xlsx_nomem = 1;
   mz_free(raw);
   return s;
 }
@@ -221,6 +228,13 @@ static int xedit_row(const xedit_node *n) {
   free(r);
   return i;
 }
+static int xedit_is_text(const xedit_node *cell) {
+  char *type = xedit_attr(cell, "t"), *style = xedit_attr(cell, "s");
+  int text = type || (!style && cell->empty);
+  free(type);
+  free(style);
+  return text;
+}
 static void xedit_write_cell(StringBuffer *sb, const xedit_node *fresh,
                              const xedit_node *old, int keep,
                              unsigned style_base) {
@@ -229,8 +243,10 @@ static void xedit_write_cell(StringBuffer *sb, const xedit_node *fresh,
   free(style);
   /* keepcellfmt keeps the old style of every cell but one with a %t
    * format, which keeps its own, as native export does; fresh numbers then
-   * carry no number format. */
-  if (keep && old && !CEXPORT_STYLE_IS_TFORMAT(index)) {
+   * carry no number format. Text, the empty string included, keeps the old
+   * style without the option too: a text cell has t=, and an empty string
+   * is the only cell with neither a style nor a value. */
+  if (old && (keep ? !CEXPORT_STYLE_IS_TFORMAT(index) : xedit_is_text(fresh))) {
     style = xedit_attr(old, "s");
     index = style ? (unsigned)strtoul(style, NULL, 10) : 0;
     free(style);
@@ -593,45 +609,6 @@ static char *xedit_styles(char *xml, unsigned *base) {
   return result;
 }
 
-/* Simple Unicode case folding for the scripts sheet names mostly use: ASCII,
-   Latin-1, Latin Extended-A, Greek and Cyrillic. */
-static unsigned xedit_fold(unsigned c) {
-  if ((c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7) ||
-      (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) || (c >= 0x410 && c <= 0x42F))
-    return c + 0x20;
-  if (c >= 0x400 && c <= 0x40F)
-    return c + 0x50;
-  if (c == 0x178)
-    return 0xFF;
-  if (c == 0x17F)
-    return 's';
-  if (((c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) ||
-       (c >= 0x14A && c <= 0x177)) && !(c & 1))
-    return c + 1;
-  if (((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) && (c & 1))
-    return c + 1;
-  return c;
-}
-static unsigned xedit_next_codepoint(const unsigned char **s) {
-  const unsigned char *p = *s;
-  unsigned c = *p++;
-  int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
-  if (more)
-    c &= 0x3F >> more;
-  while (more-- && (*p & 0xC0) == 0x80)
-    c = (c << 6) | (*p++ & 0x3F);
-  *s = p;
-  return c;
-}
-/* Whether two UTF-8 sheet names are equal ignoring case, as Excel compares
-   them: it refuses a sheet whose name differs from another only in case. */
-static int xedit_same_name(const char *a, const char *b) {
-  const unsigned char *p = (const unsigned char *)a, *q = (const unsigned char *)b;
-  while (*p && *q)
-    if (xedit_fold(xedit_next_codepoint(&p)) != xedit_fold(xedit_next_codepoint(&q)))
-      return 0;
-  return !*p && !*q;
-}
 /* The sheet element's relationship id: r:id, or the id attribute under
    another prefix bound to the relationships namespace (ns1:id), as some
    writers declare it. A sheet's only prefixed id attribute is that one. */
@@ -733,7 +710,10 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
            named ? "file %.400s could not be loaded\n"
                  : "file %.400s already exists\n",
            ctx->input_filename);
+  xlsx_nomem = 0;
   if (!mz_zip_reader_init_file(&in, ctx->input_filename, 0)) {
+    if (mz_zip_get_last_error(&in) == MZ_ZIP_ALLOC_FAILED)
+      xlsx_nomem = 1;
     rc = unreadable;
     goto done;
   }
@@ -754,7 +734,7 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
     }
   }
   styles = xedit_zip_text(&in, styles_path);
-  int had_styles = styles != NULL;
+  int had_styles = mz_zip_reader_locate_file(&in, styles_path, NULL, 0) >= 0;
   if (!book || !rels || !types) {
     rc = unreadable;
     goto done;
@@ -766,6 +746,8 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
              "invalid worksheet name %.150s\n", ctx->sheet_name);
     goto done;
   }
+  if (!styles && had_styles)
+    goto done;
   if (!styles)
     styles = strdup(STYLES_XML);
   if (!styles) {
@@ -789,7 +771,7 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
     /* A name equal to another only ignoring the case of non-ASCII letters
      * (Données, DONNÉES) is neither that sheet nor a new one: Excel would
      * repair the workbook, and native export fails (r(9901)). */
-    if (name && ctx->sheet_specified && !named && xedit_same_name(name, ctx->sheet_name)) {
+    if (name && ctx->sheet_specified && !named && ctools_excel_same_name(name, ctx->sheet_name)) {
       rc = 9901;
       snprintf(ctx->error_message, sizeof(ctx->error_message),
                "worksheet name %.150s differs from the existing worksheet "
@@ -1094,6 +1076,12 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
       *parts[j] = converted;
     }
   }
+  /* An attribute or part that could not be read for lack of memory looked
+   * absent above: write nothing. */
+  if (xlsx_nomem) {
+    rc = 920;
+    goto done;
+  }
   rc = 603;
   if (!mz_zip_writer_init_file(&out, ctx->filename, 0))
     goto done;
@@ -1121,6 +1109,10 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
     goto done;
   rc = 0;
 done:
+  if (rc && xlsx_nomem) {
+    rc = 920;
+    ctx->error_message[0] = 0;
+  }
   /* Every failure says what failed: a missing or malformed part (r(610)),
    * memory (r(920)) or the output (r(603)). */
   if (rc && !ctx->error_message[0])

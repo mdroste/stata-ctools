@@ -1,7 +1,10 @@
 /* Fast math kernels and array loops for FM_L lanes, included by
    ctools_fastmath.c once per lane width with FM_L (2 or 4) and FM_ATTR (empty,
    or the AVX2 target attribute) defined. Every lane width computes the same
-   operations in the same order, so the results are identical bits. */
+   operations in the same order, so the results are identical bits.
+   With FM_KERNELS_ONLY defined (binary/binary_kernels.c) the array loops are
+   left out and the short names (vd, SEL, SP, ...) stay defined for the
+   includer's own kernels, until ctools_fastmath_undef.inc. */
 
 #define FM_CAT2(a, b) a##b
 #define FM_CAT(a, b) FM_CAT2(a, b)
@@ -263,6 +266,23 @@ FMI vd FM_N(fm_cosh)(vd x)
     return SEL(low, 1.0 + z * p, 0.5 * e + 0.5 / e);
 }
 
+/* exp(x^2) erfc(x) for finite x >= 0: a polynomial in
+ * t = (x - 3) / (x + 3) over 1 + 2x, its powers taken in pairs. */
+#define FM_P2(k) (fm_erfcx_p[k] + t * fm_erfcx_p[(k) + 1])
+#define FM_P4(k) (FM_P2(k) + t2 * FM_P2((k) + 2))
+#define FM_P8(k) (FM_P4(k) + t4 * FM_P4((k) + 4))
+FMI vd FM_N(fm_erfcx)(vd x)
+{
+    vd t = (x - FM_ERFCX_C) / (x + FM_ERFCX_C);
+    vd t2 = t * t, t4 = t2 * t2, t8 = t4 * t4;
+    vd p = FM_P8(0) + t8 * (FM_P8(8) + t8 * (FM_P8(16) + t8 * fm_erfcx_p[24]));
+    return p / (1.0 + 2.0 * x);
+}
+#undef FM_P2
+#undef FM_P4
+#undef FM_P8
+
+#ifndef FM_KERNELS_ONLY
 /* ---- array loops: Stata's semantics, as the ce_* functions; each returns
  * nonzero when some value needs the exact path (the caller finishes it). */
 
@@ -449,10 +469,5 @@ static FM_ATTR int FM_N(fm_ln1p_arr)(double *out, const double *a, int n, double
     return 0;
 }
 #undef FM_MAP1
-#undef FMI
-#undef SEL
-#undef SP
-#undef ANY
-#undef vd
-#undef vl
-#undef vu
+#include "ctools_fastmath_undef.inc"
+#endif /* FM_KERNELS_ONLY */

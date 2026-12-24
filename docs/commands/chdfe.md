@@ -18,7 +18,7 @@ summarize within_price within_weight
 
 ## Syntax
 
-```stata
+```text
 chdfe varlist [if] [in] [aw fw pw], absorb(absvars) generate(prefix) [sample(newvar) options]   (g() as in hdfe)
 chdfe varlist [if] [in] [aw fw pw], absorb(absvars) clear [keepvars(varlist) keepids options]
 ```
@@ -33,9 +33,13 @@ become `__`, and `#` becomes `_X_`. `sample()` creates an indicator equal to 1 f
 `clear` keeps the selected rows and transformed variables. As in `hdfe`, it also retains the
 source variables needed for expanded terms and simple weight variables, but not the absorbed
 or cluster variables. `keepvars()`
-retains additional variables; `keepids` retains category IDs as `__ID1__`,
+retains additional variables; to keep the original of a transformed variable,
+list a copy with another name. `keepids` retains category IDs as `__ID1__`,
 `__ID2__`, etc., and cluster IDs as `__CL1__`, etc. Failed calls restore the
 original data.
+
+The results in `e()` replace the active estimation results; use `estimates store`
+first to keep them. A failed call can clear `e()` too.
 
 A successful `clear` call replaces the Mata associative array
 `varlist_cache`. Each input term maps to a space-separated string of its
@@ -52,7 +56,7 @@ Failed calls and `generate()` leave the previous map intact.
 slopes, while `firm##c.time` removes intercepts and slopes.
 `firm##c.(time age)` allows several slopes. Categorical keys may be strings;
 `strL` keys are limited to 2,045 bytes per value.
-Fixed-effect coefficient output is not available. As in `hdfe`, slope variables
+The number of effects is not limited. Fixed-effect coefficient output is not available. As in `hdfe`, slope variables
 cannot carry time-series operators (`firm#c.L.x` is not allowed, error 101);
 generate the lagged variable first.
 
@@ -61,7 +65,8 @@ missing or zero weights are excluded; negative weights are not allowed.
 Singletons are dropped repeatedly unless `keepsingletons` is specified. As in
 `hdfe`, this includes singletons with frequency weights greater than one. The
 transformed variables are missing outside the sample. If no observations
-remain, `chdfe` exits with error 2000.
+remain, `chdfe` exits with error 2000. A dataset with more than 2,147,483,647
+observations returns error 920, even when `if` or `in` selects fewer.
 
 ## Options
 
@@ -70,20 +75,25 @@ remain, `chdfe` exits with error 2000.
 | `clustervars(varlist)` | Cluster categories or interactions for absorbed degrees of freedom |
 | `dofadjustments(list)` | `all` (default), `none`, or a selection of `pairwise`/`firstpair`, `clusters`, and `continuous` |
 | `groupvar(newvar)` | Connected-component IDs for the first pair of nonnested categorical effects |
-| `tolerance(#)` | Convergence tolerance; default `1e-8` |
+| `keepsingletons` | Keep singleton categories |
+| `tolerance(#)` | Convergence tolerance, at least 1e-16 and below 1; default `1e-8` |
 | `maxiterations(#)` | Maximum iterations; default 10,000; `.` for no practical limit. A limit below 1,000 selects hdfe's iteration over the observations |
-| `poolsize(#)` | Number of variables from which fixed effects are removed together; default 10 |
+| `poolsize(#)` | Number of variables, at least 1, from which fixed effects are removed together; default 10. Smaller values use less memory |
 | `transform(str)`, `tra()` | `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`, or hdfe's experimental `random_kaczmarz`/`rand_kaczmarz` (a symmetric sweep in a random but reproducible order; Stata's random-number state is not changed) |
 | `acceleration(str)` | `conjugate_gradient`/`cg` (default), `steepest_descent`/`sd`, `aitken`, `none`, or hdfe's experimental `hybrid` (three plain sweeps, then conjugate gradient) |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
-| `verbose`, `verbose(#)`, `timeit` | Display a timing breakdown after the results |
+| `verbose`, `verbose(#)`, `verbosity(#)`, `timeit` | Display a timing breakdown after the results (with `#` from 1 to 5) |
 
 As in `hdfe`, `chdfe` reports the singletons it drops and the number of
-iterations. With two to eight categorical effects and no slopes, `chdfe` solves
-for the coefficients of the effects instead of iterating over the observations,
-and reports 1 iteration when the effects other than the largest have about
-1,000 levels or fewer in total. Specifying `transform()` or `acceleration()`,
-even at its default value, selects hdfe's iteration over the observations. With
+iterations. With two to eight categorical effects, `chdfe` solves for the
+coefficients of the effects instead of iterating over the observations. It does
+so with slopes too, when the sample has 50,000 rows or more, at least one effect
+has an intercept, and there are at most 16 intercepts and slopes. The reported
+number of iterations is 1 when one factorization gives the solution. This
+requires that the effects other than the largest have about 1,000 levels or
+fewer in total and that factoring costs less than iterating. Other models use
+hdfe's iteration over the observations, as do weights that differ by a factor of
+more than 1e8 and any `transform()` or `acceleration()`, even the default. With
 `kaczmarz` and conjugate gradient, `chdfe` displays hdfe's warning that the
 iteration is unlikely to converge; this choice is less accurate than the
 others. Iteration counts and intermediate estimates may differ from `hdfe`'s
@@ -104,16 +114,17 @@ and creates no output. Rescale or restrict the affected input.
 `e(Mj)`, `e(Mj_exact)`, `e(Mj_nested)`, and `e(Gj)`. `e(absvars)` and
 `e(extended_absvars)` name the effects. `e(cmd)` is `chdfe`.
 
-It also stores `e(N)`, `e(num_singletons)`, `e(iteration)`,
+It also stores `e(N)` (the rows used, also with fweights), `e(num_singletons)`, `e(iteration)`,
 `e(converged)`, and `e(dofmethod)`. `chdfe, version` reports the ctools release
 and stores `e(version)`.
 
 ## Examples
 
 ```stata
-chdfe sales capital, absorb(firm year) generate(within_)
-chdfe sales capital [aw=weight], absorb(firm year) generate(r_) sample(used)
-chdfe sales capital, absorb(firm##c.year) clear keepvars(firm year)
+sysuse nlsw88, clear
+chdfe wage hours, absorb(industry occupation) generate(within_)
+chdfe wage hours [aw=ttl_exp], absorb(industry occupation) generate(r_) sample(used)
+chdfe wage hours, absorb(industry##c.age) clear keepvars(industry age)
 ```
 
 See also [creghdfe](creghdfe.md) and `help chdfe` in Stata.

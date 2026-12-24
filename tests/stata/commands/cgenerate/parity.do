@@ -143,6 +143,76 @@ foreach n in 0 1 31 2000 200000 {
     }
 }
 
+* strpos() where both strings are empty: 0, whatever the next rows hold.
+foreach n in 40 40000 {
+    clear
+    quietly set obs `n'
+    quietly gen str6 a = cond(mod(_n, 3) == 1, "", "abc")
+    quietly gen str6 b = cond(mod(_n, 3) == 1, "", cond(mod(_n, 3) == 2, "axe", "bc"))
+    quietly gen str6 blank = cond(mod(_n, 2), " ", "ab ")
+    quietly gen double y = _n
+    local route = cond(`n' < 20000, "c", "")
+    foreach expr in "strpos(a, b)" "strpos(b, a)" "strpos(trim(blank), trim(blank))" `"strpos("", "")"' ///
+        `"strpos("", a)"' `"strpos(a, "")"' "strpos(a[_n-1], b[_n-1])" {
+        _cg_compare `"v = `expr'"' "" "" `route'
+        _cg_compare `"v = y if `expr'"' "" "" `route'
+    }
+}
+
+* Text typed with an escaped macro, "\$x" or "\`x'", reaches Stata as typed: it
+* is not expanded a second time, by the command or its short name, in C or in
+* generate. Nor does a literal end early at an apostrophe or a left quote.
+foreach setup in "200 generate" "200 c" "40000 c" {
+    gettoken n route : setup
+    local route = trim("`route'")
+    clear
+    quietly set obs `n'
+    quietly gen double y = _n
+    quietly gen byte g = mod(_n, 2)
+    quietly gen str8 s = cond(mod(_n, 3) == 0, char(36) + "x", cond(mod(_n, 5) == 0, char(96) + "x'", ///
+        cond(mod(_n, 7) == 0, "'t", "z" + char(96))))
+    global x "z"
+    local x "z"
+    foreach c in generate cgenerate cgen {
+        local p = cond("`c'" == "generate", "want", "got")
+        capture drop got*
+        global CTOOLS_cgenerate_route = cond("`route'" == "c" & `n' < 20000, "c", "")
+        capture noisily {
+            quietly `c' `p'1 = "\$x\$ and \$US"
+            quietly `c' `p'2 = "\`x'" + s
+            quietly `c' `p'3 = "'t is"
+            quietly `c' `p'4 = "z\`"
+            quietly `c' `p'5 = y if s == "\$x"
+            quietly `c' `p'6 = y if s == "\`x'" in 7/99
+            quietly `c' `p'7 = y if s == "'t" | s == "z\`"
+            quietly `c' `p'8 = strpos("\$x", s) + strlen("\`x'")
+            quietly `c' `p'9 = `"a "\$x" b"' if s == `"\$x"'
+            quietly `c' str2 `p'10 = "\$US" if s != "\$x", before(y)
+            quietly by g (y), sort: `c' `p'11 = s[_n-1] + "\$x" if s != "\`x'"
+            sort y
+            if "`c'" != "generate" {
+                quietly `c' `p'12 = "\$x" if s == "\$x", threads(2) verbose
+                quietly `c' `p'13 = "\$x" if s == "\$x", exact compat(generate)
+                assert `p'12 == cond(s == "\$x", "\$x", "") & `p'13 == `p'12
+                forvalues i = 1/11 {
+                    assert got`i' == want`i'
+                    assert "`: type got`i''" == "`: type want`i''"
+                }
+            }
+        }
+        local rc = _rc
+        global CTOOLS_cgenerate_route
+        if "`c'" == "generate" {
+            quietly count if want1 == char(36) + "x" + char(36) + " and " + char(36) + "US"
+            local rc = `rc' | r(N) != `n'
+        }
+        if `rc' test_fail "n=`n' `route' `c': escaped macros" "r(`rc')"
+        else test_pass "n=`n' `route' `c': escaped macros"
+    }
+    macro drop x
+    local x
+}
+
 * cgen, the short name, passes everything on (by:, version, options).
 clear
 quietly set obs 2000
@@ -217,6 +287,79 @@ capture noisily {
 if _rc test_fail "threads() and verbose" "r(`=_rc')"
 else test_pass "threads() and verbose"
 
+* verbose prints what cgenerate prints and then one standard timing
+* breakdown, and changes nothing else (r(), sort order, e(sample)); the
+* breakdown names the steps the statement has and no others
+do "tests/stata/lib/timing_layout.do"
+clear
+quietly set obs 40000
+generate double x = _n / 7
+generate float g = ceil(_n / 100)
+generate str8 s = "k" + string(mod(_n, 10))
+sort g, stable
+quietly regress x g if mod(_n, 2)
+generate byte used = e(sample)
+global CTOOLS_cgenerate_route c
+foreach spec in "Data load,Evaluate,Data store|v = x + 1" ///
+    "Evaluate,Data store|v = _n" ///
+    "Data load,Evaluate,Data store|double v = exp(x) if g > 5, after(x)" ///
+    "Data load,Running sums,Evaluate,Data store|double v = sum(x)" ///
+    "Random draws,Evaluate,Data store|double v = rnormal()" ///
+    "Data load,Random draws,Evaluate,Data store|double v = rnormal(x, 1) if g > 5" ///
+    "Find by-groups,Data load,Evaluate,Data store|by g: v = x - x[_n-1]" ///
+    "Find by-groups,Data load,Running sums,Evaluate,Data store|by g: double v = sum(x)" ///
+    "Data load,Evaluate,Data store|v = s + s" ///
+    "Data load,Evaluate,Data store|byte v = strlen(s)" {
+    local p = strpos("`spec'", "|")
+    local steps = substr("`spec'", 1, `p' - 1)
+    local call = substr("`spec'", `p' + 1, .)
+    local by
+    if substr("`call'", 1, 5) == "by g:" {
+        local by "by g: "
+        local call = substr("`call'", 7, .)
+    }
+    local comma = cond(strpos("`call'", ", after"), "", ",")
+    local command "`by'cgenerate `call'"
+    noisily _ct_timing_layout "verbose layout: `command'" cgenerate . "c s" ///
+        `"`command'"' `"`command'`comma' verbose"'
+    preserve
+    _ct_timing_run v `"`command'`comma' verbose"' ""
+    restore
+    local shown
+    foreach step in "Find by-groups" "Data load" "Random draws" "Running sums" "Evaluate" "Data store" {
+        if strpos(`"`vtext'"', "|    `step':") local shown "`shown',`step'"
+    }
+    local shown = substr("`shown'", 2, .)
+    if "`shown'" == "`steps'" & strpos(`"`vtext'"', "|    Parse statement:") test_pass "verbose steps: `command'"
+    else test_fail "verbose steps: `command'" "shown: `shown'"
+}
+global CTOOLS_cgenerate_route
+noisily _ct_timing_layout "verbose layout: generate's route" cgenerate . "s" ///
+    "cgenerate v = chi2(1, x)" "cgenerate v = chi2(1, x), verbose"
+capture assert used == e(sample)
+if _rc test_fail "verbose leaves e(sample)" "r(`=_rc')"
+else test_pass "verbose leaves e(sample)"
+
 global CTOOLS_EXACT
+* Statements generate refuses: a blank before ( or [, ! directly before -,
+* more than nine string values in inlist(), six sum() calls, and the names
+* _all and _se. ~= binds more tightly than !=.
+clear
+quietly set obs 40
+quietly gen double x = mod(_n, 5)
+quietly gen str4 s = "k" + string(mod(_n, 12))
+foreach expr in "exp (x)" "abs (x)" "x [_n-1]" "!-x" "~-1" "sum(x)+sum(x)+sum(x)+sum(x)+sum(x)+sum(x)" `"inlist(s, "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9")"' {
+    _cg_compare `"v = `expr'"' "" "error" c
+}
+_cg_compare "_all = 1" "" "error" c
+_cg_compare "_se = 1" "" "error" c
+_cg_compare "v = sum(x)+sum(x)+sum(x)+sum(x)+sum(x)" "" "" c
+_cg_compare `"v = inlist(s, "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8")"' "" "" c
+_cg_compare "v = !(-x)" "" "" c
+foreach expr in "x!=1~=5" "x~=1!=5" "x!=1!=5" "x~=1~=5" "x!=1~=5!=0" "x~=0!=1~=5" "x==0!=1~=5" "x!=1!=1~=5" {
+    _cg_compare "v = `expr'"
+}
+clear
+
 print_summary "cgenerate parity"
 global CTOOLS_TEST_COMPLETE "checks"

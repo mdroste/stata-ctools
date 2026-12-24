@@ -67,5 +67,21 @@ capture noisily {
 }
 if _rc test_fail "PNL-01 long miles ties follow the sort marker" "r(`=_rc')"
 else test_pass "PNL-01 long miles ties follow the sort marker"
+* a $ in the data label is not expanded
+global CGEO_LITERAL EXPANDED
+capture noisily {
+    clear
+    set obs 1
+    generate long id = 1
+    generate double lat = 0
+    generate double lon = 0
+    mata: stata("label data " + char(34) + "cost " + char(92) + char(36) + "CGEO_LITERAL" + char(34))
+    cgeonear id lat lon using `ulp_nb', n(nid nlat nlon) long nearcount(1)
+    local after : data label
+    mata: assert(st_local("after") == "cost " + char(36) + "CGEO_LITERAL")
+}
+if _rc test_fail "long keeps a $ in the data label" "r(`=_rc')"
+else test_pass "long keeps a $ in the data label"
+global CGEO_LITERAL
 print_summary "cgeonear long metadata"
 global CTOOLS_TEST_COMPLETE "checks"

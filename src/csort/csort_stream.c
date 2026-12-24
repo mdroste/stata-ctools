@@ -47,13 +47,6 @@
     #include <arm_neon.h>
 #endif
 
-/* Non-temporal prefetch hint macro for reads that won't be reused */
-#if defined(__GNUC__) || defined(__clang__)
-    #define CTOOLS_PREFETCH_NTA(addr) __builtin_prefetch((addr), 0, 0)  /* Non-temporal access */
-#else
-    #define CTOOLS_PREFETCH_NTA(addr) ((void)0)
-#endif
-
 /* Direct SPI reads and stores resolve positions in the plugin varlist, even
  * after estimation has introduced internal Stata variables. */
 #define SD_SAFEMODE

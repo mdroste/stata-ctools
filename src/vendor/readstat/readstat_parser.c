@@ -5,7 +5,13 @@
 
 readstat_parser_t *readstat_parser_init() {
     readstat_parser_t *parser = calloc(1, sizeof(readstat_parser_t));
+    if (parser == NULL) /* ctools */
+        return NULL;
     parser->io = calloc(1, sizeof(readstat_io_t));
+    if (parser->io == NULL) { /* ctools */
+        free(parser);
+        return NULL;
+    }
     if (unistd_io_init(parser) != READSTAT_OK) {
         readstat_parser_free(parser);
         return NULL;

@@ -194,7 +194,7 @@ static int schema_merge_chars(const creshape_state *st, const ctools_dta_schema 
 
 static void schema_set_text(char *dst, size_t cap, const char *text)
 {
-    snprintf(dst, cap, "%s", text);
+    creshape_copy(dst, cap, text);
 }
 
 /* The wider of two storage types: numeric codes fall as the type widens,
@@ -464,10 +464,25 @@ static int schema_apply_labels(const creshape_state *st, ctools_dta_schema *dta,
     return rc;
 }
 
-/* _dta[ReS_Xij_n], _dta[ReS_Xij_wide#], _dta[ReS_Xij_long#] */
+/* The longest text of a characteristic; use refuses a file with a longer one */
+enum
+{
+    SCHEMA_CHAR_MAX = 67784
+};
+
+/* _dta[ReS_Xij_n], _dta[ReS_Xij_wide#], _dta[ReS_Xij_long#]; none of them when
+ * the names of a stub's wide variables do not fit in a characteristic */
 static int schema_report_chars(const creshape_state *st, ctools_dta_schema *dta)
 {
     int rc = 0;
+    for (size_t k = 0; k < st->nstubs; k++)
+    {
+        size_t bytes = 0; /* a blank after each name but the last */
+        for (size_t r = 0; r < st->nreport; r++)
+            bytes += strlen(st->stubs[k].names[st->report_levels[r]]) + (r > 0);
+        if (bytes > SCHEMA_CHAR_MAX)
+            return 0;
+    }
     for (size_t k = 0; k < st->nstubs && !rc; k++)
     {
         const creshape_stub *sb = &st->stubs[k];
@@ -581,8 +596,10 @@ int creshape_schema_write(creshape_state *st, const char *template_path, const c
             const creshape_stub *sb = &st->stubs[o->col];
             *ov = in.vars[sb->long_col];
             schema_set_text(ov->name, sizeof(ov->name), o->name);
-            snprintf(ov->label, sizeof(ov->label), "%.160s %.128s", st->levels[o->level].text,
-                     sb->long_name);
+            /* "<j> <name>": 160 and 128 bytes at most, so it fits */
+            size_t at = creshape_copy(ov->label, 161, st->levels[o->level].text);
+            ov->label[at++] = ' ';
+            creshape_copy(ov->label + at, 129, sb->long_name);
             rc = schema_copy_chars(&in, &ch, (size_t)sb->long_col, &out, ov->name);
         }
     }

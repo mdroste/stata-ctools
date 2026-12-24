@@ -964,29 +964,6 @@ ST_int ctools_dense_cluster_ids_sorted(const ST_int *codes, ST_int N, ST_int *id
     return ctools_code_ids(codes, N, 1, ids, num_groups);
 }
 
-/*
-    Compact an int array by removing flagged observations.
-*/
-ST_int ctools_compact_array_int(
-    const ST_int *src,
-    ST_int *dest,
-    const ST_int *mask,
-    ST_int N_src,
-    ST_int N_dest
-)
-{
-    ST_int i, idx = 0;
-    (void)N_dest;
-
-    for (i = 0; i < N_src; i++) {
-        if (mask[i]) {
-            dest[idx++] = src[i];
-        }
-    }
-
-    return idx;
-}
-
 /* ========================================================================
  * Build sorted permutation for cache-friendly FE projection
  * ======================================================================== */

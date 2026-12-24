@@ -96,9 +96,9 @@ else test_pass "IV-33/34 Stock-Yogo values and titles match ivreg2"
 
 * IV-32: footer variable lists and ivreg2's total sums of squares
 local fails
-local opts `" "" "absorb(id)" "partial(w)" "partial(w) nopartialsmall" "absorb(id) partial(w)" "noconstant" "" "" "noconstant" "absorb(id)" "'
-local wgts `" "" "" "" "" "" "" "[aw=wt]" "[fw=fwt]" "[aw=wt]" "[aw=wt]" "'
-forvalues i = 1/10 {
+local opts `" "" "absorb(id)" "partial(w)" "partial(w) nopartialsmall" "absorb(id) partial(w)" "noconstant" "" "" "noconstant" "absorb(id)" "noconstant partial(w)" "noconstant partial(w)" "noconstant partial(w)" "'
+local wgts `" "" "" "" "" "" "" "[aw=wt]" "[fw=fwt]" "[aw=wt]" "[aw=wt]" "" "[aw=wt]" "[fw=fwt]" "'
+forvalues i = 1/13 {
     local opt : word `i' of `opts'
     local wgt : word `i' of `wgts'
     local o "`opt' `wgt'"
@@ -127,6 +127,29 @@ forvalues i = 1/10 {
 }
 if `"`fails'"' != "" test_fail "IV-32 footer lists and sums of squares match ivreg2" `"`fails'"'
 else test_pass "IV-32 footer lists and sums of squares match ivreg2"
+
+* e(vce) of the stored first-stage, reduced-form and system equations
+local fails
+foreach o in "" "robust" "cluster(id)" "cluster(cl cl2)" "bw(2)" "bw(2) robust" "cluster(t) bw(2)" ///
+    "dkraay(2)" "kiefer" "cluster(cl cl2) psda" "absorb(id) cluster(cl cl2)" "absorb(id) dkraay(2)" {
+    capture noisily {
+        make_iv_panel
+        local ref_cmd = cond(strpos("`o'", "absorb("), "ivreghdfe", "ivreg2")
+        foreach c in `ref_cmd' civreghdfe {
+            estimates clear
+            quietly `c' y w (x = z1 z2 z3), `o' savefirst saverf savesfirst
+            foreach eq in x y sfirst_y {
+                quietly estimates restore _ivreg2_`eq'
+                if "`c'" != "civreghdfe" local vce_`eq' "`e(vce)'"
+                else assert "`e(vce)'" == "`vce_`eq''"
+            }
+        }
+        estimates clear
+    }
+    if _rc local fails `"`fails' [`o']"'
+}
+if `"`fails'"' != "" test_fail "e(vce) of the stored equations matches ivreg2" `"`fails'"'
+else test_pass "e(vce) of the stored equations matches ivreg2"
 
 * IV-31: nooutput shows nothing and still stores the results
 capture noisily {
@@ -183,5 +206,50 @@ foreach o in "" "dofminus(3)" "sdofminus(2)" "partial(headroom)" ///
 }
 if `"`fails'"' != "" test_fail "IVA-01 stored first-stage and reduced-form df_r under clustering" `"`fails'"'
 else test_pass "IVA-01 stored first-stage and reduced-form df_r under clustering"
+* Names too long for estimates store: the equation is left out with a note
+foreach o in "first" "savefirst" "savefirst first" "first robust" "rf" "saverf" "absorb(g) savefirst" {
+    capture noisily {
+        sysuse auto, clear
+        quietly gen g = mod(_n, 5)
+        rename mpg endogenous_regressor
+        rename price dependent_variable_long
+        estimates clear
+        local ref_cmd = cond(strpos("`o'", "absorb("), "ivreghdfe", "ivreg2")
+        quietly `ref_cmd' dependent_variable_long (endogenous_regressor turn = trunk weight length), `o'
+        local expected = strtrim("`e(firsteqs)'")
+        estimates clear
+        civreghdfe dependent_variable_long (endogenous_regressor turn = trunk weight length), `o'
+        assert strtrim("`e(firsteqs)'") == "`expected'"
+        assert "`e(rfeq)'" == ""
+        if !strpos("`o'", "save") {
+            capture unab left : _est_*
+            assert _rc == 111
+        }
+        estimates clear
+    }
+    if _rc test_fail "stored equations with long names (`o')" "r(`=_rc')"
+    else test_pass "stored equations with long names (`o')"
+}
+
+* Break in the fit of a stored equation stops the command
+foreach o in "savefirst" "saverf" {
+    capture noisily {
+        sysuse auto, clear
+        estimates clear
+        global CTOOLS_civreghdfe_fault aux_break
+        capture civreghdfe price (mpg = trunk turn), `o'
+        local brk = _rc
+        global CTOOLS_civreghdfe_fault
+        assert `brk' == 1
+        local left : all scalars "__civreghdfe_*"
+        assert "`left'" == ""
+        civreghdfe price (mpg = trunk turn), `o'
+        assert "`e(firsteqs)'`e(rfeq)'" != ""
+        estimates clear
+    }
+    if _rc test_fail "Break in the nested fit of `o'" "r(`=_rc')"
+    else test_pass "Break in the nested fit of `o'"
+    global CTOOLS_civreghdfe_fault
+}
 print_summary "first_stage_and_footer"
     global CTOOLS_TEST_COMPLETE "checks"

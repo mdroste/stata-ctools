@@ -589,12 +589,13 @@ program define _cppmlhdfe_impl, eclass
     * The command's level() sets vce(bootstrap)'s, as for bootstrap; the
     * table at estimation shows the bootstrap's level
     if `__bs' {
-        _ctools_hdfe_boot level, cmd(cppmlhdfe) bslevel(`bs_level') bsgiven(`bs_lgiven') diopts(`"`diopts'"')
+        _ctools_hdfe_boot level, cmd(cppmlhdfe) bslevel(`bs_level') bsgiven(`bs_lgiven') diopts(`"`diopts'"') ///
+            cmdopts(`__wild_rest')
         local bs_level = r(level)
         local diopts `"`r(diopts)'"'
     }
     * fevce(bootstrap): bootstrap standard errors of the saved fixed effects
-    * and of d (plan 4.3, 8.2). With vce(bootstrap) it shares its replicates;
+    * and of d. With vce(bootstrap) it shares its replicates;
     * options given to both must agree.
     local __fe = 0
     local fe_any = 0
@@ -664,7 +665,7 @@ program define _cppmlhdfe_impl, eclass
     }
     local __bsrun = (`__bs' | `__fe')
     * wildbootstrap(): the score bootstrap (Kline and Santos), boottest's
-    * conventions (plan 4.7, 8.4)
+    * conventions
     if `__wild' {
         if `__bs' {
             di as error "cppmlhdfe: wildbootstrap() and vce(bootstrap) are two bootstraps of the coefficients; choose one"
@@ -697,18 +698,29 @@ program define _cppmlhdfe_impl, eclass
             di as error "cppmlhdfe: `what' needs a regressor"
             exit 198
         }
+        * The resampling variables may not narrow the sample of the fit: they are
+        * marked out in a copy of the marker, compared once touse is final
+        local rs_vars
+        tempvar rs_ok
+        quietly generate byte `rs_ok' = `touse'
         if `"`bs_cluster'"' != "" {
-            _ctools_hdfe_vce, spec(`"cluster `bs_cluster'"') touse(`touse') cmd(cppmlhdfe)
+            _ctools_hdfe_vce, spec(`"cluster `bs_cluster'"') touse(`rs_ok') cmd(cppmlhdfe)
             local bs_cluster_name `r(name_1)'
+            local rs_vars `r(name_1)'
             tempvar bs_unit
-            if r(group_1) quietly _ctools_group `r(vars_1)' if `touse', generate(`bs_unit')
+            if r(group_1) quietly _ctools_group `r(vars_1)' if `rs_ok', generate(`bs_unit')
             else quietly generate double `bs_unit' = `r(vars_1)' if `touse'
             local bs_unitvar `bs_unit'
         }
         if "`bs_strata'" != "" {
-            markout `touse' `bs_strata', strok
+            * vce(bootstrap) leaves rows without a stratum out of the fit too
+            if `__bs' _ctools_hdfe_boot strata, touse(`touse') strata(`bs_strata') cmd(cppmlhdfe)
+            else {
+                markout `rs_ok' `bs_strata', strok
+                local rs_vars `rs_vars' `bs_strata'
+            }
             tempvar bs_str
-            quietly _ctools_group `bs_strata' if `touse', generate(`bs_str')
+            quietly _ctools_group `bs_strata' if `touse'`=cond(`__bs', "", " & `rs_ok'")', generate(`bs_str')
             local bs_stratavar `bs_str'
         }
     }
@@ -890,14 +902,15 @@ program define _cppmlhdfe_impl, eclass
             local wb_bootname `clustervar_orig'
         }
         if `"`wb_bootcluster'"' != "" {
-            _ctools_hdfe_vce, spec(`"cluster `wb_bootcluster'"') touse(`touse') cmd(cppmlhdfe)
+            _ctools_hdfe_vce, spec(`"cluster `wb_bootcluster'"') touse(`rs_ok') cmd(cppmlhdfe)
             if r(ndims) != 1 {
                 di as error "cppmlhdfe: wildbootstrap(bootcluster()) takes one variable"
                 exit 198
             }
             local wb_bootname `r(name_1)'
+            local rs_vars `rs_vars' `r(name_1)'
             tempvar wb_boot
-            if r(group_1) quietly _ctools_group `r(vars_1)' if `touse', generate(`wb_boot')
+            if r(group_1) quietly _ctools_group `r(vars_1)' if `rs_ok', generate(`wb_boot')
             else quietly generate double `wb_boot' = `r(vars_1)' if `touse'
             local wb_bootvar `wb_boot'
         }
@@ -907,13 +920,27 @@ program define _cppmlhdfe_impl, eclass
         }
     }
 
+    if "`rs_vars'" != "" {
+        local rs_vars : list uniq rs_vars
+        _ctools_hdfe_boot complete, touse(`touse') complete(`rs_ok') vars(`rs_vars') cmd(cppmlhdfe)
+    }
+
     * Parse variable list
     gettoken depvar indepvars : varlist
     local depvar_orig "`depvar'"
+    * syntax writes a factor-variable depvar 1.foreign as i1.foreign
+    if regexm("`depvar_orig'", "^i([0-9]+[bno]*[.].+)$") local depvar_orig = regexs(1)
 
-    * Expand time-series operators (a plain name is its own expansion)
+    * Expand time-series and factor-variable operators (a plain name is its
+    * own expansion); as in ppmlhdfe, a factor-variable depvar must name one
+    * indicator (1.foreign, not i.foreign)
     if strpos("`depvar'", ".") {
-        tsrevar `depvar'
+        fvexpand `depvar'
+        if `: word count `r(varlist)'' > 1 {
+            di as error "more than one depvar specified: `r(varlist)'"
+            exit 9
+        }
+        fvrevar `depvar'
         local depvar "`r(varlist)'"
     }
     local __indepops = (strpos("`indepvars'", ".") | strpos("`indepvars'", "#"))
@@ -1561,11 +1588,24 @@ program define _cppmlhdfe_impl, eclass
     * Wald statistic on the retained slope coefficients
     local F = .
     if `K_keep' > 0 {
-        tempname V_test Vinv Wald
+        tempname V_test Vinv Wald D_test b_test
         if `__bs' matrix `V_test' = __cppmlhdfe_bs_V[1..`K_keep', 1..`K_keep']
         else matrix `V_test' = __cppmlhdfe_V_full[1..`K_keep', 1..`K_keep']
+        * On the covariance scaled to a unit diagonal: syminv() zeroes a small
+        * variance next to a large one. The bootstrap prefix does not scale.
+        if `__bs' matrix `b_test' = `b_kept'
+        else {
+            matrix `D_test' = vecdiag(`V_test')
+            forvalues __k = 1/`K_keep' {
+                matrix `D_test'[1, `__k'] = cond(`D_test'[1, `__k'] > 0, 1/sqrt(`D_test'[1, `__k']), 1)
+            }
+            matrix `D_test' = diag(`D_test')
+            matrix `V_test' = `D_test' * `V_test' * `D_test'
+            matrix `V_test' = (`V_test' + `V_test'') / 2
+            matrix `b_test' = `b_kept' * `D_test'
+        }
         matrix `Vinv' = syminv(`V_test')
-        matrix `Wald' = `b_kept' * `Vinv' * `b_kept''
+        matrix `Wald' = `b_test' * `Vinv' * `b_test''
         if diag0cnt(`Vinv') == 0 local F = `Wald'[1,1] / `df_m'
         * reghdfe's warning, as ppmlhdfe shows it (with the HDFE verbosity)
         if !`__bs' & `hdfe_verbose' > -1 {
@@ -2160,7 +2200,7 @@ program define _cppmlhdfe_wild, rclass
     return scalar C = `C'
 end
 
-* wildbootstrap(): its e() results (plan 4.7), with the prefix wb_
+* wildbootstrap(): its e() results, with the prefix wb_
 program define _cppmlhdfe_wild_post, eclass
     version 14.1
     syntax, TEST(numlist) NAMES(string) TYPE(name) PTYPE(name) REPS(integer) ENUM(integer) ///
@@ -2213,7 +2253,7 @@ program define _cppmlhdfe_wild_post, eclass
     ereturn local wb_rngstate `"`rngstate'"'
 end
 
-* fevce(bootstrap): e() for the fixed effects' bootstrap (plan 4.4)
+* fevce(bootstrap): e() for the fixed effects' bootstrap
 program define _cppmlhdfe_fe_post, eclass
     version 14.1
     syntax, ABSVARS(string) TABLE(integer) [SEVARS(string) NREPVARS(string) DSE(string) ///
@@ -2229,7 +2269,7 @@ program define _cppmlhdfe_fe_post, eclass
     }
     ereturn scalar fe_N_reps = scalar(__cppmlhdfe_bs_fe_N_reps)
     ereturn scalar fe_split_reps = scalar(__cppmlhdfe_bs_fe_split_reps)
-    * the caveat concerns the per-level SE variables (plan 4.8); d() alone
+    * the caveat concerns the per-level SE variables; d() alone
     * does not depend on the normalization
     ereturn scalar fe_norm_warning = (`nint' >= 2 & "`sevars'" != "")
     ereturn local fevce bootstrap
@@ -2248,7 +2288,7 @@ program define _cppmlhdfe_fe_post, eclass
 end
 
 * With two or more absorbed effects, the caveat on per-level fixed-effect
-* standard errors (plan 4.8)
+* standard errors
 program define _cppmlhdfe_fe_warning
     version 14.1
     local G : word count `e(absorb)'
@@ -2286,8 +2326,11 @@ program define _cppmlhdfe_bootstrap_post, eclass
     }
     matrix colnames `vmb' = `names'
     matrix rownames `vmb' = `names'
-    tempname reps counts
-    matrix `reps' = J(1, colsof(e(b)), scalar(__cppmlhdfe_bs_N_reps))
+    * the matrix functions read a copy of e(b): below version 16 of the caller
+    * Stata refuses one of e(b) itself in an expression (r(509))
+    tempname eb reps counts
+    matrix `eb' = e(b)
+    matrix `reps' = J(1, colsof(`eb'), scalar(__cppmlhdfe_bs_N_reps))
     matrix colnames `reps' = `names'
     matrix rownames `reps' = y1
     matrix `counts' = __cppmlhdfe_bs_counts
@@ -2307,7 +2350,7 @@ program define _cppmlhdfe_bootstrap_post, eclass
     ereturn scalar level = `level'
     ereturn scalar bs_version = 3
     ereturn scalar k_exp = 0
-    ereturn scalar k_eexp = colsof(e(b))
+    ereturn scalar k_eexp = colsof(`eb')
     ereturn scalar k_extra = 0
     ereturn scalar k_eq = 1
     local i 0
@@ -3694,10 +3737,10 @@ end
 *     (omitted and base levels). Floats unless double.
 *
 * _ctools_hdfe_boot level, cmd(name) bslevel(#) bsgiven(0|1) [diopts(string)
-*     cmdlevel(string)]
+*     cmdlevel(string) cmdopts(string)]
 *     The level of vce(bootstrap)'s results when the command's own level()
-*     can also be given (in diopts(), the display options, or as
-*     cmdlevel()), as Stata's bootstrap treats them: the command's level()
+*     can also be given (in cmdopts(), the options before _get_diopts saw
+*     them, or as cmdlevel()), as Stata's bootstrap treats them: the command's level()
 *     sets the bootstrap's unless vce(bootstrap, level()) gave another, an
 *     error (r(198)). Returns r(level) (bslevel when the command gave none)
 *     and r(diopts), diopts with level(r(level)), so that the table at
@@ -3729,6 +3772,19 @@ end
 *     the 2 * reps * units values; variables left by an earlier call are
 *     reused. Returns r(varlist), the variables of this call's values. The
 *     plugin applies bsample's mapping to them.
+*
+* _ctools_hdfe_boot strata, touse(varname) strata(varlist) cmd(name)
+*     [model(varlist)]
+*     vce(bootstrap, strata()): takes the rows with a missing stratum out of
+*     touse, so that fit and replicates use the same rows (the bootstrap
+*     prefix leaves them out of the replicates alone), and says how many
+*     there were, not counting those with a missing model() variable.
+*
+* _ctools_hdfe_boot complete, touse(varname) complete(varname) vars(names)
+*     cmd(name)
+*     r(459) when an observation of the final sample touse is not in
+*     complete, the rows with values of the resampling variables vars: the
+*     replicates would come from another sample than the fit.
 *
 * _ctools_hdfe_boot wildparse, spec(string)
 *     spec is the text of wildbootstrap() (its options, or empty). Returns
@@ -3773,11 +3829,40 @@ program define _ctools_hdfe_boot, rclass
     else if "`sub'" == "run" Run `0'
     else if "`sub'" == "savefinish" SaveFinish `0'
     else if "`sub'" == "level" BootLevel `0'
+    else if "`sub'" == "strata" BootStrata `0'
+    else if "`sub'" == "complete" BootComplete `0'
     else {
         di as error "_ctools_hdfe_boot: unknown subcommand `sub'"
         exit 198
     }
     return add
+end
+
+program define BootStrata
+    version 14.1
+    syntax, TOUSE(varname) STRATA(varlist) CMD(name) [MODEL(varlist)]
+    tempvar kept lost
+    quietly generate byte `kept' = `touse'
+    markout `kept' `strata', strok
+    quietly generate byte `lost' = `touse' & !`kept'
+    if "`model'" != "" markout `lost' `model'
+    quietly count if `lost'
+    if r(N) {
+        di as text "note: " as result r(N) as text " observation" cond(r(N) == 1, "", "s") ///
+            " with missing values in `strata' left out of the sample"
+    }
+    quietly replace `touse' = `kept'
+end
+
+program define BootComplete
+    version 14.1
+    syntax, TOUSE(varname) COMPLETE(varname) VARS(string) CMD(name)
+    capture assert `complete' if `touse', fast
+    if _rc == 9 {
+        di as error "`cmd': missing values in `vars' not allowed: the bootstrap would resample other observations than the fit uses"
+        exit 459
+    }
+    else if _rc exit _rc
 end
 
 program define Parse, rclass
@@ -3844,7 +3929,7 @@ program define Parse, rclass
         }
         local draws supplied
     }
-    * draws(stata), bsample's draws, by default (plan 14, question 2): the
+    * draws(stata), bsample's draws, by default: the
     * results reproduce bootstrap ...: cmd for the same seed
     if "`draws'" == "" local draws stata
     if !inlist("`draws'", "fast", "stata", "supplied") {
@@ -4078,7 +4163,13 @@ program define SaveFinish
 end
 
 program define BootLevel, rclass
-    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string)]
+    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string) CMDOPTS(string asis)]
+    if `"`cmdopts'"' != "" {
+        * _get_diopts drops a level() equal to c(level), so diopts lacks it
+        local 0 `", `cmdopts'"'
+        syntax [, Level(string) *]
+        local cmdlevel `"`level'"'
+    }
     local 0 `", `diopts'"'
     syntax [, Level(string) *]
     if `"`cmdlevel'"' == "" local cmdlevel `"`level'"'
@@ -4687,7 +4778,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -5105,11 +5196,11 @@ program define _ctools_wild_table
     if "`e(wb_fe_path)'" == "partialled" {
         di as text "{p 0 6 2}Note: absorbed effects not nested in the bootstrap clusters enter the bootstrap as partialled out (fedgp(partialled)).{p_end}"
     }
-    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of`open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
-    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of`disjoint' is not an interval; the bounds enclose it.{p_end}"
-    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of`empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
-    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for`trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
-    if "`failed'" != "" di as text "{p 0 6 2}Note: the fit under the null did not converge for`failed'; no bootstrap result.{p_end}"
+    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of `open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
+    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of `disjoint' is not an interval; the bounds enclose it.{p_end}"
+    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of `empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
+    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for `trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
+    if "`failed'" != "" di as text "{p 0 6 2}Note: the fit under the null did not converge for `failed'; no bootstrap result.{p_end}"
     if e(wb_misreps) > 0 & e(wb_misreps) < . {
         di as text "Note: " e(wb_misreps) " replicates had no defined statistic and were left out."
     }

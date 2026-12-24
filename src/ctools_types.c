@@ -16,21 +16,13 @@
 
 /* SIMD intrinsics for gather operations */
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    #define CTOOLS_TYPES_X86 1
     #include <immintrin.h>
     #ifdef __AVX2__
         #define CTOOLS_TYPES_AVX2 1
     #endif
 #elif defined(__aarch64__) || defined(_M_ARM64)
-    #define CTOOLS_TYPES_ARM64 1
     #include <arm_neon.h>
 #endif
-
-/*
-    NOTE: Use ctools_aligned_free() from ctools_config.h for freeing aligned memory.
-    This ensures consistent behavior across all platforms including Windows.
-*/
-#define aligned_free_internal ctools_aligned_free
 
 void stata_data_init(stata_data *data)
 {

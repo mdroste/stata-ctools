@@ -68,6 +68,20 @@ mi register imputed x1m
 mi impute regress x1m x2 x3 y, add(3) rseed(14)
 _pfx_same "mi estimate" "mi estimate: logit y x1m x2" "mi estimate: clogistic y x1m x2"
 restore
+* an if that names e() under by:, also where logit runs; e(cmdline) as typed
+foreach o in "" ", difficult" {
+    foreach c in logit clogistic {
+        quietly regress x3 x1 if x2 > 0
+        capture quietly by g: `c' y x1 x2 if !e(sample)`o'
+        local rc_`c' = _rc
+        local n_`c' = e(N)
+        local cl_`c' = subinstr(subinstr(`"`e(cmdline)'"', " ", "", .), "clogistic", "logit", 1)
+        matrix b_`c' = e(b)
+    }
+    if !`rc_logit' & !`rc_clogistic' & `n_logit' == `n_clogistic' & `"`cl_logit'"' == `"`cl_clogistic'"' & ///
+        mreldif(b_logit, b_clogistic) < 1e-7 test_pass "by: with if !e(sample)`o'"
+    else test_fail "by: with if !e(sample)`o'" "r(`rc_logit') `n_logit' `cl_logit', r(`rc_clogistic') `n_clogistic' `cl_clogistic'"
+}
 * the bootstrap posts logit's e(cmd), as logit's prefix run does
 quietly clogistic y x1 x2, vce(bootstrap, reps(5) seed(15) nodots)
 local c `e(cmd)'

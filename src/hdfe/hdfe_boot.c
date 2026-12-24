@@ -487,7 +487,7 @@ ST_retcode hdfe_boot_run(const hdfe_boot_design *d, const ST_int *supplied,
         T = count;
 
     /* The threads left over go to each replicate's own column parallelism,
-     * as far as the budget holds their buffers (plan 6.5) */
+     * as far as the budget holds their buffers */
     ST_int inner = all / T;
     size_t extra = 0;
     if (inner > 1 && ops->thread_bytes)

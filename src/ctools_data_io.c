@@ -280,8 +280,7 @@ int ctools_io_try_chunked_load(stata_data *data, int *var_indices, size_t nvars,
         }
     }
 
-    /* A failed batch submit may already have queued chunks; wait() inside
-     * submit_batch drains them, so treat it as the allocation failure it is. */
+    /* A batch is queued whole or not at all, so nothing runs after a failure */
     if (ctools_persistent_pool_submit_batch(pool, ctools_io_load_chunk_thread,
                 chunks, built, sizeof(ctools_io_chunk)) != 0)
         ctools_io_record_io_error(&error, STATA_ERR_MEMORY);
@@ -848,8 +847,8 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
 /* A marker load in one pass over Stata's records: each row tile reads the
  * marker and then the selected rows' variables. A separate marker pass
  * streams the records once more and was about a third of the load (28 of
- * 83 ms at 10M rows, 2026-11-28); for one column it is the other half of the
- * work (55 ms against 35 ms in tiles at 10M rows, 2026-12-15). Chunks of
+ * 83 ms at 10M rows); for one column it is the other half of the work (55 ms
+ * against 35 ms in tiles at 10M rows). Chunks of
  * IO_LOAD_CHUNK_TILES tiles are handed out dynamically; each compacts its
  * rows to its own start, and the chunks are then closed up in order. The
  * arrays are sized for the whole in-range, of which pages no row reaches are
@@ -860,19 +859,20 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
  * (nothing changed; the two-pass load follows). */
 static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *var_indices,
                                       size_t nvars, size_t obs_start, size_t obs_end,
-                                      int flags, const int *str_widths, stata_retcode *rc_out)
+                                      int flags, const int *str_widths,
+                                      const ctools_row_picker *picker, stata_retcode *rc_out)
 {
-    if (!(flags & CTOOLS_LOAD_MARKER) || (flags & CTOOLS_LOAD_SKIP_IF) || !var_indices || nvars < 1)
+    if ((!picker && !(flags & CTOOLS_LOAD_MARKER)) || (flags & CTOOLS_LOAD_SKIP_IF) || !var_indices || nvars < 1)
         return 0;
     if (obs_start > INT_MAX || obs_end > INT_MAX) return 0;
     const ST_int first = obs_start && obs_end ? (ST_int)obs_start : SF_in1();
     const ST_int last = obs_start && obs_end ? (ST_int)obs_end : SF_in2();
     if (first < 1 || last < first) return 0;
     const size_t n_range = (size_t)(last - first) + 1;
-    if (n_range < IO_AUTO_TILE_MIN_ROWS || n_range < MIN_OBS_PER_THREAD * 2) return 0;
+    if (!picker && (n_range < IO_AUTO_TILE_MIN_ROWS || n_range < MIN_OBS_PER_THREAD * 2)) return 0;
     if (ctools_io_validate_range((size_t)first, n_range)) return 0;
     const ST_int marker = SF_nvars();
-    if (marker < 1 || SF_var_is_string(marker)) return 0;
+    if (marker < 1 || (!picker && SF_var_is_string(marker))) return 0;
     int strings = 0;
     for (size_t j = 0; j < nvars; j++) {
         if (ctools_io_validate_variable(var_indices[j], -1)) return 0;
@@ -919,7 +919,11 @@ static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *v
         const ST_IIIDp read_fn = IO_VDATA_FN;
         const ST_IIIS read_str = (_stata_)->sdata;
         const double missing = SV_missval;
-        #pragma omp parallel for schedule(dynamic, 1)
+        #pragma omp parallel
+        {
+        void *space = picker ? picker->begin(picker->what) : NULL;
+        if (picker && !space) ctools_io_record_io_error(&error, STATA_ERR_MEMORY);
+        #pragma omp for schedule(dynamic, 1)
         for (size_t c = 0; c < nchunks; c++) {
             const size_t start = c * chunk_rows;
             const size_t stop = n_range - start < chunk_rows ? n_range : start + chunk_rows;
@@ -928,7 +932,12 @@ static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *v
                 const size_t i1 = stop - i0 < IO_LOAD_TILE_ROWS ? stop : i0 + IO_LOAD_TILE_ROWS;
                 perm_idx_t *sel = obs_map + pos;
                 size_t count = 0;
-                for (size_t i = i0; i < i1; i++) {
+                if (picker) {
+                    ptrdiff_t picked = picker->pick(picker->what, space, first + (ST_int)i0, i1 - i0, sel);
+                    if (picked < 0) ctools_io_record_io_error(&error, STATA_ERR_STATA_READ);
+                    else count = (size_t)picked;
+                }
+                else for (size_t i = i0; i < i1; i++) {
                     double value = 0;
                     int rc = read_fn(marker, first + (ST_int)i, &value);
                     if (rc) {
@@ -973,6 +982,8 @@ static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *v
                 pos += count;
             }
             seg[c] = pos - start;
+        }
+        if (space) picker->end(space);
         }
     }
     stata_retcode rc = (stata_retcode)atomic_load(&error);
@@ -1088,7 +1099,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
     }
     #if defined(_OPENMP) && IO_AUTO_TILES
     stata_retcode marker_rc;
-    if (ctools_io_try_marker_tiles(result, var_indices, nvars, obs_start, obs_end, flags, str_widths, &marker_rc))
+    if (ctools_io_try_marker_tiles(result, var_indices, nvars, obs_start, obs_end, flags, str_widths, NULL, &marker_rc))
         return marker_rc;
     #endif
     ctools_load_plan plan;
@@ -1131,14 +1142,15 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
      * whether or not the caller asked for them (CTOOLS_LOAD_ROW_TILES):
      * Stata keeps each observation's values together, so a column at a time
      * fetches every observation's memory once per column, a tile of rows
-     * once for all of them. Measured 2026-11-27 on Windows (300K-10M rows,
+     * once for all of them. On Windows (300K-10M rows,
      * 2-24 numeric columns of 2-64 in memory, all or half of the rows
      * selected): row tiles took 0.40-0.98 of the column scheduler's time
      * (0.76-1.03 with an if condition, whose evaluation dominates); loads
-     * with a string column 0.94-1.09. On an M4 Pro (2026-12-15, 2.5-5M rows,
+     * with a string column 0.94-1.09. On an M4 Pro (2.5-5M rows,
      * str8 to str80 with numeric columns) loads with strings took 0.49-0.87
      * in tiles, so they take them too. String columns need a width hint and
-     * no strL, as below (docs/development/DATA_TRANSFER_TILES.md). */
+     * no strL, as below. Reproduce with `python3 -m benchmarks.bench transport`
+     * (docs/development/DATA_TRANSFER_TILES.md). */
     #ifdef _OPENMP
     if (IO_AUTO_TILES && !(flags & CTOOLS_LOAD_ROW_TILES) && nvars >= IO_AUTO_TILE_MIN_VARS &&
         n_filtered >= IO_AUTO_TILE_MIN_ROWS && n_filtered >= MIN_OBS_PER_THREAD * 2)
@@ -1343,6 +1355,19 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
         return ctools_io_load_status(rc);
     }
     return STATA_OK;
+}
+
+stata_retcode ctools_data_load_picked(ctools_filtered_data *result, int *var_indices, size_t nvars,
+                                      const ctools_row_picker *picker)
+{
+    if (!result || !picker) return STATA_ERR_INVALID_INPUT;
+    ctools_filtered_data_init(result);
+    #if defined(_OPENMP) && IO_AUTO_TILES
+    stata_retcode rc;
+    if (ctools_io_try_marker_tiles(result, var_indices, nvars, 0, 0, CTOOLS_LOAD_NO_SORT_ORDER, NULL, picker, &rc))
+        return rc;
+    #endif
+    return STATA_ERR_UNSUPPORTED_TYPE;
 }
 
 stata_retcode ctools_data_load(ctools_filtered_data *result,

@@ -91,5 +91,42 @@ capture noisily {
 if _rc test_fail "graph styling and range filters preserve the binsreg result grid" "r(`=_rc')"
 else test_pass "graph styling and range filters preserve the binsreg result grid"
 
+* method(binsreg) evaluates factor-variable terms at 0 and the other controls
+* at their means, for the points and the polyreg() line
+capture noisily {
+    clear
+    set obs 1200
+    set seed 42
+    gen double x = rnormal()
+    gen byte g = 1 + mod(_n, 4)
+    gen byte h = runiform() < .3
+    gen double z = x + rnormal()
+    gen double y = x + .7*g + 2*h + z + rnormal()
+    gen byte fe = 1 + mod(_n, 25)
+    tempfile points
+    foreach spec in "z" "i.g" "z i.g" "z i.g i.h" "c.z#i.g" "z i.g, absorb(fe)" {
+        gettoken controls rest : spec, parse(",")
+        local absorb = subinstr("`rest'", ",", "", 1)
+        preserve
+        quietly binsreg y x `controls', `absorb' nbins(8) polyreg(1) savedata(`points') replace nodraw
+        use `points', clear
+        quietly regress poly_fit poly_x
+        scalar slope = _b[poly_x]
+        scalar constant = _b[_cons]
+        quietly keep if !missing(dots_fit)
+        sort dots_x
+        mkmat dots_fit, matrix(expected)
+        restore
+        quietly cbinscatter y x, controls(`controls') `absorb' method(binsreg) nquantiles(8) nograph
+        matrix actual = e(bindata)
+        matrix actual = actual[1..., 4]
+        matrix fit = e(coefs)
+        di "`spec': dots " mreldif(actual, expected) " cons " reldif(fit[1, 1], constant) " slope " reldif(fit[1, 2], slope)
+        assert mreldif(actual, expected) < 1e-6
+        assert reldif(fit[1, 1], constant) < 1e-5 & reldif(fit[1, 2], slope) < 1e-5
+    }
+}
+if _rc test_fail "method(binsreg) with factor-variable controls: points and line as binsreg's" "r(`=_rc')"
+else test_pass "method(binsreg) with factor-variable controls: points and line as binsreg's"
 print_summary "cbinscatter selection, inference and classic draws"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -103,12 +103,12 @@ static void solver_checks(void) {
             y[i]=2*a-3*c+4+e-1;
         }
     }
-    for (int qr=0; qr<2; qr++) for (int aux=0; aux<2; aux++) {
+    for (int qr=0; qr<2; qr++) for (int restart=0; restart<2; restart++) for (int aux=0; aux<2; aux++) {
         cqreg_ipm_config c; cqreg_ipm_config_init(&c);
         c.tol_gap=1e-12; c.maxiter=100; c.skip_crossover=aux;
         cqreg_ipm_state *s=cqreg_ipm_create_lite(N,K,&c); assert(s);
         for (int q=1;q<=9;q+=4) {
-            int rc=cqreg_fn_solve_core(s,y,x,q/10.0,b,qr);
+            int rc=cqreg_fn_solve_core(s,y,x,q/10.0,b,qr,restart);
             assert(rc>0 && s->converged);
             assert(fabs(b[0]-2)<1e-8 && fabs(b[1]+3)<1e-8);
             assert(fabs(b[2]-(q==1?3:q==5?4:5))<1e-8);
@@ -119,6 +119,12 @@ static void solver_checks(void) {
         }
         s->config.maxiter=1;
         assert(cqreg_fn_solve(s,y,x,.5,b)<0 && !s->converged);
+        /* Break ends the iterations without a result */
+        s->config.maxiter=100;
+        ctools_cancel_request();
+        assert(cqreg_fn_solve(s,y,x,.5,b)<0 && !s->converged && s->iterations==0);
+        ctools_cancel_end();
+        assert(cqreg_fn_solve(s,y,x,.5,b)>0 && s->converged);
         cqreg_ipm_free(s);
     }
     /* Enough rows for several chunks of the fused passes, on several threads:
@@ -144,6 +150,37 @@ static void solver_checks(void) {
             assert(fabs(b[2]-(q==1?3:q==5?4:5))<1e-8);
         }
         cqreg_ipm_free(s);
+    }
+}
+/* Tail quantiles of heavy-tailed responses, where the plain iteration creeps:
+ * within the default 200 iterations the solver must reach the objective that
+ * the plain iteration reaches with 5,000. */
+static void tail_checks(void) {
+    enum {N=20000,K=2};
+    static double x[N*K], y[N];
+    const double quantiles[] = {.005, .01, .99, .995};
+    double b[K];
+    for (int pattern=0; pattern<2; pattern++) {
+        for (int i=0;i<N;i++) {
+            double e=pow(1-uniform(),-1/1.5);          /* Pareto(1.5) */
+            if (pattern==1 && uniform()<.5) e=-e;      /* both tails */
+            x[i]=uniform(); x[N+i]=1;
+            y[i]=x[i]+(1+x[i])*e;
+        }
+        for (int q=0;q<4;q++) {
+            cqreg_ipm_config c; cqreg_ipm_config_init(&c);
+            c.tol_gap=1e-12; c.maxiter=5000;
+            cqreg_ipm_state *s=cqreg_ipm_create_lite(N,K,&c); assert(s);
+            int rc=cqreg_fn_solve_core(s,y,x,quantiles[q],b,0,0);
+            assert(rc>0 && s->converged);
+            double best=cqreg_fn_objective(y,x,N,K,quantiles[q],b);
+            s->config.maxiter=200;
+            rc=cqreg_fn_solve(s,y,x,quantiles[q],b);
+            assert(rc>0 && rc<=200 && s->converged && s->basis_ok);
+            double found=cqreg_fn_objective(y,x,N,K,quantiles[q],b);
+            assert(fabs(found-best)<=1e-10*best);
+            cqreg_ipm_free(s);
+        }
     }
 }
 static void benchmark(int n, int k) {
@@ -193,6 +230,6 @@ static void benchmark(int n, int k) {
 }
 int main(int argc, char **argv) {
     if (argc>1) { benchmark(atoi(argv[1]),atoi(argv[2])); return 0; }
-    selection_checks(); gemv_checks(); solver_checks(); puts("cqreg native checks passed");
+    selection_checks(); gemv_checks(); solver_checks(); tail_checks(); puts("cqreg native checks passed");
     return 0;
 }

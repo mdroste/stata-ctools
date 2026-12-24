@@ -254,14 +254,10 @@ void ctools_kahan_cross(const ST_double *X, const ST_double *y, ST_int N, ST_int
  * forming them: each block's rows are generated a stretch at a time, every
  * element by the operations of ctools_matmul_xb(), with w by those of
  * ctools_matmul_xb_sqrtw(); the sums are those of the materialized matrices.
- * Returns 0, or 1 with nothing written when this arrangement does not run
- * (very many columns, or no memory): form X and y then. */
-int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
-                          const ST_double *b, const ST_double *w, ST_int K, ST_double *xtx,
-                          ST_double *xty);
-
-/* The same when X's first same columns are Z's (the columns of B then being
- * unit vectors): they are read, not formed */
+ * X's first same columns are Z's (the columns of B then being unit vectors):
+ * they are read, not formed. Returns 0, or 1 with nothing written when this
+ * arrangement does not run (very many columns, or no memory): form X and y
+ * then. */
 int ctools_kahan_cross_xb_same(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
                                const ST_double *b, const ST_double *w, ST_int K, ST_int same,
                                ST_double *xtx, ST_double *xty);

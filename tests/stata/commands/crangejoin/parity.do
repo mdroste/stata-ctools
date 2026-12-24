@@ -351,6 +351,46 @@ if `rc' == 1 & "`: type g'" == "str2" & "`: format g'" == "%-2s" & _N == 3 ///
 else test_fail "[rollback] widened string by() keeps its format" ///
     "rc=`rc', type `: type g', format `: format g', N=`=_N'"
 
+* The key and by() variables are always kept, so keepusing() may name them.
+* rangejoin is not run here: it fails, r(103), after a write past the end of
+* a list of names in Stata, which can crash the test later.
+clear
+set obs 40
+generate int g = mod(_n, 4)
+generate str2 h = "h" + string(mod(_n, 2))
+generate double t = ceil(_n/4)
+generate double value = _n^2
+tempfile jn_using jn_master jn_want
+save `jn_using'
+drop value
+save `jn_master'
+foreach by in "g" "g h" {
+    use `jn_master', clear
+    crangejoin t -1 1 using `jn_using', by(`by')
+    save `jn_want', replace
+    foreach keepvars in "_all" "*" "`by' g h t value" "value t h g" "g-value" "val g h t" {
+        use `jn_master', clear
+        capture noisily crangejoin t -1 1 using `jn_using', by(`by') keepusing(`keepvars')
+        local rc = _rc
+        if !`rc' {
+            capture noisily _crj_same `jn_want'
+            local rc = _rc
+        }
+        if `rc' test_fail "keepusing(`keepvars') by(`by')" "r(`rc')"
+        else test_pass "keepusing(`keepvars') by(`by')"
+    }
+}
+* a key the file lacks is not taken as an abbreviation
+use `jn_using', clear
+rename (g t) (group time)
+keep group time
+save `jn_want', replace
+use `jn_master', clear
+capture noisily crangejoin t -1 1 using `jn_want', by(g) keepusing(_all)
+local rc = _rc
+if `rc' == 111 & _N == 40 test_pass "keepusing(_all) without the key in the file"
+else test_fail "keepusing(_all) without the key in the file" "r(`rc') instead of r(111), or the data changed"
+
 * Error codes follow rangejoin: string master key, empty master with a
 * malformed interval, all-missing using key
 sysuse auto, clear
@@ -371,6 +411,16 @@ save `jn_miss'
 replace k = _n
 test_error_match, stata_cmd(rangejoin k 0 1 using `jn_miss') ///
     ctools_cmd(crangejoin k 0 1 using `jn_miss') testname("crangejoin all-missing using key")
+
+* a using name that is too long once renamed
+clear
+set obs 3
+generate double k = _n
+generate byte longname_abcdefghijklmnopqrstuvw = 1
+tempfile jn_long
+save `jn_long'
+test_error_match, stata_cmd(rangejoin k 0 1 using `jn_long') ///
+    ctools_cmd(crangejoin k 0 1 using `jn_long') testname("crangejoin renamed variable too long")
 
 print_summary "crangejoin"
 global CTOOLS_TEST_COMPLETE "checks"

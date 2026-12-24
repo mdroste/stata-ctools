@@ -108,11 +108,11 @@ program define _ctools_wild_table
     if "`e(wb_fe_path)'" == "partialled" {
         di as text "{p 0 6 2}Note: absorbed effects not nested in the bootstrap clusters enter the bootstrap as partialled out (fedgp(partialled)).{p_end}"
     }
-    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of`open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
-    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of`disjoint' is not an interval; the bounds enclose it.{p_end}"
-    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of`empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
-    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for`trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
-    if "`failed'" != "" di as text "{p 0 6 2}Note: the fit under the null did not converge for`failed'; no bootstrap result.{p_end}"
+    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of `open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
+    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of `disjoint' is not an interval; the bounds enclose it.{p_end}"
+    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of `empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
+    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for `trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
+    if "`failed'" != "" di as text "{p 0 6 2}Note: the fit under the null did not converge for `failed'; no bootstrap result.{p_end}"
     if e(wb_misreps) > 0 & e(wb_misreps) < . {
         di as text "Note: " e(wb_misreps) " replicates had no defined statistic and were left out."
     }

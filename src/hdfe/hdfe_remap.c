@@ -13,7 +13,7 @@
 
 /* ========================================================================
  * High-resolution timing for profiling
- * Uses shared ctools_timer module for cross-platform compatibility.
+ * The shared timer of ctools_runtime.h
  * ======================================================================== */
 
 double get_time_sec(void)

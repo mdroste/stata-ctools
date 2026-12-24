@@ -221,7 +221,7 @@ def test_wild_engine_native(parallel):
 
 def test_bins_hdfe_failures_native():
     """Batch HDFE (memory_bins_hdfe.c): dummy-OLS parity, weighted orthogonality, column order,
-    iteration limits, and every allocation failure."""
+    iteration limits, Break, and every allocation failure."""
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-failures-") as tmp:
         bins = allocation_build(tmp, "bins_hdfe")
         cases = 0
@@ -237,6 +237,7 @@ def test_bins_hdfe_failures_native():
                 cases += 1
             for maxiter in (0, 1):
                 allocation_run(bins, 0, weighted, 0, maxiter)
+            allocation_run(bins, 0, weighted, 0, 10000, 1)  # Break
         assert cases >= 46, f"{cases} fault injections"
         print(
             f"PASS batch HDFE: dummy-OLS parity, weighted orthogonality, column order, iteration limits; {cases} fault injections",

@@ -40,5 +40,21 @@ capture noisily {
 if _rc test_fail "HDFE-02 exact destination drops" "r(`=_rc')"
 else test_pass "HDFE-02 exact destination drops"
 
+* keepids creates __ID#__ and __CL#__: not over a requested variable
+gen double __ID1__=rnormal()
+gen double __CL1__=rnormal()
+datasignature set
+foreach spec in "y __ID1__, absorb(id firm) clear keepids" ///
+    "y, absorb(id firm) clear keepids keepvars(__ID1__)" ///
+    "y, absorb(id firm) clear keepids clusterv(firm) keepvars(__CL1__)" {
+    capture noisily {
+        capture chdfe `spec'
+        assert _rc==110
+        datasignature confirm
+    }
+    if _rc test_fail "chdfe `spec'" "r(`=_rc')"
+    else test_pass "chdfe `spec'"
+}
+
 print_summary "chdfe_kaczmarz_and_keepvars"
 global CTOOLS_TEST_COMPLETE "checks"

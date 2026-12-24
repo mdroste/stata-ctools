@@ -31,6 +31,10 @@ static ST_retcode message(char *s)
     (void)s;
     return 0;
 }
+static int cancel_poll(void)
+{
+    return 1;
+}
 enum
 {
     OBS = 48,
@@ -85,6 +89,7 @@ int main(int argc, char **argv)
     int weighted = argc > 2 ? atoi(argv[2]) : 0;
     int first = argc > 3 ? atoi(argv[3]) : 0;
     int maxiter = argc > 4 ? atoi(argv[4]) : 10000;
+    int cancel = argc > 5 ? atoi(argv[5]) : 0;
     int fe[2 * OBS];
     double weights[OBS], values[COLS][OBS], expected[COLS][OBS], *vars[COLS];
     for (int i = 0; i < OBS; i++)
@@ -112,8 +117,12 @@ int main(int argc, char **argv)
     }
     fail_at = failure;
     int dropped = -1;
+    if (cancel)
+        ctools_cancel_begin(cancel_poll);
     int rc =
         hdfe_residualize_batch(vars, COLS, fe, OBS, 2, w, weighted, maxiter, 1e-12, 0, &dropped);
+    if (cancel)
+        ctools_cancel_end();
     double error = 0, group_mean = 0;
     for (int v = 0; v < COLS; v++)
     {
@@ -142,7 +151,9 @@ int main(int argc, char **argv)
     leftovers();
     fflush(stdout);
     assert(alive == 0);
-    if (failure)
+    if (cancel)
+        assert(rc == 1); /* Break, not a projection that did not converge */
+    else if (failure)
     {
         /* An allocation of the coefficient solver that fails is retried on
          * the rows (partial_out_columns), which need less memory: then the

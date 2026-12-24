@@ -5,7 +5,7 @@ if "`__workload'" == "" {
 }
 
 if "`__workload'" == "io_performance" {
-* Frozen-build I/O comparison; prepare_io_performance.py creates ABBA drivers.
+* Frozen-build I/O comparison; `bench.py io` creates ABBA drivers.
 * threads=0 in the output denotes cimport excel's automatic worker count.
 * rep=0 warms each path and verifies candidate imports against the baseline.
 * Export artifacts from rep=0 support exact CSV/ZIP-part comparisons.

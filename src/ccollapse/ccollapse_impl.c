@@ -34,7 +34,9 @@
 #include "ctools_cancel.h"
 #include "ctools_config.h"
 #include "ctools_data_io.h"
+#include "ctools_transport_internal.h"
 #include "ctools_parse.h"
+#include "ctools_release.h"
 #include "ctools_runtime.h"
 #include "ctools_spi.h"
 
@@ -64,6 +66,8 @@ typedef struct
     cc_wtype wtype;
     cc_target *targets;
     int marker, cw, verbose;
+    int extra; /* variables that only the if condition names */
+    int cond;  /* the condition is in the caller's locals */
 } cc_config;
 
 static int cc_parse_stat(const char *name, cc_target *target)
@@ -166,6 +170,11 @@ static int cc_parse_config(const char *args, cc_config *config)
     config->marker = ctools_parse_bool_option(args, "marker");
     config->cw = ctools_parse_bool_option(args, "cw");
     config->verbose = ctools_parse_bool_option(args, "verbose");
+    config->extra = 0;
+    config->cond = ctools_parse_bool_option(args, "cond");
+    if (config->cond && (ctools_parse_int_option(args, "nextra", &config->extra) != CTOOLS_PARSE_OK ||
+                         config->extra < 0))
+        return 198;
 
     /* The target list is the ado's local ccollapse_targets, of tlen bytes:
      * a plugin's argument string is cut off after a few thousand bytes,
@@ -395,6 +404,7 @@ static ST_retcode cc_compute(const char *args)
     perm_idx_t **string_rows = NULL;
     double **values = NULL;
     int *columns = NULL;
+    ctools_condition *cond = NULL;
     ST_retcode rc = 0;
     stata_retcode status = STATA_OK;
     double seconds[5] = {0};
@@ -416,7 +426,7 @@ static ST_retcode cc_compute(const char *args)
     }
     const int weighted = config.wtype != CC_W_NONE;
     const size_t nload = config.nby + config.nsources + (size_t)weighted;
-    if ((size_t)SF_nvars() != nload + (size_t)config.marker)
+    if ((size_t)SF_nvars() != nload + (size_t)config.marker + (size_t)config.extra)
     {
         ctools_error(CCOLLAPSE_MODULE, "the variables do not match the arguments");
         rc = 198;
@@ -454,6 +464,54 @@ static ST_retcode cc_compute(const char *args)
     if (threads < 1)
         threads = 1;
 
+    /* A condition outside the plugin's grammar: the ado marks the sample */
+    if (config.cond && !(cond = ctools_condition_read("ccollapse")))
+    {
+        rc = SF_macro_save("_ccollapse_retry", "1");
+        goto done;
+    }
+
+    /* Whole-number keys in any order: one pass that reads, groups and adds up */
+    {
+        int string_key = 0;
+        for (size_t k = 1; k <= config.nby + config.nsources; k++)
+            string_key |= SF_var_is_string((ST_int)k) != 0;
+        int *widths = string_key ? ctools_io_ctools_read_strw_from_stata((size_t)SF_nvars()) : NULL;
+        cc_stream_spec spec = {config.nby, config.nsources, config.ntargets, config.targets,
+                               config.wtype, config.marker, config.cw, threads, widths, cond};
+        cc_stream_result res;
+        res.done = 0;
+        status = cc_stream(&spec, &res);
+        free(widths);
+        if (status != STATA_OK)
+            goto failed;
+        if (res.done)
+        {
+            rc = res.rc;
+            if (rc)
+                goto done;
+            groups.ngroups = res.ngroups;
+            groups.method = res.hashed ? "hash" : "dense";
+            groups.method_code = res.hashed ? 4 : 3;
+            seconds[0] = res.load;
+            seconds[2] = res.group;
+            seconds[3] = res.stats;
+            seconds[4] = ctools_timer_seconds() - started;
+            rc = cc_save_results(&groups, res.nobs, threads, seconds);
+            if (!rc && config.verbose)
+                CTOOLS_SAVE_THREAD_INFO("_ccollapse");
+            if (rc)
+                stata_data_free(&res.out);
+            else
+            {
+                cc_state.out = res.out;
+                cc_state.ready = 1;
+            }
+            groups.method = NULL;
+            goto done;
+        }
+    }
+
     /* Load: every variable of a tile of observations in one visit */
     columns = malloc(nload * sizeof(*columns));
     if (!columns)
@@ -464,9 +522,21 @@ static ST_retcode cc_compute(const char *args)
     }
     for (size_t v = 0; v < nload; v++)
         columns[v] = (int)v + 1;
-    status = ctools_data_load(&loaded, columns, nload, 0, 0,
-                              (config.marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) |
-                                  CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES);
+    if (cond)
+    {
+        /* columns the condition's loader does not take (no string width):
+         * the ado marks the sample */
+        status = ctools_data_load_if(&loaded, columns, nload, cond);
+        if (status == STATA_ERR_UNSUPPORTED_TYPE)
+        {
+            rc = SF_macro_save("_ccollapse_retry", "1");
+            goto done;
+        }
+    }
+    else
+        status = ctools_data_load(&loaded, columns, nload, 0, 0,
+                                  (config.marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) |
+                                      CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES);
     if (status != STATA_OK)
     {
         if (status != STATA_ERR_CANCELLED)
@@ -625,17 +695,93 @@ done:
     free(string_rows);
     free(values);
     free(columns);
+    ctools_condition_free(cond);
     free(config.targets);
     cc_groups_free(&groups);
     stata_data_free(&out);
-    /* the loaded columns go back on the release helper, after the call */
-    ctools_filtered_data_release(&loaded);
+    /* large columns go back on the release helper, after the call; starting
+     * that thread costs more than freeing small ones */
+    if (loaded.data.nobs * loaded.data.nvars >= 400000)
+        ctools_filtered_data_release(&loaded);
+    else
+        ctools_filtered_data_free(&loaded);
     return rc;
 }
 
 /* ===========================================================================
    store
    =========================================================================== */
+
+/* Rows [t * CC_STORE_ROWS, ...) of every column: Stata keeps each
+ * observation's values together, so a thread that writes whole rows shares no
+ * cache line with another, which one thread per column would. */
+enum { CC_STORE_ROWS = 1024 };
+
+static ST_retcode cc_store_rows(const stata_data *out, size_t t)
+{
+    const size_t lo = t * CC_STORE_ROWS;
+    const size_t hi = out->nobs - lo < CC_STORE_ROWS ? out->nobs : lo + CC_STORE_ROWS;
+    const double missval = SV_missval;
+    for (size_t v = 0; v < out->nvars; v++)
+    {
+        const stata_variable *var = &out->vars[v];
+        const ST_int column = (ST_int)v + 1;
+        if (var->type == STATA_TYPE_DOUBLE)
+        {
+            const double *x = var->data.dbl;
+            const ST_IIID store = (_stata_)->safestore;
+            for (size_t i = lo; i < hi; i++)
+            {
+                ST_retcode rc = store(column, (ST_int)i + 1, isfinite(x[i]) ? x[i] : missval);
+                if (rc)
+                    return rc;
+            }
+        }
+        else
+        {
+            char *const *text = var->data.str;
+            const ST_IIIS store = (_stata_)->sstore;
+            for (size_t i = lo; i < hi; i++)
+            {
+                ST_retcode rc = store(column, (ST_int)i + 1, text[i] ? text[i] : (char *)"");
+                if (rc)
+                    return rc;
+            }
+        }
+    }
+    return 0;
+}
+
+static stata_retcode cc_store_groups(const stata_data *out, int threads)
+{
+    const size_t tiles = (out->nobs + CC_STORE_ROWS - 1) / CC_STORE_ROWS;
+    int team = out->nobs * out->nvars >= 20000 ? threads : 1;
+    if ((size_t)team > tiles)
+        team = (int)tiles;
+    int failure = 0;
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(team) if (team > 1)
+    for (size_t t = 0; t < tiles; t++)
+    {
+        int seen;
+        #pragma omp atomic read
+        seen = failure;
+        if (seen)
+            continue;
+        ST_retcode rc = cc_store_rows(out, t);
+        if (rc)
+        {
+            #pragma omp atomic write
+            failure = (int)rc;
+        }
+    }
+    return failure ? ctools_spi_status(failure, STATA_ERR_STATA_WRITE) : STATA_OK;
+}
+
+static void cc_release_columns(void *held)
+{
+    stata_data_free((stata_data *)held);
+    free(held);
+}
 
 static ST_retcode cc_store(void)
 {
@@ -660,13 +806,23 @@ static ST_retcode cc_store(void)
         }
     }
     double started = ctools_timer_seconds();
-    stata_retcode status = ctools_data_store(out, 1);
+    int threads = ctools_get_max_threads();
+    stata_retcode status = cc_store_groups(out, threads < 1 ? 1 : threads);
     if (status != STATA_OK)
     {
-        ctools_error(CCOLLAPSE_MODULE, "failed to store the results");
+        if (status != STATA_ERR_CANCELLED)
+            ctools_error(CCOLLAPSE_MODULE, "failed to store the results");
         return ctools_stata_rc(status);
     }
     ST_retcode rc = ctools_scal_save("_ccollapse_time_store", ctools_timer_seconds() - started);
+    /* the columns of many groups go back on the release helper */
+    stata_data *held = out->nobs >= 100000 ? malloc(sizeof(*held)) : NULL;
+    if (held)
+    {
+        *held = *out;
+        stata_data_init(out);
+        ctools_release_later_call(cc_release_columns, held);
+    }
     ccollapse_cleanup_state();
     return rc;
 }

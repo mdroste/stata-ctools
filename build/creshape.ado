@@ -23,7 +23,8 @@ program define creshape, rclass
         }
         local 0 : copy local original
     }
-    u_mi_not_mi_set creshape other
+    * (the message names mi reshape, which exists; mi creshape does not)
+    if `"`_dta[_mi_marker]'"' != "" u_mi_not_mi_set reshape other
 
     gettoken sub : 0, parse(" ,")
     if "`sub'" == "long" | "`sub'" == "wide" {
@@ -39,21 +40,16 @@ program define creshape, rclass
             return add
             exit
         }
-        * Save only the hidden sample bitmap, not the input dataset.
-        tempname eshold esbitmap
+        * The hidden sample becomes a variable that the plugin stages with the
+        * others and leaves out of the result; after a failure it is restored
+        * with them, so nothing is copied.
+        tempname eshold
         tempvar esvar
         nobreak {
-            _estimates hold `eshold', copy varname(`esvar')
-            mata: `esbitmap' = st_data(., st_local("esvar"))
-            drop `esvar'
-            capture noisily break _creshape_impl `sub' `0'
+            _estimates hold `eshold', restore varname(`esvar')
+            capture noisily break _creshape_impl `sub' `0' __HOLD__`esvar'
             local rc = _rc
-            if `rc' | `"`__creshape_fellback'"' != "" {
-                quietly gen byte `esvar' = 0
-                mata: st_store(.,st_local("esvar"),`esbitmap')
-            }
             _estimates unhold `eshold'
-            mata: mata drop `esbitmap'
         }
         if `rc' exit `rc'
         if `"`__creshape_fellback'"' != "" {
@@ -104,8 +100,26 @@ end
 * or its advanced one (no arguments; the settings are already declared).
 program define _creshape_impl, rclass
     version 14.1
+    * the last word names the variable that holds e(sample), if any
+    local __creshape_hold
+    local p = strrpos(`"`0'"', "__HOLD__")
+    if `p' {
+        local __creshape_hold = substr(`"`0'"', `p' + 8, .)
+        local 0 = substr(`"`0'"', 1, `p' - 1)
+    }
     gettoken dir 0 : 0
-    syntax [anything(name=stubs id="stub names")] [, I(string) J(string) ATwl(string) ///
+    * The stubs are split off first: syntax would take in* for an in qualifier
+    _parse comma stubs 0 : 0
+    local stubs `stubs'
+    local rest `"`stubs'"'
+    while `"`rest'"' != "" {
+        gettoken word rest : rest, parse(" =[(")
+        if inlist(`"`word'"', "if", "in", "using", "=", "[") {
+            di as error cond("`word'" == "[", "weights", cond("`word'" == "=", "=exp", "`word'")) " not allowed"
+            exit 101
+        }
+    }
+    syntax [, I(string) J(string) ATwl(string) ///
         String FAVor(string) Verbose THReads(integer 0)]
 
     if `threads' < 0 {
@@ -166,10 +180,7 @@ program define _creshape_impl, rclass
         }
         if "`string'" != "" local string ", string"
         if `"`atwl'"' != "" local atwl `", atwl(`atwl')"'
-        reshape clear
-        reshape i `i'
-        reshape j `jvar' `jvals' `string'
-        reshape xij `stubs' `atwl'
+        _creshape_settings `"`dir'"' `"`i'"' `"`jvar'"' `"`jvals'"' `"`string'"' `"`stubs'"' `"`atwl'"'
         if "`favor'" != "" char _dta[ReS_favor] "`favor'"
     }
     else if `"`i'`j'`atwl'`string'`favor'"' != "" {
@@ -193,7 +204,8 @@ program define _creshape_impl, rclass
     * Settings that are incomplete, or were declared in the syntax of Stata
     * 10 and earlier (reshape groups, vars, cons), are left to reshape.
     if "`__creshape_i'" == "" | "`__creshape_j'" == "" | "`__creshape_xij'" == "" | "`ver'" == "v.1" {
-        reshape `dir'
+        * the caller runs it, once e(sample) is active again
+        c_local __creshape_fellback 0 settings
         exit
     }
     if "`isstr'" == "" local isstr 0
@@ -225,13 +237,12 @@ program define _creshape_impl, rclass
     if _rc != 0 & _rc != 110 exit 601
     capture confirm number 0
 
-    unab __creshape_vars : *
-    _ctools_strw `__creshape_vars'
+    mata: _creshape_describe()
     local threadopt
     if `threads' > 0 local threadopt "threads(`threads')"
 
     local N0 = _N
-    local k0 = c(k)
+    local k0 = c(k) - ("`__creshape_hold'" != "")
     local changed0 = c(changed)
     local fn0 `"$S_FN"'
     local fndate0 `"$S_FNDATE"'
@@ -245,7 +256,7 @@ program define _creshape_impl, rclass
     * the only copy of the observations.
     local fallback 0
     nobreak {
-        capture noisily plugin call ctools_plugin `__creshape_vars', ///
+        capture noisily plugin call ctools_plugin *, ///
             "creshape `threadopt' plan `dir' string=`isstr' report=1 xilist=`xilist' maxvar=`c(maxvar)' verbose=`timing'"
         local rc = _rc
         if `timing' quietly _ctools_lap __t_plancall __ct_start `__ct_start'
@@ -271,7 +282,12 @@ program define _creshape_impl, rclass
                 if "`__creshape_rc'" != "0" exit `__creshape_rc'
                 if "$CTOOLS_creshape_fault" == "schema" error 1
                 quietly use `"`__creshape_schema'"', clear
-                if `__creshape_N' quietly set obs `__creshape_N'
+                if `__creshape_N' {
+                    * unfilled: the store writes every cell. set obs reports
+                    * the error when the observations cannot be added.
+                    mata: st_local("__added", strofreal(_st_addobs(`__creshape_N', 1))); st_updata(1)
+                    if "`__added'" != "0" quietly set obs `__creshape_N'
+                }
                 if "$CTOOLS_creshape_fault" == "store" error 1
                 if `timing' quietly _ctools_lap __t_use __ct_start `__ct_start'
                 plugin call ctools_plugin *, "creshape `threadopt' store"
@@ -348,6 +364,46 @@ program define _creshape_impl, rclass
     _ctools_cleanup creshape
 end
 
+* _creshape_settings <dir> <i> <j> <values> <, string> <stubs> <, atwl()>
+* reshape clear, i, j and xij: the characteristics they store, in the order
+* they store them. What needs reshape's parser (listed values, atwl()) or its
+* error messages (more than 10 i variables, a j of the other kind) is left to
+* reshape.
+program define _creshape_settings
+    version 14.1
+    args dir i jvar jvals string stubs atwl
+    local plain = `"`jvals'`atwl'"' == "" & `: word count `i'' <= 10 & !strpos(`"`stubs'"', ",")
+    if `plain' & "`dir'" == "wide" {
+        capture confirm string variable `jvar', exact
+        if (_rc == 0) != ("`string'" != "") local plain 0
+    }
+    if !`plain' {
+        reshape clear
+        reshape i `i'
+        reshape j `jvar' `jvals' `string'
+        reshape xij `stubs' `atwl'
+        macro drop ReS_Call S_1 S_2
+        exit
+    }
+    local stubs : list retokenize stubs
+    local n : char _dta[ReS_Xij_n]
+    foreach c in ReS_ver ReS_i ReS_j ReS_jv ReS_Xij Res_Xi ReS_atwl ReS_str {
+        char _dta[`c']
+    }
+    if "`n'" != "" {
+        forvalues k = 1/`n' {
+            char _dta[ReS_Xij_wide`k']
+            char _dta[ReS_Xij_long`k']
+        }
+        char _dta[ReS_Xij_n]
+    }
+    char _dta[ReS_i] "`i'"
+    char _dta[ReS_ver] "v.2"
+    char _dta[ReS_j] "`jvar'"
+    char _dta[ReS_str] `=("`string'" != "")'
+    char _dta[ReS_Xij] "`stubs'"
+end
+
 * reshape's picture of the two forms
 program define _creshape_picture
     di as error ""
@@ -363,6 +419,31 @@ program define _creshape_picture
     di as error ""
     di as error _col(9) "{it:long} to {it:wide}: {bf:creshape wide a b, i(}{it:i}{bf:) j(}{it:j}{bf:)}    ({it:j} existing variable)"
     di as error _col(9) "{it:wide} to {it:long}: {bf:creshape long a b, i(}{it:i}{bf:) j(}{it:j}{bf:)}    ({it:j} new variable)"
+end
+
+* The names (local __creshape_vars) and str# widths (__ctools_strw, as
+* _ctools_strw gives them) of all variables, in one pass.
+version 14.1
+capture mata: mata drop _creshape_describe()
+mata:
+void _creshape_describe()
+{
+    real scalar j, k
+    string rowvector names, widths
+    string scalar type
+
+    k = st_nvar()
+    names = st_varname(1..k)
+    widths = J(1, k, "0")
+    for (j = 1; j <= k; j++) {
+        if (st_isstrvar(j)) {
+            type = st_vartype(j)
+            if (type != "strL") widths[j] = substr(type, 4, .)
+        }
+    }
+    st_local("__creshape_vars", invtokens(names))
+    st_local("__ctools_strw", invtokens(widths, ","))
+}
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
@@ -471,7 +552,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

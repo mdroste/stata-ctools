@@ -8,7 +8,7 @@ The authors listed here designed the original commands on which ctools draws. Ea
 
 The pinned versions identify the commands used for comparison. Some ctools commands draw on several originals. When ctools passes a request to another command, it uses the version installed on your machine.
 
-I recorded the reference versions on November 25, 2026 (those of `cineq` on November 27, 2026). When I change a reference version, I test against it and update this page, the help file and the ado-file header.
+I recorded the reference versions on November 25, 2026 (those of `cineq` on November 27; those of `cappend`, `cgenerate`, `clogistic`, `cprobit`, `cregress` and `cstatsby` on December 16; that of `csummarize` on December 23, 2026). When I change a reference version, I test against it and update this page, the help file and the ado-file header.
 
 Known differences in syntax and results are listed in [COMPATIBILITY.md](COMPATIBILITY.md) and in the command's help file.
 
@@ -45,7 +45,7 @@ If you use a ctools command in published work, please cite the original command.
 | [`cfuzzyjoin`](#cfuzzyjoin) | `strgroup` | Julian Reif | 1.0.4 | December 17, 2021 | [SSC](https://ideas.repec.org/c/boc/bocode/s457151.html), August 22, 2023 | Yes |
 | [`cegen`](#cegen) | `egen xtile()` | Ulrich Kohler and Nicholas J. Cox | 2.1 | January 14, 2019 | [SSC](https://ideas.repec.org/c/boc/bocode/s386401.html), January 24, 2019 | Yes |
 
-The Source column gives the distribution date of each package. I checked for newer versions on November 25, 2026 (those of `cineq` on November 27, 2026).
+The Source column gives the distribution date of each package. I checked for newer versions on November 25, 2026 (those of `cineq` on November 27; those of `cappend`, `cgenerate`, `clogistic`, `cprobit`, `cregress` and `cstatsby` on December 16; that of `csummarize` on December 23, 2026).
 
 ## Official Stata commands
 
@@ -60,6 +60,7 @@ These commands are pinned to official Stata commands as shipped with StataNow/MP
 | [`csort`](#csort) | `sort` | Built in |  |  |
 | [`creplace`](#creplace) | `replace` | Built in |  |  |
 | [`cgenerate`](#cgenerate) | `generate` | Built in |  |  |
+| [`csummarize`](#csummarize) | `summarize` | Built in |  |  |
 | [`cmerge`](#cmerge) | `merge` | `merge.ado` 3.2.13 | September 12, 2023 |  |
 | [`cappend`](#cappend) | `append` | `append.ado` 1.0.2 | April 23, 2020 |  |
 | [`cjoinby`](#cjoinby) | `joinby` | `joinby.ado` 2.1.0 | December 22, 2022 |  |
@@ -296,7 +297,7 @@ References:
 | **Version** | gtools 1.10.1 (gstats.ado 0.5.0) |
 | **Date** | December 5, 2022 (gstats.ado: June 11, 2019) |
 | **Header line** | `*! version 0.5.0 11Jun2019 Mauricio Caceres Bravo` (`gstats.ado`; the header of `gtools.ado` is `*! version 1.10.1 05Dec2022`) |
-| **Source** | SSC (`ssc install gtools`), distributed December 5, 2022. `gtools` is developed at [github.com/mcaceresb/gtools](https://github.com/mcaceresb/gtools), which may have a newer development version. |
+| **Source** | SSC (`ssc install gtools`), distributed December 5, 2022. `gtools` is developed at [github.com/mcaceresb/stata-gtools](https://github.com/mcaceresb/stata-gtools), which may have a newer development version. |
 | **Latest version?** | Yes, as of November 25, 2026. |
 | **SHA-256** | `2bff86fa8036d0fdb282c0ba1437076dc2338d648cc153d384b00ee6205e7611` (`gstats.ado`) |
 
@@ -355,7 +356,7 @@ References:
 | **Latest version?** | Yes, as of November 25, 2026. |
 | **SHA-256** | `fef29e43dcb8007471a24bb3eeb43ca56bfa2d1fe8e47060275d80128f5f7de3` (`psmatch2.ado`) |
 
-Until November 16, 2026, SSC distributed `psmatch2` 4.0.12 (January 30, 2016), and ctools 1.3.0 and earlier follow that version. Version 4.1.0 matches the same observations and reports the same effects with different standard errors. The default ATT standard error uses the outcome variance of every control on support, `ate` has ATU and ATE standard errors without `ai()`, and `ai()` reports the population variance unless `samplevar` is specified and corrects for an estimated propensity score. In 4.0.12, `ai()` reported the sample variance unless `population` was specified. `which psmatch2` shows the version on your machine, and `ssc install psmatch2, replace` installs 4.1.0.
+Until November 16, 2026, SSC distributed `psmatch2` 4.0.12 (January 30, 2016), and ctools 1.3.1 and earlier follow that version. Version 4.1.0 matches the same observations and reports the same effects with different standard errors. The default ATT standard error uses the outcome variance of every control on support, `ate` has ATU and ATE standard errors without `ai()`, and `ai()` reports the population variance unless `samplevar` is specified and corrects for an estimated propensity score. In 4.0.12, `ai()` reported the sample variance unless `population` was specified. `which psmatch2` shows the version on your machine, and `ssc install psmatch2, replace` installs 4.1.0.
 
 References:
 
@@ -532,6 +533,17 @@ References:
 |  |  |
 | --- | --- |
 | **Command** | `generate` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | Built in (no version line) |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+
+### `csummarize`
+
+`csummarize` (and its short names `csu`, `csum` and `csumm`) replaces Stata's built-in `summarize` and follows its syntax, output, stored results and error messages. All statistics are computed in C, with the bits of `summarize`'s results.
+
+|  |  |
+| --- | --- |
+| **Command** | `summarize` (official Stata) |
 | **Authors** | StataCorp LLC |
 | **Version** | Built in (no version line) |
 | **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
@@ -784,7 +796,7 @@ In this Stata release `collapse.ado` passes its arguments to `collapse_17.ado` (
 
 Several `egen` functions began as contributions by Stata users, and their files in Stata say so: `anyvalue()`, `mad()`, and `mdev()` are based on programs by Nicholas J. Cox (*Stata Technical Bulletin* 50, insert dm70), and `mtr()` is an update of a program by Timothy J. Schmidt (*Stata Technical Bulletin* 22, insert sss1.1). The Acknowledgments of [D] egen in the Stata manuals also credit David Clayton and Michael Hills with `cut()` and Nicholas J. Cox with many of the other functions.
 
-`cegen` passes `mtr()` and other functions that ship outside Stata, such as the other functions of `egenmore`, to `egen`.
+`cegen` passes `mtr()`, and functions that do not ship with Stata, such as the other functions of `egenmore`, to `egen`.
 
 References:
 
@@ -816,7 +828,7 @@ References:
 
 ### `cqreg`
 
-`cqreg` replaces `qreg`, an official Stata command, and follows its syntax and results. The solver, clustered standard errors, and check for non-unique solutions are implemented in ctools, based on the references in its help file.
+`cqreg` replaces `qreg`, an official Stata command, and follows its syntax and results. The solver is adapted from the interior-point code of [QuantileRegressions.jl](https://github.com/pkofod/QuantileRegressions.jl). The clustered standard errors and the check for non-unique solutions are ctools' own, based on the references in its help file.
 
 |  |  |
 | --- | --- |
@@ -934,7 +946,9 @@ The original commands require these packages, or I used them as references in te
 I also thank:
 
 - Michael Axtmann, Sascha Witt, Daniel Ferizovic, and Peter Sanders for the In-place Parallel Super Scalar Samplesort ([IPS4o](https://github.com/SaschaWitt/ips4o)) algorithm used in `csort`.
-- Sergio Correia for [ftools](https://github.com/sergiocorreia/ftools) and Mauricio Caceres Bravo for [gtools](https://github.com/mcaceresb/gtools).
+- Sergio Correia for [ftools](https://github.com/sergiocorreia/ftools) and Mauricio Caceres Bravo for [gtools](https://github.com/mcaceresb/stata-gtools).
+- Patrick Kofod Mogensen, Vincent Arel-Bundock, and the other developers of [QuantileRegressions.jl](https://github.com/pkofod/QuantileRegressions.jl), whose interior-point code the solver of `cqreg` adapts, and Daniel Morillo, Roger Koenker, and Paul Eilers, who wrote the code it comes from.
+- Rasmus Kyng and Sushant Sachdeva for the approximate Cholesky factorization of graph Laplacians, and Daniel Spielman and the other authors of [Laplacians.jl](https://github.com/danspielman/Laplacians.jl), whose version of it the fixed-effects solver adapts for poorly connected graphs.
 - Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva for [parqit](https://github.com/reisportela/parqit), which also runs DuckDB inside Stata and does much of what `csql` does.
 - Lars Vilhuber for contributions to `ivreghdfe`.
 - The authors of the libraries compiled into the ctools plugins, listed in `help ctools##licenses`.

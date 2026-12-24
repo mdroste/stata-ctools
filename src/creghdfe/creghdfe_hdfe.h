@@ -65,12 +65,23 @@ ST_retcode creghdfe_setup_slopes(HDFE_State *S, const creghdfe_input *in,
 ST_retcode creghdfe_redundant(const HDFE_State *S, const creghdfe_input *in, const ST_int *nested,
                               ST_int dof_pairs, ST_int *redundant, ST_int *exact);
 
-/* hdfe_fe_recover() with slopes: the same sweeps and steepest-descent steps,
+/* hdfe_fe_recover() with slopes: the same sweeps, steps and switch to CG,
  * with each absorbed effect projected on all of its intercept and slopes at
  * once within each level, as reghdfe's store_alphas does. alpha[g] receives
  * factor g's coefficient per level: the intercept, or the slope (in the
  * units of the slope variable). Returns 0, 920 or 430. */
 ST_retcode creghdfe_fe_recover_slopes(const HDFE_State *S, const creghdfe_input *in,
                                       ST_double *error, ST_double **alpha);
+
+/* Where the recovered effects take the fit's constant. With _cons reported
+ * they leave it out. Under noconstant they hold it, as reghdfe's do, so that
+ * xb, the effects and the residual still add up to y: when the first factor
+ * is an intercept, its level means absorb all of the constant, which is
+ * added to them after the recovery (CONS_FIRST; a large constant then does
+ * not loosen the recovery's relative tolerance). When a slope comes first
+ * the sweeps have to divide the constant (CONS_SWEEP): it goes to the first
+ * intercept, unless the slopes span it. Slopes alone have no constant. */
+typedef enum { CREGHDFE_CONS_OUT, CREGHDFE_CONS_FIRST, CREGHDFE_CONS_SWEEP } creghdfe_cons_place;
+creghdfe_cons_place creghdfe_fe_cons_place(const creghdfe_input *in, ST_int G);
 
 #endif /* CREGHDFE_HDFE_H */

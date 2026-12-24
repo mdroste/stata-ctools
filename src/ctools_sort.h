@@ -43,12 +43,6 @@ stata_retcode ctools_sort_merge_order_only(stata_data *data, int *sort_vars, siz
 // IPS4o (In-place Parallel Super Scalar Samplesort)
 stata_retcode ctools_sort_ips4o_order_only(stata_data *data, int *sort_vars, size_t nsort);
 
-// IPS4o that also physically reorders data->vars and returns the permutation
-// (perm_out[sorted_idx] = original_idx; pre-allocated with data->nobs elements).
-// Used by cmerge.
-stata_retcode ctools_sort_ips4o_with_perm(stata_data *data, int *sort_vars, size_t nsort,
-                                          size_t *perm_out);
-
 /* ---------------------------------------------------------------------------
    Permutation Application
    --------------------------------------------------------------------------- */

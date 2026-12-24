@@ -695,7 +695,8 @@ ST_retcode cwinsor_main(const char *args)
     if (load_rc != STATA_OK) {
         free(store_indices);
         free(load_indices);
-        ctools_error_alloc(CWINSOR_MODULE);
+        /* the loader reports the others, such as a strL key it cannot read */
+        if (load_rc == STATA_ERR_MEMORY) ctools_error_alloc(CWINSOR_MODULE);
         return ctools_stata_rc(load_rc);
     }
 

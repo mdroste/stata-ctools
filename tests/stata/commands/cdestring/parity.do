@@ -1594,6 +1594,15 @@ else test_pass "converted variables keep destring's display format"
 _cds_values str8 s "1" "2" "1e-40"
 capture cdestring s, generate(n) float
 _cds_vs_destring "float subnormal stored as 0 keeps destring's type" `=_rc' "n" "s", float
+_cds_values str24 s "1" "2" "9e-39"
+capture cdestring s, generate(n) float
+_cds_vs_destring "float value between 2^-127 and 2^-126 is kept" `=_rc' "n" "s", float
+_cds_values str24 s "1" "2" "5.877471754111438e-39"
+capture cdestring s, generate(n) float
+_cds_vs_destring "float value 2^-127 is kept" `=_rc' "n" "s", float
+_cds_values str24 s "1" "2" "5.87747e-39"
+capture cdestring s, generate(n) float
+_cds_vs_destring "float value just below 2^-127 is 0" `=_rc' "n" "s", float
 _cds_values str8 s "100%" "200%" "1e-37%"
 capture cdestring s, generate(n) float percent
 _cds_vs_destring "float percent result below FLT_MIN keeps destring's type" `=_rc' "n" "s", float percent

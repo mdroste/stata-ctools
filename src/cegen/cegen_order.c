@@ -522,7 +522,9 @@ stata_retcode cegen_order_run(const cegen_job *job, stata_data *data, cegen_resu
     if (job->nsrc != 1)
         return STATA_ERR_INVALID_INPUT;
     stata_variable *src = &data->vars[0];
-    const int is_string = src->type == STATA_TYPE_STRING;
+    /* (the source is plugin variable 1; without a selected observation the
+     * loader leaves the staged column's type numeric) */
+    const int is_string = SF_var_is_string(1) != 0;
     if (job->fn == CEGEN_FN_RANK && is_string)
         return STATA_ERR_UNSUPPORTED_TYPE;
 

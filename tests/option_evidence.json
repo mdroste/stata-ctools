@@ -1397,7 +1397,7 @@
     },
     "iterate": {
       "kind": "differential",
-      "reason": "A positive limit caps each interior-point solve. One-step exhaustion gives 498, preserves estimates and differs from `maxiter()` error 430.",
+      "reason": "A positive limit caps each interior-point solve. One-step exhaustion gives 498 and leaves no estimates, as in `qreg`; `maxiter()` gives 430.",
       "evidence": [
         {
           "path": "tests/stata/commands/cqreg/options.do",
@@ -3791,6 +3791,138 @@
         {
           "path": "tests/stata/commands/cprobit/errors.do",
           "anchor": "\"foreign mpg, or\""
+        }
+      ]
+    }
+  },
+  "csummarize": {
+    "detail": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/numerics.do",
+          "anchor": "_csu_same \"n=300000 `v' detail\" : `v', detail"
+        }
+      ]
+    },
+    "meanonly": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/display.do",
+          "anchor": "_csu_same \"meanonly\" text : price, meanonly"
+        }
+      ]
+    },
+    "format": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/display.do",
+          "anchor": "_csu_same \"formats, format\" text : , format"
+        }
+      ]
+    },
+    "separator": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/display.do",
+          "anchor": "_csu_same \"separator(3)\" text : price-foreign, separator(3)"
+        }
+      ]
+    },
+    "vsquish": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/factor_variables.do",
+          "anchor": "\"i.rep78#i.foreign, noemptycells vsquish\""
+        }
+      ]
+    },
+    "noemptycells": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/factor_variables.do",
+          "anchor": "\"i.rep78#i.foreign, noemptycells vsquish\""
+        }
+      ]
+    },
+    "baselevels": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/factor_variables.do",
+          "anchor": "\"ib3.rep78, baselevels\""
+        }
+      ]
+    },
+    "allbaselevels": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/factor_variables.do",
+          "anchor": "\"i.rep78#i.foreign [aw=mpg], allbaselevels\""
+        }
+      ]
+    },
+    "nofvlabel": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/factor_variables.do",
+          "anchor": "\"ibn.foreign, nofvlabel\""
+        }
+      ]
+    },
+    "fvwrap": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/factor_variables.do",
+          "anchor": "\"i.q, fvwrap(2)\""
+        }
+      ]
+    },
+    "fvwrapon": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, line by line, and every r() scalar, bit for bit, with summarize for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/factor_variables.do",
+          "anchor": "\"i.q, fvwrap(2) fvwrapon(width)\""
+        }
+      ]
+    },
+    "verbose": {
+      "kind": "differential",
+      "reason": "verbose leaves r() with summarize's bits and adds the timing table to the output.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/display.do",
+          "anchor": "verbose shows the timing table"
+        }
+      ]
+    },
+    "threads": {
+      "kind": "differential",
+      "reason": "Results with 1, 2, 3 and 7 threads have the bits of summarize's; invalid values are refused in errors.do.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csummarize/numerics.do",
+          "anchor": "with threads(`t')"
         }
       ]
     }

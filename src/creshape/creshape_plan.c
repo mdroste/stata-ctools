@@ -234,6 +234,14 @@ static int creshape_cmp_level_ptr(const void *a, const void *b)
                               (const creshape_level *)b);
 }
 
+/* Equal levels in the order of the list, which found holds meanwhile. */
+static int creshape_cmp_level_listed(const void *a, const void *b)
+{
+    int c = creshape_cmp_level_ptr(a, b);
+    int x = ((const creshape_level *)a)->found, y = ((const creshape_level *)b)->found;
+    return c ? c : (x > y) - (x < y);
+}
+
 static int creshape_cmp_level_at(const void *a, const void *b)
 {
     size_t x = *(const size_t *)a, y = *(const size_t *)b;
@@ -294,6 +302,81 @@ static void creshape_levels_unique(creshape_state *st)
         st->levels[kept++] = st->levels[l];
     }
     st->nlevels = kept;
+}
+
+/* Whether a variable of some stub carries this level's text. */
+static int creshape_level_has_var(const creshape_state *st, const creshape_level *lv, int *has)
+{
+    *has = 0;
+    for (size_t k = 0; k < st->nstubs && !*has; k++)
+    {
+        char *name = creshape_join(st->stubs[k].prefix, lv->text, st->stubs[k].suffix);
+        if (!name)
+            return 920;
+        *has = creshape_names_find(st, name) >= 0;
+        free(name);
+    }
+    return 0;
+}
+
+/* Sort the levels listed in j() and keep each value once, as reshape does.
+ * Numbers written in several ways (3 03) are one value: its text, which
+ * names the variables, is the plain number if listed, else the first of the
+ * list that a variable carries, else the first of the list. */
+static int creshape_levels_listed(creshape_state *st)
+{
+    /* found keeps the place in the list while the levels are sorted */
+    size_t kept = 0;
+    int *rank = (int *)malloc((st->nlevels ? st->nlevels : 1) * sizeof(int));
+    if (!rank)
+        return 920;
+    for (size_t l = 0; l < st->nlevels; l++)
+        st->levels[l].found = (int)l;
+    creshape_sorting = st;
+    qsort(st->levels, st->nlevels, sizeof(creshape_level), creshape_cmp_level_listed);
+    for (size_t l = 0; l < st->nlevels;)
+    {
+        size_t end = l + 1, best = l;
+        while (end < st->nlevels && !creshape_level_cmp(st, &st->levels[l], &st->levels[end]))
+            end++;
+        if (end > l + 1 && !st->string_j)
+        {
+            int score = -1;
+            char number[40];
+            creshape_format_number(st->levels[l].num, number, sizeof(number));
+            for (size_t m = l; m < end; m++)
+            {
+                int now = 2;
+                if (strcmp(st->levels[m].text, number) &&
+                    creshape_level_has_var(st, &st->levels[m], &now))
+                {
+                    free(rank);
+                    return 920;
+                }
+                if (now > score)
+                {
+                    score = now;
+                    best = m;
+                }
+            }
+        }
+        rank[kept++] = (int)best;
+        l = end;
+    }
+    size_t next = 0;
+    for (size_t l = 0; l < st->nlevels; l++)
+    {
+        if (next < kept && (size_t)rank[next] == l)
+        {
+            st->levels[next] = st->levels[l];
+            st->levels[next++].found = 0;
+        }
+        else
+            free(st->levels[l].text);
+    }
+    free(rank);
+    st->nlevels = kept;
+    return 0;
 }
 
 /* ------------------------------------------------------------------------
@@ -376,6 +459,14 @@ int creshape_plan_read(creshape_state *st, const char *args)
         return creshape_oom();
     for (size_t j = 0; j < st->nvars; j++)
         st->is_str[j] = SF_var_is_string((ST_int)j + 1) ? 1 : 0;
+
+    char *hold = creshape_local("__creshape_hold");
+    if (!hold)
+        return creshape_oom();
+    st->hold_col = *hold ? creshape_names_find(st, hold) : -1;
+    if (st->hold_col >= 0)
+        st->old_nvars--;
+    free(hold);
 
     if ((rc = creshape_cols_of(st, "__creshape_i", &st->icols, &st->ni)))
         return rc;
@@ -483,6 +574,8 @@ static int creshape_plan_xi(creshape_state *st, unsigned char *used)
     if (!st->xicols)
         return creshape_oom();
     st->nxi = 0;
+    if (st->hold_col >= 0)
+        used[st->hold_col] = 1;
     if (!st->xi_listed)
     {
         /* every other variable, in dataset order */
@@ -533,7 +626,7 @@ static int creshape_long_levels(creshape_state *st)
         /* a name two stubs match is read by the later one, as reshape does */
         const char *text = NULL;
         size_t len = 0;
-        for (size_t k = 0; k < st->nstubs; k++)
+        for (size_t k = 0; k < st->nstubs && (int)c != st->hold_col; k++)
         {
             size_t this_len;
             const char *m = creshape_middle(&st->stubs[k], st->names[c], &this_len);
@@ -615,9 +708,9 @@ int creshape_plan_long(creshape_state *st)
     }
     else
     {
-        /* the observations of the result are in order of j */
-        creshape_sorting = st;
-        qsort(st->levels, st->nlevels, sizeof(creshape_level), creshape_cmp_level_ptr);
+        /* the observations of the result are in order of j, each value once */
+        if (creshape_levels_listed(st))
+            return creshape_oom();
     }
     if ((rc = creshape_levels_report(st)))
         return rc;
@@ -790,7 +883,7 @@ static void creshape_out_copy(const creshape_state *st, creshape_out *o, int col
     o->kind = CRESHAPE_OUT_COPY;
     o->col = col;
     o->is_string = st->is_str[col];
-    snprintf(o->name, sizeof(o->name), "%s", st->names[col]);
+    creshape_copy(o->name, sizeof(o->name), st->names[col]);
 }
 
 int creshape_plan_outputs(creshape_state *st)
@@ -863,7 +956,7 @@ int creshape_plan_outputs(creshape_state *st)
                     creshape_error("{bf:%s} invalid name", st->stubs[k].names[l]);
                     return 198;
                 }
-                snprintf(o->name, sizeof(o->name), "%s", st->stubs[k].names[l]);
+                creshape_copy(o->name, sizeof(o->name), st->stubs[k].names[l]);
             }
     }
     else
@@ -883,7 +976,7 @@ int creshape_plan_outputs(creshape_state *st)
                 creshape_error("{bf:%s} invalid name", st->stubs[k].long_name);
                 return 198;
             }
-            snprintf(o->name, sizeof(o->name), "%s", st->stubs[k].long_name);
+            creshape_copy(o->name, sizeof(o->name), st->stubs[k].long_name);
         }
     }
     for (size_t k = 0; k < st->nxi; k++)

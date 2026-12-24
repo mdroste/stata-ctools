@@ -41,6 +41,32 @@ end
 capture noisily p1_iv
 if _rc test_fail "P1 iv" "r(`=_rc')"
 else test_pass "P1 iv"
+
+* suest needs a score no single variable gives after an IV fit: refused, as
+* after ivreg2; predict, score with a name gives the residuals
+foreach spec in "(x = z)" "x" {
+    capture noisily {
+        clear
+        set seed 4711
+        quietly set obs 200
+        quietly gen double z = rnormal()
+        quietly gen double x = z + rnormal()
+        quietly gen double y = x + 2*rnormal()
+        estimates clear
+        quietly civreghdfe y `spec'
+        predict double sc, score
+        quietly predict double res, residuals
+        assert sc == res
+        estimates store civ_fit
+        quietly regress y x
+        estimates store ols_fit
+        capture suest civ_fit ols_fit
+        assert _rc == 322
+        estimates clear
+    }
+    if _rc test_fail "suest after civreghdfe y `spec' is refused" "r(`=_rc')"
+    else test_pass "suest after civreghdfe y `spec' is refused"
+}
 print_summary "sample_and_residuals"
 
 * Reached only after the complete component script.

@@ -44,6 +44,8 @@ static void cbinscatter_config_init(BinscatterConfig *config) {
     config->discrete = 0;
     config->has_controls = 0;
     config->num_controls = 0;
+    config->factor_controls = 0;
+    config->at_zero = NULL;
     config->has_absorb = 0;
     config->num_absorb = 0;
     config->has_by = 0;
@@ -120,6 +122,9 @@ static ST_retcode read_config(BinscatterConfig *config) {
     if (SF_scal_use("__cbinscatter_has_controls", &val) == 0) {
         config->has_controls = (ST_int)val;
     }
+    if (SF_scal_use("__cbinscatter_factor_controls", &val) == 0) {
+        config->factor_controls = val != 0;
+    }
     if (SF_scal_use("__cbinscatter_num_controls", &val) == 0) {
         config->num_controls = (ST_int)val;
     }
@@ -176,6 +181,19 @@ static ST_retcode read_config(BinscatterConfig *config) {
     }
     if (SF_scal_use("__cbinscatter_genxq", &val) == 0) {
         config->genxq = (ST_int)val;
+    }
+    if (config->method == 1 && config->factor_controls && config->num_controls > 0) {
+        /* 1 x num_controls matrix of flags */
+        config->at_zero = (unsigned char *)calloc((size_t)config->num_controls, 1);
+        if (!config->at_zero) return CBINSCATTER_ERR_MEMORY;
+        for (ST_int k = 0; k < config->num_controls; k++) {
+            if (SF_mat_el("__cbinscatter_zeroat", 1, k + 1, &val) != 0) {
+                free(config->at_zero);
+                config->at_zero = NULL;
+                return CBINSCATTER_ERR_SYNTAX;
+            }
+            config->at_zero[k] = (val != 0);
+        }
     }
     if (SF_scal_use("__cbinscatter_n_rd", &val) == 0 && val >= 1) {
         /* The break points, a 1 x n_rd matrix */
@@ -956,12 +974,15 @@ static ST_retcode do_compute_bins(void) {
                                       config.verbose, &dropped);
             } else {
                 rc = ols_residualize(y, x, controls, N_valid, config.num_controls,
-                                     weights, config.weight_type);
+                                     weights, config.weight_type,
+                                     config.factor_controls ? CBS_AS_AREG : CBS_AS_REGRESS, NULL);
             }
 
             if (rc != CBINSCATTER_OK) {
-                if (rc != CBINSCATTER_ERR_HDFE)
-                    SF_error("cbinscatter: residualization failed\n");
+                if (!cbinscatter_hdfe_failed(rc))
+                    SF_error(rc == CBINSCATTER_ERR_MEMORY
+                                 ? "cbinscatter: memory allocation failed\n"
+                                 : "cbinscatter: residualization failed\n");
                 goto cleanup;
             }
 
@@ -1328,16 +1349,17 @@ static ST_retcode do_compute_bins(void) {
                                                config.num_absorb,
                                                config.weight_type,
                                                config.maxiter, config.tolerance,
-                                               group);
+                                               config.at_zero, group);
             } else if (rc == CBINSCATTER_OK) {
                 rc = adjust_bins_binsreg(y_group, c_group, bin_ids, w_group, n_group,
-                                         config.num_controls, group);
+                                         config.num_controls, config.at_zero, group);
             }
         }
         free(bin_ids);
 
         /* Binsreg method: fit the line jointly with the controls/FE and
-         * evaluate it at the controls' means, as binsreg's polyreg() does */
+         * evaluate it at the controls' means (factor-variable terms at 0),
+         * as binsreg's polyreg() does */
         if (rc == CBINSCATTER_OK && binsreg_joint_fit && config.linetype > 0) {
             double t_fit_start = ctools_timer_seconds();
             rc = fit_group_polynomial(y_group, x_group, w_group, n_group,
@@ -1346,7 +1368,7 @@ static ST_retcode do_compute_bins(void) {
                                       &config, group);
             t_group_fit += ctools_timer_seconds() - t_fit_start;
             /* As in fit_all_groups: a group without a line is not an error */
-            if (rc != CBINSCATTER_ERR_MEMORY && rc != CBINSCATTER_ERR_HDFE && num_groups > 1)
+            if (rc != CBINSCATTER_ERR_MEMORY && !cbinscatter_hdfe_failed(rc) && num_groups > 1)
                 rc = CBINSCATTER_OK;
         }
 
@@ -1398,6 +1420,8 @@ static ST_retcode do_compute_bins(void) {
 cleanup:
     if (rc == CBINSCATTER_ERR_HDFE)
         SF_error("cbinscatter: the absorbed effects did not converge\n");
+    else if (rc == CBINSCATTER_ERR_NUMERIC)
+        SF_error("cbinscatter: the projection on the absorbed effects broke down numerically\n");
     free(y);
     free(x);
     free(controls);
@@ -1413,6 +1437,7 @@ cleanup:
     free(perm);
     free(sampled);
     free(config.rd);
+    free(config.at_zero);
     cbinscatter_results_free(&results);
 
     return rc;

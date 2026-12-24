@@ -3,9 +3,9 @@
 Propensity score and Mahalanobis matching. `cpsmatch` has the syntax and
 results of `psmatch2` by Edwin Leuven and Barbara Sianesi (SSC).
 
-`cpsmatch` is pinned to `psmatch2` 4.1.0 (June 11, 2026). ctools 1.3.0 and
-earlier follow `psmatch2` 4.0.12, which has different standard errors. See
-[Attribution](../ATTRIBUTION.md#cpsmatch).
+`cpsmatch` is pinned to `psmatch2` 4.1.0 (June 11, 2026), whose standard errors
+differ from those of 4.0.12. See [Attribution](../ATTRIBUTION.md#cpsmatch) and
+[Upgrading](../UPGRADING.md).
 
 ## Overview
 
@@ -24,7 +24,7 @@ can overwrite both, even when you restrict the sample.
 
 ## Syntax
 
-```stata
+```text
 cpsmatch treatvar [varlist] [if] [in] [, options]
 ```
 
@@ -44,7 +44,7 @@ matching.
 | `probit` | Estimate the score by probit (the default) |
 | `logit` | Estimate the score by logit |
 | `index` | Match on the score model's linear index instead of the probability |
-| `odds` | Match on the log odds of the score, stored in `_pscore`; observations with a score of 0 or 1 are excluded |
+| `odds` | Store the log odds of the score in `_pscore` and match on them with nearest neighbors, `spline` and Epanechnikov `llr`, which then exclude scores of 0 and 1. Kernel, radius and other `llr` matching still use the score |
 | `quietly` | Do not display the score model |
 | `warnings` | Warn about supported controls with equal scores (with `ate`, also treated) |
 
@@ -76,7 +76,7 @@ forms of `llr` ignore `caliper()`.
 |--------|-------------|
 | `strict` | Reject treatment codes other than 0 and 1 (error 459) before score estimation or changes to variables or labels, including with `compat(psmatch2)`. The check respects `if` and `in` and precedes exclusions for missing outcomes or supplied scores. |
 | `common` | Impose common support: treated observations with scores outside the range of the controls' scores are off support (with `ate`, also the reverse) |
-| `trim(#)` | Impose common support by dropping treated observations where the controls' score density is zero or among its lowest # percent |
+| `trim(#)` | Impose common support by dropping treated observations where the controls' score density is zero or among its lowest # percent. The default, `trim(100)`, does not trim. Below 100 this rule replaces the range rule of `common` |
 | `noreplacement` | Match without replacement; only with one-to-one nearest-neighbor matching on the score |
 | `ties` | Include every match tied at the boundary distance |
 | `compat(psmatch2)` | Run the installed `psmatch2` to replicate donor selection and multiplicity, including same-arm matches for `ai()` |
@@ -155,7 +155,7 @@ restore
 **Sample.** The matching sample excludes observations with missing
 treatment, covariates, scores, Mahalanobis variables and, when given,
 outcomes. An estimated score also restricts matching to the score model's
-estimation sample. Observation order is preserved. Failed matching calls restore the previous dataset, including existing matching outputs and their labels, and the incoming estimation results.
+estimation sample. Observation order is preserved. Failed matching calls restore the previous dataset, including existing matching outputs and their labels, and the incoming estimation results. A successful call clears `e()`, as `psmatch2` does; the score model's results are not kept.
 
 **Variables and value labels.** By default, `cpsmatch` drops existing
 `_pscore`, `_weight`, `_id`, `_pdif`, `_support`, `_treated`, `_nn`,
@@ -171,15 +171,15 @@ depend on the method and their variable labels begin with `cpsmatch:`.
 
 | Variable | Contents |
 |----------|----------|
-| `_pscore` | Estimated or given propensity score (the log odds with `odds`) |
+| `_pscore` | Estimated or given propensity score (the log odds with `odds`, the linear index with `index`) |
 | `_treated` | Treatment as a byte, labeled Untreated/Treated |
 | `_support` | Common support, labeled Off support/On support |
 | `_weight` | Weight of the matched controls (with `ate`, also of the treated); `char _weight[Type]` is `aweight` |
 | `_`*outcome* | Matched outcome of each treated observation (with `ate`, also of each control) |
 | `_id` | Position in the matching order (nearest-neighbor matching) |
-| `_n1` … `_n`*k* | `_id` of the *k* nearest neighbors |
-| `_nn` | Number of matches |
-| `_pdif` | Absolute score difference to the nearest neighbor |
+| `_n1` … `_n`*k* | `_id` of the *k* nearest neighbors (nearest-neighbor matching) |
+| `_nn` | Number of matches (nearest neighbors, and kernel and radius matching on the score); missing for the controls when `ai()` corrects for the estimated score without `ate` |
+| `_pdif` | Absolute score difference to the nearest neighbor (nearest-neighbor matching on the score); also filled for the controls when `ai()` corrects for the estimated score |
 | `_s_`*outcome* | Smoothed outcome (`llr` on the score with the Epanechnikov kernel, `spline`) |
 | `_self_`*outcome* | Mean same-arm matched outcome, or the conditional variance with `altvariance` (`ai()`) |
 
@@ -208,14 +208,6 @@ The Unmatched row also follows `psmatch2`: its standard error comes from an OLS 
 
 With `ai(#)`, `cpsmatch` reports the Abadie–Imbens (2006) standard errors of the population effects, and the `samplevar` and `altvariance` (Abadie et al. 2004) variants, as `psmatch2` does. When `cpsmatch` estimates the score itself, they are also corrected for that estimation (Abadie and Imbens 2016) under the conditions `psmatch2` applies, and `debug` returns the parts of the correction.
 
-These standard errors are the ones of `psmatch2` 4.1.0, which differ from 4.0.12 and from ctools 1.3.0 and earlier:
-
-- Without `ai()`, `s0²` covers every control on support. Before, it covered only the controls used as a match, so the ATT standard error changes whenever a control goes unused. ATU and ATE standard errors used to be missing.
-- `ai()` reports the population variance by default and `samplevar` requests the sample variance. Before, the sample variance was the default and `population` requested the other; `population` is no longer an option. `ai(#)` now equals the old `ai(#) population`, plus the correction where it applies, and `ai(#) samplevar` equals the old `ai(#)`.
-- New stored results: `r(ai)`, `r(ai_vartype)`, `r(ai_pscorr)`, `r(ai_pscorr_method)` and the matrix `r(table)`.
-
-Matches, weights, generated variables and point estimates are the same in both versions, except that an ATT-only call with the correction leaves `_nn` missing and `_pdif` filled for the controls.
-
 ## Stored results
 
 `cpsmatch` stores the following in `r()`:
@@ -228,7 +220,7 @@ Matches, weights, generated variables and point estimates are the same in both v
 | `r(n_undefined_odds)` | Observations excluded for undefined log odds |
 | `r(n_missing_score)` | Observations excluded for a missing score (`verbose`) |
 | `r(n_negative_treatment)`, `r(n_other_treatment)` | Negative treatment values and positive values other than 1 in the matching sample (`verbose`) |
-| `r(common_min)`, `r(common_max)` | Smallest and largest control score |
+| `r(common_min)`, `r(common_max)` | Smallest and largest score among the controls, on the scale used for matching (log odds with `odds`, the index with `index`); missing with `mahalanobis()` unless a score is estimated |
 | `r(att)`, `r(att_se)`, `r(att_t)` | ATT, its standard error and t statistic (with `outcome()`) |
 | `r(seatt)` | Same as `r(att_se)`, as in `psmatch2` |
 | `r(atu)`, `r(ate)`, `r(seatu)`, `r(seate)` | ATU, ATE and their standard errors (with `ate`) |
@@ -243,7 +235,7 @@ Matches, weights, generated variables and point estimates are the same in both v
 | `r(ai_pscorr_method)` | `AI2016_ps_decomposition` when the correction applies |
 | `r(table)` | With `outcome()`: a column for each outcome's ATT (with `ate`, also ATU and ATE), as in `psmatch2` |
 
-With `outcome()`, `r(att)` and `r(seatt)` hold the last outcome's results.
+With `outcome()`, `r(att)` and `r(seatt)` hold the last outcome's results. For an outcome named `se` or `t`, `r(att_se)` or `r(att_t)` is that outcome's ATT, as in `psmatch2`; its standard error is `r(seatt_se)` or `r(seatt_t)`.
 With `debug`, the parts of the correction are also returned; see
 `help cpsmatch`.
 
@@ -257,7 +249,8 @@ With `debug`, the parts of the correction are also returned; see
   [matching details](#matching-details).
 - Observations with negative treatment values are not used in matching;
   `psmatch2` matches them as treated or controls.
-- With `odds`, observations without log odds are excluded from the sample.
+- With `odds` and a method that matches on the log odds, observations without log odds are
+  excluded from the sample.
 - Radius and kernel matching on the score also create `_nn`.
 - `altvariance` works with several outcomes, where `psmatch2` fails.
 - With `ai()`, where `psmatch2` stops with Mata error 3301 (an arm with a
@@ -294,15 +287,7 @@ with Mahalanobis matching, and with `llr` and a kernel other than
 Epanechnikov, run time is proportional to the number of treated times the
 number of controls, as in `psmatch2`.
 
-Seconds from the README benchmark profile (the profile's 20-variable data;
-StataNow/MP 19.5 on a Ryzen 9 9950X with 16 ctools threads; the smaller time
-of two passes):
-
-| Observations | `psmatch2` | `cpsmatch` | Speedup |
-|---:|---:|---:|---:|
-| 1,000,000 | 3.781 | 0.593 | 6.4× |
-| 10,000,000 | 32.002 | 7.791 | 4.1× |
-| 25,000,000 | 77.788 | 18.200 | 4.3× |
-
-See the [published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md).
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times nearest-neighbor
+matching on a logit score, and the same with five neighbors, a probit score and
+`ate`, on its 20-variable data; see
+[how it is run](../performance/README.md#run-from-stata).

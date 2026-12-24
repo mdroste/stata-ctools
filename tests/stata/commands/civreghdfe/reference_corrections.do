@@ -151,5 +151,34 @@ capture noisily {
 }
 if _rc test_fail "civreghdfe two-way cluster nested FE F_first1 as the ffirst table" "r(`=_rc')"
 else test_pass "civreghdfe two-way cluster nested FE F_first1 as the ffirst table"
+* endogtest() carries ivreg2's dofminus() scaling unless clustered.
+foreach options in "" "robust" "bw(2)" "kiefer" "cluster(id)" "dkraay(3)" "gmm2s robust" "liml" "fw" {
+    capture noisily {
+        clear
+        set seed 90210
+        quietly set obs 300
+        quietly gen id = ceil(_n/10)
+        quietly gen t = mod(_n-1,10) + 1
+        quietly xtset id t
+        quietly gen n = 1 + mod(_n,3)
+        forvalues j = 1/3 {
+            quietly gen double z`j' = rnormal()
+        }
+        quietly gen double u = rnormal()
+        quietly gen double x1 = z1 + .5*z2 + u + rnormal()
+        quietly gen double x2 = z2 - z3 + .5*u + rnormal()
+        quietly gen double y = x1 + x2 + u + rnormal()
+        local wt = cond("`options'" == "fw", "[fw=n]", "")
+        local opt = cond("`options'" == "fw", "", "`options'")
+        quietly ivreg2 y (x1 x2 = z1 z2 z3) `wt', endogtest(x1) dofminus(5) `opt'
+        scalar expected_stat=e(estat)
+        scalar expected_p=e(estatp)
+        quietly civreghdfe y (x1 x2 = z1 z2 z3) `wt', endogtest(x1) dofminus(5) `opt'
+        assert reldif(e(estat),expected_stat)<1e-7
+        assert reldif(e(estatp),expected_p)<1e-7
+    }
+    if _rc test_fail "civreghdfe endogtest() with dofminus() as ivreg2 (`options')" "r(`=_rc')"
+    else test_pass "civreghdfe endogtest() with dofminus() as ivreg2 (`options')"
+}
 print_summary "civreghdfe_reference_corrections"
     global CTOOLS_TEST_COMPLETE "checks"

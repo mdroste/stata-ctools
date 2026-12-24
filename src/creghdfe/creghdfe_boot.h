@@ -69,7 +69,7 @@ ST_retcode creghdfe_boot_chunk(const char *args);
  * the matrices (K_keep + 1 columns). */
 ST_retcode creghdfe_boot_finish(const char *args);
 
-/* wildbootstrap() (plan 7.5), on the retained fit:
+/* wildbootstrap(), on the retained fit:
  *
  * wild_setup [vce] [boot] [nonull] [partialled] [projected]: the varlist
  * holds the vce() cluster variable (vce) and the bootstrap cluster variable

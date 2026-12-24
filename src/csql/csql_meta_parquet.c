@@ -62,7 +62,8 @@ int csql_pq_source(const char *origin, const char *schema, size_t sl, const char
             m->type = t ? csql_meta_type_code(t, tl) : 0;
             if (!m->type) {
                 size_t fl = strlen(m->format);
-                m->type = fl && m->format[fl - 1] == 's' ? CTOOLS_DTA_CODE_STRL : CTOOLS_DTA_CODE_DOUBLE;
+                m->type = fl > 1 && m->format[fl - 1] == 's' && m->format[1 + (m->format[1] == '-')] != 't'
+                              ? CTOOLS_DTA_CODE_STRL : CTOOLS_DTA_CODE_DOUBLE;
             }
             s->nvars++;
         }

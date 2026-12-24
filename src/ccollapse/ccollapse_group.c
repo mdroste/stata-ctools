@@ -1100,34 +1100,16 @@ stata_retcode cc_groups_order(cc_groups *groups, int threads)
     if (groups->starts && (groups->contiguous || groups->perm))
         return STATA_OK;
 
-    const uint32_t *gid = groups->gid;
-    size_t *starts = groups->starts;
-    if (!starts)
-    {
-        starts = calloc(ngroups + 1, sizeof(*starts));
-        if (!starts)
-            return STATA_ERR_MEMORY;
-        for (size_t i = 0; i < n; i++)
-            starts[gid[i] + 1]++;
-        for (size_t g = 0; g < ngroups; g++)
-            starts[g + 1] += starts[g];
-        groups->starts = starts;
-    }
-    if (groups->contiguous)
-        return STATA_OK;
-
-    perm_idx_t *perm = malloc(n * sizeof(*perm));
-    if (!perm)
-        return STATA_ERR_MEMORY;
-
     /* A stable counting sort of the rows by group. Workers take contiguous
      * shares of the rows; share t writes each group's rows after those of
-     * the shares before it, so that rows stay ascending within a group. */
+     * the shares before it, so that rows stay ascending within a group. The
+     * shares' counts also give the groups' sizes. */
+    const uint32_t *gid = groups->gid;
     int team = cc_team(threads, n);
-    if (team > 1 && ngroups > ((size_t)4 << 20) / (size_t)team)
+    if (groups->contiguous || (team > 1 && ngroups > ((size_t)4 << 20) / (size_t)team))
         team = 1;
     size_t *cursor = team > 1 ? calloc((size_t)team * ngroups, sizeof(*cursor)) : NULL;
-    if (team > 1 && cursor)
+    if (cursor)
     {
         #pragma omp parallel for schedule(static, 1) num_threads(team)
         for (int t = 0; t < team; t++)
@@ -1137,6 +1119,43 @@ stata_retcode cc_groups_order(cc_groups *groups, int threads)
             for (size_t i = lo; i < hi; i++)
                 mine[gid[i]]++;
         }
+    }
+
+    size_t *starts = groups->starts;
+    if (!starts)
+    {
+        starts = calloc(ngroups + 1, sizeof(*starts));
+        if (!starts)
+        {
+            free(cursor);
+            return STATA_ERR_MEMORY;
+        }
+        if (cursor)
+        {
+            for (int t = 0; t < team; t++)
+                for (size_t g = 0; g < ngroups; g++)
+                    starts[g + 1] += cursor[(size_t)t * ngroups + g];
+        }
+        else
+        {
+            for (size_t i = 0; i < n; i++)
+                starts[gid[i] + 1]++;
+        }
+        for (size_t g = 0; g < ngroups; g++)
+            starts[g + 1] += starts[g];
+        groups->starts = starts;
+    }
+    if (groups->contiguous)
+        return STATA_OK;
+
+    perm_idx_t *perm = malloc(n * sizeof(*perm));
+    if (!perm)
+    {
+        free(cursor);
+        return STATA_ERR_MEMORY;
+    }
+    if (cursor)
+    {
         #pragma omp parallel for schedule(static) num_threads(team)
         for (size_t g = 0; g < ngroups; g++)
         {
@@ -1156,11 +1175,9 @@ stata_retcode cc_groups_order(cc_groups *groups, int threads)
             for (size_t i = lo; i < hi; i++)
                 perm[mine[gid[i]]++] = (perm_idx_t)i;
         }
-        free(cursor);
     }
     else
     {
-        free(cursor);
         cursor = malloc((ngroups ? ngroups : 1) * sizeof(*cursor));
         if (!cursor)
         {
@@ -1170,8 +1187,8 @@ stata_retcode cc_groups_order(cc_groups *groups, int threads)
         memcpy(cursor, starts, ngroups * sizeof(*cursor));
         for (size_t i = 0; i < n; i++)
             perm[cursor[gid[i]]++] = (perm_idx_t)i;
-        free(cursor);
     }
+    free(cursor);
     groups->perm = perm;
     return STATA_OK;
 }

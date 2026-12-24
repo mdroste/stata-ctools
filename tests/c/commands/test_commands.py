@@ -9,7 +9,7 @@ import pytest
 
 from tests import ROOT
 from tests.harness.native import (SPI, UBSAN_HALT, build_and_run, compiler, harness, memory_sweep,
-                                  release_ldflags, release_run, release_system, run_cleanup,
+                                  release_ldflags, release_run, release_system, run, run_cleanup,
                                   run_program, run_test, sanitizer, system, unit, xlsx_flags)
 
 ALLOC = (ROOT / "tests/c/support/alloc.h").read_text()
@@ -128,6 +128,14 @@ def test_cmerge_key_type_guard_native():
 
 
 @PARALLEL
+def test_cmerge_rows_native(parallel):
+    """cmerge's planned rows equal those of the plain sorted join."""
+    with tempfile.TemporaryDirectory(prefix="ctools-cmerge-rows-") as directory:
+        run_test(Path(directory), "cmerge_rows", harness("cmerge_rows.c"),
+                 ["ctools_sort_pairs.c"], openmp=parallel)
+
+
+@PARALLEL
 def test_cfuzzyjoin_kernels_native(parallel):
     """cfuzzyjoin's string kernels (Levenshtein, soundex, grams, profiles)
     against references."""
@@ -194,9 +202,32 @@ def test_cgenerate_kernels_native():
         run_test(Path(tmp), "cgenerate_kernels", harness("cgenerate_kernels"))
 
 
+def test_expression_imports_native():
+    """The check before exact math where Stata imports no C library function (Windows, Linux)."""
+    with tempfile.TemporaryDirectory(prefix="ctools-expression-imports-") as tmp:
+        run_test(Path(tmp), "expression_imports", harness("expression_imports"))
+
+
+@PARALLEL
+def test_csummarize_engine_native(parallel):
+    """csummarize against a one-value-at-a-time reference, bit for bit: weights, markers, if
+    conditions, products, by-groups, refused weights and Break; the same bits from every
+    number of threads and vector width."""
+    with tempfile.TemporaryDirectory(prefix="ctools-csummarize-") as tmp:
+        run_test(Path(tmp), "csummarize_engine", harness("csummarize_engine"), openmp=parallel)
+        if platform.machine().lower() in ("x86_64", "amd64"):
+            run(Path(tmp) / "csummarize_engine", env={"CTOOLS_FASTMATH_ISA": "sse2"})
+
+
+def test_csummarize_memory_native():
+    """csummarize returns 920 and frees everything when any one allocation fails."""
+    with tempfile.TemporaryDirectory(prefix="ctools-csummarize-") as tmp:
+        run_test(Path(tmp), "csummarize_faults", "#define CSE_FAULTS\n" + harness("csummarize_engine"))
+
+
 def test_csql_paths_native():
     """csql without DuckDB: SQL scanning, COPY, names, JSON, dates, distributions,
-    Parquet metadata."""
+    Parquet metadata, a table scan after a Break."""
     with tempfile.TemporaryDirectory(prefix='ctools-csql-paths-') as tmp:
         run_test(Path(tmp), 'csql_paths', harness('csql_paths'))
 

@@ -177,6 +177,57 @@ foreach ext in xls xlsx {
         cio_error_test, name("`ext' invalid selector `sel'") cmd(excel `sel' using "`root'/numbers.`ext'", clear)
     }
 }
+* A column list counts from the first column of the imported area: the start of
+* cellrange(), or of the data on the sheet. In area.*, A1:E5, a cell holds ten
+* times its row plus its column (A is 0); offset.* holds such cells in B2:D4,
+* and gap.* a title in A1 over a table in B3:D5, one column of it text.
+clear
+quietly set obs 5
+forvalues j=0/4 {
+    gen v`j'=10*_n+`j'
+}
+foreach ext in xls xlsx {
+    quietly export excel using "`root'/area.`ext'", replace
+    quietly export excel v1 v2 v3 using "`root'/offset.`ext'" in 2/4, replace cell(B2)
+    quietly export excel v0 using "`root'/gap.`ext'" in 1, replace
+}
+gen str3 text="s"+string(_n)
+format v1 %5.2f
+foreach ext in xls xlsx {
+    quietly export excel v1 text v3 using "`root'/gap.`ext'" in 3/5, cell(B3) sheet("Sheet1", modify)
+}
+foreach ext in xls xlsx {
+    foreach sel in "a b" "a=E b" "a b=C c" "a=D b=C c d" "a b c d e" "a=E b=E c=E d=E e" {
+        cio_import_test using "`root'/area.`ext'", kind(excel) name("`ext' column list `sel', cellrange(C3:E5)") select(`sel') opts(cellrange(C3:E5))
+        cio_import_test using "`root'/area.`ext'", kind(excel) name("`ext' column list `sel', cellrange(C3)") select(`sel') opts(cellrange(C3))
+        cio_import_test using "`root'/area.`ext'", kind(excel) name("`ext' column list `sel', whole sheet") select(`sel')
+    }
+    * names past the range's last column read the sheet's own next columns
+    foreach sel in "a" "a b" "a b c" "a b c d" "a=D b c d" {
+        foreach opt in "" "allstring" {
+            cio_import_test using "`root'/area.`ext'", kind(excel) name("`ext' column list `sel', cellrange(C3:D4) `opt'") select(`sel') opts(cellrange(C3:D4) `opt')
+        }
+    }
+    foreach sel in "a" "a b" "a=B b" "a=D b" "a b=C c" "a=E b c" "a b c d e" {
+        cio_import_test using "`root'/offset.`ext'", kind(excel) name("`ext' column list `sel', data from B2") select(`sel')
+    }
+    foreach opt in "" "cellrange(A3:D5)" "cellrange(A3)" "cellrange(B3:C5)" "cellrange(B3:B4)" {
+        foreach sel in "a" "a b" "a=C b" {
+            if "`opt'"=="cellrange(B3:B4)" & "`sel'"=="a=C b" continue
+            cio_import_test using "`root'/gap.`ext'", kind(excel) name("`ext' column list `sel', data below a title `opt'") select(`sel') opts(`opt')
+        }
+    }
+    foreach sel in "a=B" "a=F" "a=A b" "a b c d e f" "a=E b c d e f" {
+        cio_error_test, name("`ext' column list `sel' outside cellrange(C3:E5)") cmd(excel `sel' using "`root'/area.`ext'", clear cellrange(C3:E5)) expect(198) sentinel
+    }
+    foreach sel in "a=E" "a=B" "a b c d e" "a=D b c d e" {
+        cio_error_test, name("`ext' column list `sel' outside cellrange(C3:D4)") cmd(excel `sel' using "`root'/area.`ext'", clear cellrange(C3:D4)) expect(198)
+    }
+    foreach sel in "a=A b" "a=F" "a b c d e f" {
+        cio_error_test, name("`ext' column list `sel' outside data from B2") cmd(excel `sel' using "`root'/offset.`ext'", clear) expect(198)
+    }
+    cio_error_test, name("`ext' seven names on a five-column sheet") cmd(excel a=E b c d e f g using "`root'/area.`ext'", clear) expect(198)
+}
 foreach ext in xls xlsx {
     foreach opt in "firstrow" "firstrow allstring" "firstrow allstring(%9.2f)" {
         cio_import_test using "`root'/display_formats.`ext'", kind(excel) name("`ext' built-in/custom date and time formats `opt'") opts(`opt')
@@ -746,5 +797,71 @@ capture noisily {
     assert A == 1 & B == 100 & C == "&bogus;"
 }
 cio_record "xlsx valid numeric entities and literal CDATA" `=_rc'
+* ISO 8601 date cells (t="d"), ordinary and strict: import excel reads the
+* year as a number or leaves the cell missing, so the values are given here.
+foreach fixture in iso_dates iso_strict {
+    capture noisily {
+        cimport excel using "`root'/`fixture'.xlsx", clear
+        assert A == mdy(3,15,2024) in 1
+        assert A == mdy(12,31,1999) in 2
+        assert missing(A) in 3
+        assert round(B) == clock("15mar2024 12:30:01","DMYhms") in 1
+        assert round(B) == clock("31dec1999 00:00:00.500","DMYhms") in 2
+        assert substr("`: format A'",1,3) == "%td"
+        assert substr("`: format B'",1,3) == "%tc"
+    }
+    cio_record "xlsx ISO 8601 dates `fixture'" `=_rc'
+}
+* sheet(, modify) without keepcellfmt: text, value labels, missing(NA) and
+* the empty string keep the format of the cell they overwrite; numbers do not
+capture program drop _h5_cell_style
+program define _h5_cell_style
+    args book cell target
+    local here `"`c(pwd)'"'
+    capture mkdir "temp/io_cell_style"
+    copy "`book'" "temp/io_cell_style/book.zip", replace
+    quietly cd "temp/io_cell_style"
+    capture noisily {
+        quietly unzipfile book.zip, replace
+        mata: _xml = cio_read_file("xl/worksheets/sheet1.xml")
+        mata: st_local("style", regexm(_xml, `"<c [^>]*r="`cell'"[^>]*>"') ? regexs(0) : "")
+        mata: st_local("style", regexm(st_local("style"), `" s="([0-9]+)""') ? regexs(1) : "none")
+    }
+    local rc = _rc
+    quietly cd `"`here'"'
+    if `rc' exit `rc'
+    c_local `target' `style'
+end
+capture noisily {
+    clear
+    set obs 4
+    foreach v in a b c {
+        gen `v' = "old"
+    }
+    export excel using "`root'/styled.xlsx", replace sheet(One)
+    putexcel set "`root'/styled.xlsx", modify sheet(One)
+    putexcel A1:C4, italic fpattern(solid, green) nformat("0.00")
+    putexcel save
+    foreach cell in A1 A2 A3 B1 B2 B3 C2 {
+        _h5_cell_style "`root'/styled.xlsx" `cell' old`cell'
+    }
+    clear
+    set obs 3
+    gen str4 name = "nm" + string(_n) if _n != 2
+    gen z = 1.5*_n if _n != 2
+    gen byte lab = 1
+    label define _h5_lab 1 "one", replace
+    label values lab _h5_lab
+    cexport excel using "`root'/styled.xlsx", sheet(One, modify) firstrow(variables) missing(NA)
+    foreach cell in A1 A2 A3 B1 B2 B3 C2 {
+        _h5_cell_style "`root'/styled.xlsx" `cell' new`cell'
+    }
+    assert "`oldA1'" != "none"
+    foreach cell in A1 A2 A3 B1 B3 C2 {
+        assert "`new`cell''" == "`old`cell''"
+    }
+    assert "`newB2'" != "`oldB2'"
+}
+cio_record "xlsx sheet(, modify) keeps the format of overwritten text cells" `=_rc'
 print_summary "Excel import and export options"
 global CTOOLS_TEST_COMPLETE "checks"

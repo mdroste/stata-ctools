@@ -194,14 +194,6 @@ ST_int ctools_dense_cluster_ids(const ST_int *codes, ST_int N, ST_int *ids, ST_i
    group() gives, minus one). */
 ST_int ctools_dense_cluster_ids_sorted(const ST_int *codes, ST_int N, ST_int *ids, ST_int *num_groups);
 
-ST_int ctools_compact_array_int(
-    const ST_int *src,
-    ST_int *dest,
-    const ST_int *mask,
-    ST_int N_src,
-    ST_int N_dest
-);
-
 /*
     Union-Find (Disjoint Set Union) for connected components.
     Used to efficiently count mobility groups in bipartite graphs.

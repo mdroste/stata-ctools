@@ -104,12 +104,12 @@ int creshape_order_rows(creshape_state *st, int *unique)
         keys[st->ni] = st->jcol;
 
     /* Data that are already in order (the usual case for a panel) need no
-     * sort, and the same pass shows whether a key repeats. For long data
-     * creshape_wide_levels made that pass together with its own. */
+     * sort, and the same pass shows whether a key repeats. The staging
+     * usually made that pass already (creshape_scan.c). */
     const int nt = keys_threads(nobs);
     int unsorted = st->scan_unsorted, equal = st->scan_equal;
     (void)nt;
-    if (!st->first)
+    if (!st->scanned)
     {
 #pragma omp parallel for schedule(static) reduction(| : unsorted, equal) num_threads(nt) if (nt > 1)
         for (size_t r = 1; r < nobs; r++)
@@ -301,101 +301,19 @@ static int keys_cmp_text(const void *a, const void *b)
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-/* One pass over the long data for everything that reads each row once:
- * the distinct values of j, in *set; what reshape refuses in j (*flags: bit
- * 0 a missing value, bit 1 leading or trailing blanks); whether the rows
- * are in order of (i, j) and whether a pair repeats; and first[r], set
- * where row r starts a group of i. */
-static int keys_scan_j(creshape_state *st, keys_set *set, int *flags)
+static int keys_add_value(void *set, double num, const char *text)
 {
-    const ctools_rowstage *rs = &st->staged;
-    const size_t nobs = st->nobs;
-    const int col = st->jcol, strings = st->string_j;
-    const double missing = SV_missval;
-    const int nt = keys_threads(nobs);
-    unsigned char *first = st->first;
-    int bad = 0, failed = 0, unsorted = 0, equal = 0;
-    (void)nt;
-#pragma omp parallel num_threads(nt) if (nt > 1) reduction(| : bad, failed, unsorted, equal)
-    {
-        keys_set mine;
-        int oom = keys_set_init(&mine, strings);
-        uint64_t last = KEYS_EMPTY;
-#pragma omp for schedule(static) nowait
-        for (size_t r = 0; r < nobs; r++)
-        {
-            if (r)
-            {
-                int i_differs;
-                int c = keys_cmp_ij(st, r - 1, r, &i_differs);
-                first[r] = (unsigned char)i_differs;
-                unsorted |= c > 0;
-                equal |= c == 0;
-            }
-            else
-                first[0] = 1;
-            if (oom)
-                continue;
-            uint64_t key;
-            if (strings)
-            {
-                const char *s = keys_str(rs, r, col);
-                size_t len = strlen(s);
-                size_t blank = strspn(s, " ");
-                if (blank == len)
-                {
-                    bad |= 1;
-                    continue;
-                }
-                if (blank || s[len - 1] == ' ')
-                    bad |= 2;
-                /* runs of one value (sorted data) cost one comparison */
-                if (last != KEYS_EMPTY && !strcmp((const char *)(uintptr_t)last, s))
-                    continue;
-                key = (uint64_t)(uintptr_t)s;
-            }
-            else
-            {
-                double v = keys_num(rs, r, col);
-                if (v >= missing)
-                {
-                    bad |= 1;
-                    continue;
-                }
-                key = keys_bits(v);
-                if (key == last)
-                    continue;
-            }
-            last = key;
-            oom = keys_set_add(&mine, key);
-        }
-#pragma omp critical(creshape_levels)
-        {
-            for (size_t i = 0; !oom && mine.slots && i < mine.cap; i++)
-                if (mine.slots[i] != KEYS_EMPTY)
-                    oom = keys_set_add(set, mine.slots[i]);
-        }
-        failed |= oom;
-        free(mine.slots);
-    }
-    *flags = bad;
-    st->scan_unsorted = unsorted;
-    st->scan_equal = equal;
-    return failed ? 920 : 0;
+    return keys_set_add((keys_set *)set, text ? (uint64_t)(uintptr_t)text : keys_bits(num));
 }
 
-int creshape_wide_levels(creshape_state *st)
+int creshape_wide_levels(creshape_state *st, const creshape_scan *sc,
+                         const creshape_scan_result *res)
 {
     keys_set set;
-    int flags = 0;
+    const int flags = sc ? res->bad : 0;
     if (keys_set_init(&set, st->string_j))
         return 920;
-    if (st->nobs && !(st->first = (unsigned char *)malloc(st->nobs)))
-    {
-        free(set.slots);
-        return 920;
-    }
-    int rc = st->nobs ? keys_scan_j(st, &set, &flags) : 0;
+    int rc = sc ? creshape_scan_values(sc, keys_add_value, &set) : 0;
     if (rc)
     {
         free(set.slots);

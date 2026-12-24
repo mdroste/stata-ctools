@@ -31,29 +31,16 @@
 * coefficients with the constant last.
 program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     version 14.1
-    local vv : di "version " string(_caller()) ", missing:"
-
-    if replay() {
-        if _by() error 190
-        * results cregress routed to regress or areg replay as theirs
-        if inlist("`e(cmd)'", "regress", "areg") & "`e(cregress_route)'" == "1" {
-            `e(cmd)' `0'
-            exit
-        }
-        if "`e(cmd)'" != "cregress" error 301
-        _cregress_replay `0'
-        exit
-    }
-
-    quietly _ctools_clock __ct_start
-    _ctools_cleanup cregress
-    local cmdline `"cregress `0'"'
+    local ver = string(_caller())
+    local by = _by()
+    local typed : copy local 0
     local zero : copy local 0
+    if replay() & `by' error 190
 
     * Under by:, the by-group exists only in mark/marksample here: every
-    * route below (regress, areg, creghdfe, the plugin) gets it as an
+    * route of _cregress_fit (regress, areg, creghdfe, the plugin) gets it as an
     * explicit marker. regress refuses by: with vce(bootstrap|jackknife).
-    if _by() {
+    if `by' & !replay() {
         syntax [anything(equalok)] [if] [in] [aw fw iw pw] [, VCE(string) *]
         local by_opts : copy local options
         local by_k = strlower(word(`"`vce'"', 1))
@@ -76,14 +63,61 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         local 0 : copy local zero
     }
 
+    * A failure or Break leaves none of the plugin's scalars and matrices, no
+    * running fit and, from the post to the last result (__cregress_posting,
+    * set by _cregress_fit), no placeholders or partial results in e(). Break
+    * is recognized only inside _cregress_fit.
+    local __cregress_posting
+    nobreak {
+        capture noisily break _cregress_fit `ver' `by' `"`typed'"' `zero'
+        local rc = _rc
+        if `rc' {
+            if "`__cregress_posting'" != "" ereturn clear
+            capture plugin call ctools_plugin, "cregress fitdrop"
+            foreach x in hX hvl hlab hval htxt {
+                capture mata: rmexternal("_cregress_`x'")
+            }
+            capture _ctools_cleanup cregress
+            exit `rc'
+        }
+    }
+end
+
+* _cregress_fit <caller version> <under by:> <arguments as typed> <arguments>
+* (under by: the arguments carry the by-group as an if)
+program define _cregress_fit, eclass
+    version 14.1
+    gettoken ver 0 : 0
+    gettoken by 0 : 0
+    gettoken typed 0 : 0
+    local vv version `ver', missing:
+
+    if replay() {
+        * results cregress routed to regress or areg replay as theirs
+        if inlist("`e(cmd)'", "regress", "areg") & "`e(cregress_route)'" == "1" {
+            `e(cmd)' `0'
+            exit
+        }
+        if "`e(cmd)'" != "cregress" error 301
+        _cregress_replay `0'
+        exit
+    }
+
+    quietly _ctools_clock __ct_start
+    _ctools_cleanup cregress
+    local cmdline `"cregress `typed'"'
+    local zero : copy local 0
+
     * The plugin addresses at most 2^31 - 1 observations: larger datasets
     * are regress's
     if _N > 2147483647 {
         local 0 : copy local zero
-        syntax [anything(equalok)] [if] [in] [aw fw iw pw] [, THReads(passthru) Verbose COMPat(passthru) *]
+        syntax [anything(equalok)] [if] [in] [aw fw iw pw] [, Absorb(passthru) THReads(passthru) Verbose COMPat(passthru) *]
         if "`weight'" != "" local wgt [`weight'`exp']
-        di as text "(cregress: more than 2,147,483,647 observations; estimated by Stata's regress)"
-        `vv' regress `anything' `if' `in' `wgt', `options'
+        local native = cond(`"`absorb'"' == "", "regress", "areg")
+        di as text "(cregress: more than 2,147,483,647 observations; estimated by Stata's `native')"
+        `vv' `native' `anything' `if' `in' `wgt', `absorb' `options'
+        ereturn hidden local cregress_route 1
         exit
     }
 
@@ -131,6 +165,21 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     }
     local displayopts level(`level') `beta' `eform' `header' `table' `plus' `diopts'
 
+    * an empty absorb() is refused, as by areg: a program whose macro of
+    * absorbed variables is empty would otherwise get a model without them
+    if `"`absorb'"' == "" & ustrregexm(`"`zero'"', "a[bsor]*\( *\)") {
+        local 0 : copy local zero
+        syntax [anything(equalok)] [if] [in] [aw fw iw pw] [, *]
+        while `"`options'"' != "" {
+            gettoken opt options : options, bind
+            if ustrregexm(`"`opt'"', "^a(b(s(o(r(b)?)?)?)?)?\( *\)$") {
+                di as error "option {bf:absorb()} incorrectly specified"
+                exit 198
+            }
+        }
+        local 0 : copy local zero
+    }
+
     * absorb(): one variable is areg's model, here; more go to creghdfe
     local absvar
     if `"`absorb'"' != "" {
@@ -151,14 +200,17 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
                 di as error "option {bf:`bad'} not allowed"
                 exit 198
             }
-            if "`constant'`hascons'`tsscons'`mse1'`beta'" != "" {
-                local bad : word 1 of `constant' `hascons' `tsscons' `mse1' `beta'
-                if "`bad'" == "noconstant" local bad noconstant
+            if `"`constant'`hascons'`tsscons'`mse1'`beta'`eform'`plus'"' != "" {
+                local bad : word 1 of `constant' `hascons' `tsscons' `mse1' `beta' `plus' `=cond(`"`eform'"' != "", "eform()", "")'
                 di as error "option {bf:`bad'} not allowed with {bf:absorb()}"
                 exit 198
             }
         }
         else {
+            if "`compat'" != "" {
+                di as error "cregress: compat(regress) allows one variable in absorb()"
+                exit 198
+            }
             if "`constant'`hascons'`tsscons'`mse1'`beta'`depname'`dfci'`dfpvalues'`clustertable'" != "" {
                 di as error "cregress: with more than one absorbed effect only creghdfe's options are allowed"
                 exit 198
@@ -183,14 +235,14 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     if "`vce_k'" == "hac" local fallback 1
     if inlist("`vce_k'", "hc2", "hc3") & strtrim(`"`vce_rest'"') != "" {
         local fallback 1
-        if _by() {
+        if `by' {
             di as error `"vce(`vce') may not be combined with by"'
             exit 190
         }
     }
     * under by, vce(cluster a b) is refused on every route
     local vce_len = strlen("`vce_k'")
-    if _by() & `vce_len' >= 2 & "`vce_k'" == substr("cluster", 1, `vce_len') {
+    if `by' & `vce_len' >= 2 & "`vce_k'" == substr("cluster", 1, `vce_len') {
         gettoken vce_cl : vce_rest, parse(",")
         if `: word count `vce_cl'' > 1 {
             di as error "multiway cluster may not be combined with by"
@@ -212,6 +264,11 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             : [`weight'`exp'], vce(`vce') `robust' `cluster'
         local vcekind `r(vce)'
         local clustvar `r(cluster)'
+        * (_vce_parse accepts robust with vce(cluster ...); regress does not)
+        if "`robust'" != "" & `"`vce'"' != "" {
+            di as error "options {bf:vce()} and {bf:robust} may not be combined"
+            exit 198
+        }
         if "`vcekind'" == "" {
             * robust and cluster() without vce(); pweights imply robust
             if "`robust'" != "" | "`weight'" == "pweight" local vcekind robust
@@ -305,6 +362,8 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         ereturn hidden local cregress_route 1
         exit
     }
+    * with both, hascons wins, as in regress (several cluster variables: above)
+    if "`hascons'" != "" local constant
 
     * The plugin, before the sample marker and _ctools_fvnative need it
     _ctools_load
@@ -333,11 +392,19 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     local fvbase
     * fillok: no if, in or by, and no weight or a numeric variable as one,
     * whose rules (mark's) the plugin applies
-    local fillok = !_by() & `"`if'`in'"' == ""
+    local fillok = !`by' & `"`if'`in'"' == ""
     if "`weight'" != "" {
         local wexp0 = strtrim(substr(strtrim(`"`exp'"'), 2, .))
         capture confirm numeric variable `wexp0', exact
         if _rc | `: word count `wexp0'' != 1 local fillok 0
+    }
+    * regress drops the rows with a negative iweight when the covariance is
+    * robust, hc2, hc3 or clustered by one variable: the marker leaves them
+    * out (dropneg)
+    local dropneg
+    if "`weight'" == "iweight" & `vcecode' & !`multi' {
+        local fillok 0
+        local dropneg = strtrim(substr(strtrim(`"`exp'"'), 2, .))
     }
     if !strpos("`varlist'", "#") & !`hasts' {
         if !strpos("`varlist'", ".") {
@@ -402,6 +469,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     local touse
     if `screen' == 3 {
         marksample tq, novarlist
+        if `"`dropneg'"' != "" quietly replace `tq' = 0 if (`dropneg') < 0
         _ctools_fvnative `indepvars', touse(`tq') plugin(`__ctools_plugin') `thropt'
         local fvn_tried 1
         if !`__fvn_ok' local clear 0
@@ -423,7 +491,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             if "`fvars'" == "?" local clear 0
             else local chkvars `chkvars' `fvars'
         }
-        if _by() local clear 0
+        if `by' local clear 0
         if `clear' & "`chkvars'" != "" {
             capture plugin call ctools_plugin `chkvars' `in', "cregress check `chkopt'"
             if _rc local clear 0
@@ -460,6 +528,11 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             if "`clustvar'" != "" markout `touse' `clustvar', strok
             if "`absvar'" != "" markout `touse' `absvar', strok
         }
+        if `"`dropneg'"' != "" quietly replace `touse' = 0 if (`dropneg') < 0
+    }
+    if `hasfv' & "`weight'" != "" {
+        _ctools_fvfreq `varlist' [`weight'`exp'], touse(`touse')
+        gettoken depvar indepvars : varlist
     }
     local depsrc `depvar'
     if strpos("`depvar'", ".") {
@@ -603,7 +676,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         scalar __cregress_mse1 = ("`mse1'" != "")
         scalar __cregress_absorbtest = ("`noabsorbtest'" == "" & `vcecode' == 0)
         scalar __cregress_verbose = ("`verbose'" != "")
-        scalar __cregress_ordered = `hasfv'
+        scalar __cregress_ordered = (`hasfv' | "`absvar'" != "")
         scalar __cregress_projection = ("`absvar'" != "" & `vcecode' == 4 & "`clustvar'" != "`absvar'")
         scalar __cregress_screen = `plug_screen'
         scalar __cregress_levelcheck = (`screen' == 3)
@@ -632,7 +705,8 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         local rc = _rc
         if "`verbose'" != "" quietly _ctools_clock __ct_called
         if `rc' {
-            _ctools_cleanup cregress
+            * no observations: regress keeps no earlier results
+            if `rc' == 2000 & "`absvar'" == "" ereturn clear
             exit `rc'
         }
         if `screen' == 3 {
@@ -647,19 +721,13 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
 
     * (a small fit is finished in fitstart: the post is the usual one)
     if `async' local async = (scalar(__cregress_started) == 1)
+    * a failure, or Break, from here to the last result leaves no results
+    * (cregress clears the placeholders and the plugin's fit)
+    c_local __cregress_posting 1
     if `async' {
-        * a failure, or Break, from the post to the results drops the
-        * placeholders (and the plugin's fit): no results, as without the
-        * overlap
-        capture noisily _cregress_async, n(`=`T' + `cons'') touse(`touse') ///
+        _cregress_async, n(`=`T' + `cons'') touse(`touse') ///
             depname(`depname') obs(`=scalar(__cregress_N)') fitop(`thropt' fitfinish) `verbose'
-        local rc = _rc
-        if `rc' {
-            ereturn clear
-            capture plugin call ctools_plugin, "cregress fitdrop"
-            _ctools_cleanup cregress
-            exit `rc'
-        }
+        if "$CTOOLS_cregress_fault" == "post" exit 1
     }
     local K_keep = scalar(__cregress_K_keep)
     local has_cons = scalar(__cregress_has_cons)
@@ -717,7 +785,13 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         ereturn scalar mss = scalar(__cregress_mss)
         ereturn scalar rss = scalar(__cregress_rss)
         local r2a = scalar(__cregress_r2_a)
-        if "`mse1'" != "" local r2a = 1 - (1 - e(r2)) * (e(N) - 1) / e(N)
+        if "`mse1'" != "" {
+            * the total's degrees of freedom over the sum of the weights
+            * (with OLS iweights not truncated, unlike e(N))
+            local ctss = (`has_cons' | "`hascons'`tsscons'" != "")
+            local r2a = 1 - (1 - e(r2)) * (e(N) - `ctss') / ///
+                cond("`weight'" == "iweight" & !`vcecode', scalar(__cregress_sum_w), e(N))
+        }
         ereturn scalar r2_a = `r2a'
         ereturn scalar ll = scalar(__cregress_ll)
         if `has_cons' | ("`hascons'" != "" & "`constant'" == "") {
@@ -733,6 +807,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
                 * regress scales these weights before it fits
                 ereturn hidden scalar rmse_mb = sqrt(e(rss) * scalar(__cregress_sum_w) / e(N) ///
                     / (scalar(__cregress_sum_w) - `K_keep' - `has_cons'))
+                if "`mse1'" != "" ereturn hidden scalar rmse_mb = 1
                 ereturn scalar sum_w = e(N)
             }
         }
@@ -772,6 +847,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         ereturn hidden local cregress_opts `"`spec_opts'"'
     }
     if `multi' _cregress_post_multi `clustvar'
+    c_local __cregress_posting
     if "`verbose'" != "" quietly _ctools_clock __ct_posted
 
     * "(sum of wgt is #)", as regress
@@ -858,13 +934,17 @@ program define _cregress_post_areg, eclass
     if `map' {
         * that route tests nothing in a model with only the constant, and
         * without a variance of the constant takes the total mean square
-        * over N
-        local k = colsof(e(b))
+        * over N (copies of e(b) and e(V): with version below 16 in the
+        * calling do-file Stata refuses colsof(e(b)) in an expression)
+        tempname eb eV
+        matrix `eb' = e(b)
+        matrix `eV' = e(V)
+        local k = colsof(`eb')
         if `k' == 1 {
             ereturn local F
             ereturn local p
         }
-        if el(e(V), `k', `k') == 0 {
+        if el(`eV', `k', `k') == 0 {
             ereturn scalar r2_a = 1 - (e(rss) / scalar(__cregress_df_r_ols)) / (e(tss) / e(N))
         }
     }
@@ -913,7 +993,7 @@ program define _cregress_post_areg, eclass
         ereturn hidden scalar df_r_mb = scalar(__cregress_df_r_ols)
         tempname vmbi
         matrix `vmbi' = invsym(e(V_modelbased))
-        ereturn hidden scalar rank_mb = colsof(e(b)) - diag0cnt(`vmbi')
+        ereturn hidden scalar rank_mb = `k' - diag0cnt(`vmbi')
         ereturn hidden scalar adjdf = 0
         ereturn hidden scalar tss_w = scalar(__cregress_tss_w)
         ereturn hidden scalar mss_w = scalar(__cregress_tss_w) - e(rss)
@@ -1206,8 +1286,9 @@ real scalar _cregress_hcheck(string scalar Hname, string scalar isbase, real sca
  * regressors zero, the latter named with the o operator, then _cons (with
  * T == 0 the constant alone); ocons appends the omitted constant o._cons
  * with a zero row and column. e(beta) as regress: 0 for a base level (also
- * 1b.f#co.x) and a collinear regressor, missing for an empty cell (1o.f)
- * and a regressor without variance. Sets the caller's locals nb (e(beta)'s
+ * 1b.f#co.x and 2o.f#0b.g) and a collinear regressor, missing for a
+ * regressor without variance (and an empty cell, which _cregress_notes
+ * finds after the post). Sets the caller's locals nb (e(beta)'s
  * columns) and dropped (1 when a column has the o operator). Stata parses
  * every name each time a matrix is named or copied (about 5 us a
  * factor-variable name), so each matrix is named once. */
@@ -1294,10 +1375,7 @@ void _cregress_results(string scalar bname, string scalar Vname, string scalar V
         k = 0
         for (t = 1; t <= nb; t++) {
             if (hasbase & t <= T) {
-                if (base[t]) {
-                    if (ustrregexm(names[t], "(^|#)[0-9]*o\.")) beta[t] = .
-                    continue
-                }
+                if (base[t]) continue
             }
             k++
             /* a collinear regressor: 0, or missing without variance */
@@ -1435,7 +1513,8 @@ end
 * and e(V) of the fit's size (ereturn repost replaces them), while the
 * plugin computes; then waits for the fit (fitop: the plugin's fitfinish).
 * $CTOOLS_cregress_fault, for the tests: "between" fails between the two
-* plugin calls (as Break there would), "finish" makes the second call fail.
+* plugin calls (as Break there would), "finish" makes the second call fail,
+* "post" fails after it, before the results replace the placeholders.
 program define _cregress_async, eclass
     syntax, n(integer) touse(name) depname(string) obs(string) fitop(string) [Verbose]
     tempname b0 V0
@@ -1528,8 +1607,8 @@ program define _cregress_display, eclass
         local names : colnames e(b)
         if "`: word `: word count `names'' of `names''" == "o._cons" {
             tempname b0 V0
-            local k = colsof(e(b)) - 1
             matrix `b0' = e(b)
+            local k = colsof(`b0') - 1
             matrix `b0' = `b0'[1, 1..`k']
             matrix `V0' = e(V)
             matrix `V0' = `V0'[1..`k', 1..`k']
@@ -1587,8 +1666,10 @@ program define _cregress_beta_table
         local note `"`r(note)'"'
         .`T'.width . 12 . . . . ., noreformat
         if inlist(`"`note'"', "(omitted)", "(base)", "(empty)") {
-            * as regress: a zero coefficient and a zero Beta
-            di as result %11.0g 0 as text "  `note'" as result _col(70) %9.0g 0
+            * as regress: a zero coefficient and a zero Beta (none for an
+            * empty cell)
+            di as result %11.0g 0 as text "  `note'" as result _col(70) ///
+                %9.0g cond("`note'" == "(empty)", ., 0)
             continue
         }
         else {
@@ -1873,6 +1954,33 @@ void _ctools_ebv_build(string scalar bname, string scalar Vname)
     if (hascons) names = names, "_cons"
     st_local("outnames", invtokens(names))
 }
+end
+
+* ctools: the weighted base levels of ib(freq). terms
+* _ctools_fvfreq <varlist> [weight], touse(): regress, areg and qreg take the
+* most frequent level by the sum of the weights as the base of ib(freq).f;
+* fvexpand and fvrevar take no weights. Each ib(freq).f of the varlist is
+* replaced by ib#.f with the level _rmcoll finds, in the caller's local
+* varlist, which is unchanged when there is none.
+program define _ctools_fvfreq
+    version 14.1
+    syntax anything [aw fw pw iw], touse(name)
+    local re "(?<![A-Za-z0-9_.])i?b\(freq\)\.([^ #().|]+)(?=[ #)|]|$)"
+    if !ustrregexm(`"`anything'"', "`re'") exit
+    local wgt [`weight'`exp']
+    while ustrregexm(`"`anything'"', "`re'") {
+        local var = ustrregexs(1)
+        local one "(?<![A-Za-z0-9_.])i?b\(freq\)\.`var'(?=[ #)|]|$)"
+        local base
+        capture _rmcoll ib(freq).`var' `wgt' if `touse', expand
+        if !_rc {
+            if ustrregexm("`r(varlist)'", "(^| )([0-9]+)b[a-z]*\.") local base = ustrregexs(2)
+        }
+        * no base found: the caller's expansion decides, or reports the error
+        if "`base'" == "" exit
+        local anything = ustrregexra(`"`anything'"', "`one'", "ib`base'.`var'")
+    }
+    c_local varlist `anything'
 end
 
 * ctools: i.f indicators built by the plugin instead of fvrevar and fvexpand
@@ -2298,7 +2406,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

@@ -121,6 +121,7 @@ void ctools_filtered_data_release(ctools_filtered_data *d) { ctools_filtered_dat
 #include "ctools_conley.c"
 #include "cgeonear/cgeo_math.c"
 #include "creghdfe/creghdfe_hdfe.c"
+#include "hdfe/hdfe_fe_recover.c"
 #include "hdfe/hdfe_solver.c"
 #include "hdfe/hdfe_coef_core.c"
 #include "hdfe/hdfe_coef.c"

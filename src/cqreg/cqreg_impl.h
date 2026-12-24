@@ -17,8 +17,8 @@
  * Arguments:
  *   args - Command-specific arguments as space-separated string
  *          Subcommands:
- *            "full_regression" - Complete QR with VCE
- *            "ipm_only"        - Just run IPM solver (for testing)
+ *            "full_regression" - the fit and its VCE
+ *            "check [fw|w]"    - weights and factor levels, before the fit
  *
  * Returns:
  *   0 on success, Stata error code on failure

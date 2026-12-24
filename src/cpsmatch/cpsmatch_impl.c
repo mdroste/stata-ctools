@@ -3,6 +3,7 @@
 #include "cpsmatch_stats.h"
 #include "cpsmatch_index.h"
 #include "ctools_ols.h"
+#include "ctools_cancel.h"
 
 /* Propensity-score matching as psmatch2 4.1.0 performs it.
  *
@@ -1513,9 +1514,14 @@ static ST_retcode cpsmatch_msmooth_main(const char *args)
                 if (!llr || nout) support[i - 1] = 0.0;
             continue;
         }
-        /* per target: normalizer, llr moments, outcomes */
-#pragma omp parallel for schedule(dynamic, 8) num_threads(threads) if (threads > 1)
+        /* per target: normalizer, llr moments, outcomes. Both loops cost
+         * targets x donors: Break is polled once per row. */
+        ctools_cancel_team target_team = {0}, donor_team = {0};
+#pragma omp parallel num_threads(threads) if (threads > 1)
+        {
+#pragma omp for schedule(dynamic, 8) nowait
         for (ptrdiff_t i = a0; i <= a1; i++) {
+            if (ctools_cancel_requested()) continue;
             const size_t row = (size_t)(i - 1);
             cpsmatch_xsum q = {0}, sw = {0}, ss = {0}, sb = {0};
             size_t ok = 0, pos = 0;
@@ -1620,9 +1626,14 @@ static ST_retcode cpsmatch_msmooth_main(const char *args)
                 M[row] = vxx > 0.0 ? psm_sub(ybar, psm_mul(psm_div(vxy, vxx), xbar)) : ybar;
             }
         }
+            ctools_cancel_wait(&target_team);
+        }
         /* donor weights: each donor's additions in the targets' order */
-#pragma omp parallel for schedule(dynamic, 8) num_threads(threads) if (threads > 1)
+#pragma omp parallel num_threads(threads) if (threads > 1)
+        {
+#pragma omp for schedule(dynamic, 8) nowait
         for (size_t j = 0; j < nd; j++) {
+            if (ctools_cancel_requested()) continue;
             const size_t dj = donors[j];
             double wj = weight[dj];
             for (ptrdiff_t i = a0; i <= a1; i++) {
@@ -1641,8 +1652,16 @@ static ST_retcode cpsmatch_msmooth_main(const char *args)
             }
             weight[dj] = wj;
         }
+            ctools_cancel_wait(&donor_team);
+        }
+        if (ctools_cancel_requested()) rc = 1;
     }
 #undef MS_D
+    if (rc) {
+        free(donors); free(Q); free(B); free(S); free(has);
+        ctools_filtered_data_free(&fd);
+        { free(W); free(X); return rc; }
+    }
     psm_store_col *cols = ctools_safe_malloc2(2 + (size_t)nout, sizeof(*cols));
     if (!cols) {
         free(donors); free(Q); free(B); free(S); free(has);

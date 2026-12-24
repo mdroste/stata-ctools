@@ -47,6 +47,15 @@ _cgd_vars lat1 lon1 lat2 lon2, opts(sphere) ifin(if lat1 < 0) name("if, sphere")
 _cgd_vars lat1 lon1 lat2 lon2, copts(threads(1)) name("threads(1)")
 _cgd_vars lat1 lon1 lat2 lon2, opts(sphere) copts(threads(3) verbose) name("threads(3) verbose")
 
+* a dataset without observations: no distance, and the new variable exists
+preserve
+drop if 1
+_cgd_vars lat1 lon1 lat2 lon2, name("no observations: variables") runs
+_cgd_vars lat1 lon1 40 -71, name("no observations: variables and constants") runs
+_cgd_vars lat1 lon1 lat2 lon2, opts(sphere) copts(verbose) ifin(if lat1 > 0) ///
+    name("no observations: sphere, if, verbose") runs
+restore
+
 * geodist's range checks: each variable on the observations whose
 * variables before it are nonmissing
 preserve

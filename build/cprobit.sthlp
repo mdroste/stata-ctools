@@ -42,8 +42,8 @@
 {syntab:Reporting}
 {synopt:{opt l:evel(#)}}set confidence level; default is {cmd:level(95)}{p_end}
 {synopt:{opt nocoef}}do not display the coefficient table and header{p_end}
-{synopt:{opt noh:eader}}suppress the header{p_end}
-{synopt:{opt not:able}}suppress the coefficient table{p_end}
+{synopt:{opt nohe:ader}}suppress the header{p_end}
+{synopt:{opt notab:le}}suppress the coefficient table{p_end}
 {synopt:{it:display_options}}{help estimation options##display_options:display options} of {cmd:probit}{p_end}
 
 {syntab:Maximization}
@@ -114,9 +114,10 @@ observations they predict, in the model; see {manhelp probit R}.
 
 {phang}
 {opt vce(vcetype)}: see {manhelpi vce_option R}. {opt vce(oim)}, {opt vce(opg)},
-{opt vce(robust)} and {opt vce(cluster} {it:clustvar}{opt )} are computed by the
+{opt vce(robust)} and {cmd:vce(cluster} {it:clustvar}{cmd:)} are computed by the
 plugin; {opt vce(bootstrap)} and {opt vce(jackknife)} rerun {cmd:cprobit} on each
-replicate. pweights imply {opt vce(robust)}.
+replicate. pweights imply {opt vce(robust)}. As in {cmd:probit}, only one cluster
+variable is allowed; more give error 198.
 
 {dlgtab:Reporting}
 
@@ -141,10 +142,12 @@ These requests run Stata's own {cmd:probit}, with a note saying so: {opt from()}
 {opt technique()}, {opt difficult}, {opt constraints()}, {opt collinear},
 {opt gtolerance()}, {opt qtolerance()}, {opt showstep}, {opt showtolerance},
 {opt shownrtolerance}, {opt trace}, {opt gradient}, {opt hessian}, {opt crittype()},
-{opt score()}, clusters in more than one variable, and a time-series operator on
-{depvar}. So do models where {cmd:probit} would take another path: a regressor within a factor
-of four of {cmd:_rmcoll}'s collinearity bound, a negative Hessian {cmd:ml} would call
+{opt score()}, a negative tolerance, and a time-series operator on {depvar}. So do
+datasets of more than 2,147,483,647 observations, a cluster variable with a single value,
+a regressor listed twice, and models where {cmd:probit} would take another path: a
+regressor within a factor of four of {cmd:_rmcoll}'s collinearity bound, a negative Hessian {cmd:ml} would call
 not concave, or a final Hessian too nearly singular for seven digits of its inverse.
+The results are then {cmd:probit}'s own, without {cmd:e(ctools_cmd)}.
 
 {dlgtab:ctools}
 
@@ -157,7 +160,7 @@ threads.
 {opt verbose} displays the time spent loading the data, in the checks and the
 perfect-prediction screen, the collinearity rule, the iterations and the covariance,
 and in Stata. Without factor variables, for fits of at least 250,000 observations
-times terms, Stata posts {cmd:e(sample)} while the plugin computes; that post has a
+times variables (the outcome included), Stata posts {cmd:e(sample)} while the plugin computes; that post has a
 row of its own and the time the two overlapped is taken off, so that the totals add
 up to the wall clock.
 
@@ -210,6 +213,12 @@ step past that step; {cmd:cprobit}'s does not. The estimates then differ by abou
 1e-7 of a standard error, and tail p-values in their sixth digit.
 
 {phang2}
+o An observation far on the wrong side (a linear prediction beyond {cmd:6} against
+its outcome) enters with its exact log likelihood and derivatives. {cmd:probit}
+bounds them, so with such an outlier its estimates differ from the maximum of the
+likelihood, and it may stop with r(430) where {cmd:cprobit} converges.
+
+{phang2}
 o An iteration {cmd:ml} reaches by halving its step at least six times is marked
 {cmd:(backed up)} in the log; where that halving is decided by rounding (with zero
 tolerances, at the maximum), the marks can differ while the values agree.
@@ -218,6 +227,15 @@ tolerances, at the maximum), the marks can differ while the values agree.
 o With fewer clusters than parameters the clustered covariance is singular in exact
 arithmetic; its rank, and whether the Wald test is reported, are then decided by
 rounding and can differ.
+
+{phang2}
+o An {cmd:if} or a weight that names stored results ({cmd:r()}, {cmd:s()}, {cmd:e()},
+{cmd:_b[]}, {cmd:_se[]}) uses the results as they were when {cmd:cprobit} was called.
+{cmd:probit} itself loses some of them before it reads them: {cmd:r()} in an {cmd:if} when
+a weight, {cmd:vce()}, {cmd:robust}, {cmd:cluster()} or {cmd:technique()} is given
+({cmd:if x < r(mean)} is then {cmd:if x < .}), {cmd:s()}, and any result in a weight.
+With {cmd:vce(bootstrap)} and {cmd:vce(jackknife)} {cmd:cprobit} loses {cmd:r()} too, as
+{cmd:probit} does.
 
 {phang2}
 o The {cmd:bayes:} prefix does not accept {cmd:cprobit}; use {cmd:probit}.

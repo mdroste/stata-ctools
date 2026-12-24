@@ -29,7 +29,7 @@ Stata's own limits.
 
 ## Syntax
 
-```stata
+```text
 csample # [if] [in] [, count by(varlist) pduplicates(#) compat(sample) threads(#) verbose]
 csample [if] [in], count(#) [by(varlist) pduplicates(#) compat(sample) threads(#) verbose]
 by varlist: csample # [if] [, count ...]
@@ -83,10 +83,13 @@ csample 25
 
 After a grouped draw, the data are sorted by the grouping variables.
 The fast draw retains the original order within each group. `sample` can
-change that order. Without `by()` the fast draw keeps the original order.
+change that order. Without `by()` the fast draw keeps the original order, and a
+sorted dataset stays sorted.
 
 `set seed` reproduces a draw with the same data, observation order and
-options.
+options. A draw takes two random numbers from Stata's stream (none for a full
+sample or an empty selection) and `sample` takes more, so random numbers drawn
+afterwards differ from those after `sample`.
 
 ## Stored results
 
@@ -99,7 +102,8 @@ options.
 | `_csample_kept` | Number of eligible observations kept |
 | `_csample_dropped` | Number of eligible observations dropped |
 | `_csample_ngroups` | Number of groups |
-| `_csample_threads` | Number of threads used |
+| `_csample_threads` | Threads used to draw, at most one per group |
+| `_csample_time_load`, `_time_sort`, `_time_sample`, `_time_store`, `_time_total` | Seconds per phase in the plugin |
 
 If the dataset is empty or the selection is evaluated and no observations
 qualify, the counts and `_csample_threads` are zero and no sort occurs.
@@ -130,15 +134,6 @@ from a previous call. Calls delegated to `sample` also leave them unchanged.
 
 ## Performance
 
-The README speedups come from the benchmark profile, which runs `csample 10`
-on its 20-variable datasets (see the
-[published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md#run-from-stata)).
-One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
-with 4 processors for `sample`, 12 threads for ctools, on an Apple M4 Pro:
-
-| Observations | `sample` | `csample` | Speedup |
-|-------------:|---------:|----------:|--------:|
-| 1M | 0.192 s | 0.024 s | 8.0× |
-| 10M | 3.147 s | 0.278 s | 11.3× |
-| 25M | 8.535 s | 0.746 s | 11.4× |
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times `csample 10` against
+`sample 10` on its 20-variable data; see
+[how it is run](../performance/README.md#run-from-stata).

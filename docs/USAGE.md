@@ -6,6 +6,65 @@ Each example starts with fresh data and can be run separately. See the
 Memory use varies by command and dataset. For wide datasets, `csort, stream(#)`
 reduces the memory used to reorder variables. See [csort](commands/csort.md).
 
+## Importing and exporting: `cimport`, `cexport`
+
+Write a CSV file and read it back:
+
+```stata
+sysuse auto, clear
+tempfile cars
+cexport delimited make price mpg using "`cars'"
+cimport delimited using "`cars'", clear
+describe
+```
+
+`cimport` and `cexport` also handle Excel, Parquet, dBase, SAS, SPSS and
+shapefiles. See the [cimport](commands/cimport.md) and [cexport](commands/cexport.md)
+guides and [file-format compatibility](IO_PARITY.md).
+
+## Merging: `cmerge`
+
+Add the variables of one dataset to another by a shared key:
+
+```stata
+clear
+input firm str8 sector
+1 "Retail"
+2 "Energy"
+end
+tempfile firms
+save `firms'
+clear
+input worker firm wage
+1 1 20
+2 1 25
+3 2 30
+end
+cmerge m:1 firm using `firms'
+list
+```
+
+See the [cmerge guide](commands/cmerge.md) for row order, `keep()` and `assert()`.
+
+## Filling gaps in a panel: `ctsfill`
+
+Add the missing years of each panel:
+
+```stata
+clear
+input id year value
+1 2020 10
+1 2023 40
+2 2021 20
+2 2022 30
+end
+xtset id year
+ctsfill, generate(added)
+list
+```
+
+See the [ctsfill guide](commands/ctsfill.md) for balanced panels.
+
 ## Interpolation: `cinterpolate`
 
 Fill gaps within each series. Add `epolate` to extrapolate or `cubic` to use
@@ -114,13 +173,16 @@ Group similar strings:
 ```stata
 clear
 input str20 company
-"Acme"
 "Acme Inc"
+"Acme Inc."
 "Beta"
 end
-cfuzzyjoin group company, generate(company_group) threshold(0.4)
+cfuzzyjoin group company, generate(company_group) threshold(0.2)
 list
 ```
+
+The first two companies get the same number: they differ by one character out of
+eight, within the threshold of 0.2.
 
 See the [cfuzzyjoin guide](commands/cfuzzyjoin.md) for record linkage and similarity joins.
 
@@ -191,6 +253,22 @@ list
 
 See the [cstatsby guide](commands/cstatsby.md) for the commands computed in one pass.
 
+## Regression with fixed effects: `creghdfe`, `civreghdfe`, `cppmlhdfe`
+
+Absorb group effects in linear, instrumental-variables and Poisson regressions:
+
+```stata
+sysuse auto, clear
+creghdfe price weight mpg, absorb(foreign) residuals(r)
+predict double fit, xbd
+civreghdfe price weight (mpg = length), absorb(foreign)
+cppmlhdfe price weight mpg, absorb(foreign) d(fe)
+predict double mu, mu
+```
+
+See the [creghdfe](commands/creghdfe.md), [civreghdfe](commands/civreghdfe.md) and
+[cppmlhdfe](commands/cppmlhdfe.md) guides for several effects, clusters and the bootstrap.
+
 ## Linear, logit and probit regression: `cregress`, `clogistic`, `cprobit`
 
 Fit the models of `regress`, `areg`, `logit` and `probit`. `creg` is the short name of `cregress`:
@@ -238,6 +316,19 @@ list foreign price mean_price in 1/5
 ```
 
 See the [cegen guide](commands/cegen.md) for supported functions.
+
+## Summary statistics: `csummarize`
+
+Summarize variables, as with `summarize`. `csu` is the short name:
+
+```stata
+sysuse auto, clear
+csummarize price mpg
+csu price if foreign, detail
+bysort foreign: csu price mpg
+```
+
+See the [csummarize guide](commands/csummarize.md) for options and stored results.
 
 ## Distinct values (cdistinct)
 

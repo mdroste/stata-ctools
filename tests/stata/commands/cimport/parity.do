@@ -3184,6 +3184,101 @@ capture noisily {
 if _rc test_fail "cellrange() starting in an empty column of the data area" "r(`=_rc')"
 else test_pass "cellrange() starting in an empty column of the data area"
 
+* A headerless file whose first row alone holds a marker: the marker is data
+* unless it can name a variable, as those of the last two lines can.
+foreach marker in "-" "--" "(5)" "1,234" "2020-01-02" "12:30" "5%" "#" ".." "`=uchar(189)'" "`=uchar(8212)'" "`=uchar(8364)'5" ///
+    "`=uchar(65301)'" "if" "(if)" "5if" "_n" "byte" "strL" "str5" "str05" ///
+    "N/A" "_" "1_" "5a" "x(1)" "If" "_all" "strLa" "_-1" "=A" "`=uchar(233)'" "`=uchar(20013)'" "`=uchar(181)'" "`=uchar(189)'a" {
+    file open fh using "temp/first_marker.txt", write replace
+    file write fh "7" _tab `"`marker'"' _tab "1.5" _n "8" _tab "2" _tab "3" _n "9" _tab "4" _tab "5" _n
+    file close fh
+    assert_same_import using "temp/first_marker.txt", testname(`"first row holds the marker `marker'"') importopts(delimiters(tab))
+}
+* one usable name makes the row a header; varnames() decides by itself
+file open fh using "temp/first_marker.txt", write replace
+file write fh "-" _tab "price" _tab "(5)" _n "8" _tab "2" _tab "3" _n "9" _tab "4" _tab "5" _n
+file close fh
+foreach opt in "" "varnames(1)" "varnames(nonames)" "colrange(1:1)" "colrange(3)" "rowrange(2)" {
+    assert_same_import using "temp/first_marker.txt", testname("a header with a marker beside a name `opt'") importopts(delimiters(tab) `opt')
+}
+erase "temp/first_marker.txt"
+
+* Control characters before and after a number are trimmed, also inside
+* quotes; a cell of nothing else, or one with 0x7F, is text
+local i 0
+foreach body in "1,2|3,4<26>" "<12>1,2|3,4|" "1<1>,2|<1>3,4|" "<34>1<12><34>,2|3,<34><11>4<34>|" " <11> 2.5 <31>,2|3,4|" "1,<12>|3,4|" "1<127>,2|3,4|" ".a<12>,2|3,.a|" {
+    local ++i
+    mata: st_local("body", "a,b" + char(10) + subinstr(st_local("body"), "|", char(10)))
+    foreach c in 1 11 12 26 31 34 127 {
+        mata: st_local("body", subinstr(st_local("body"), "<`c'>", char(`c')))
+    }
+    mata: cio_write_file("temp/control_number.csv", st_local("body"))
+    assert_same_import using "temp/control_number.csv", testname("control characters beside numbers, case `i'")
+}
+erase "temp/control_number.csv"
+* Lines inside a strict quoted field count for rowrange(), varnames() and
+* maxquotedrows() whatever ends them
+foreach eol in "10" "13" "13 10" {
+    mata: st_local("e", char(strtoreal(tokens("`eol'"))[1]) + (cols(tokens("`eol'")) == 2 ? char(10) : ""))
+    mata: cio_write_file("temp/quoted_lines.csv", subinstr("id,t|10," + char(34) + "a|b|c" + char(34) + "|20,x|30,y|40,z|50,w|", "|", st_local("e")))
+    foreach opt in "rowrange(5)" "rowrange(2:4)" "rowrange(7)" "rowrange(:5)" "varnames(4)" "varnames(5)" "maxquotedrows(3)" {
+        assert_same_import using "temp/quoted_lines.csv", testname("strict quoted lines ending in `eol' `opt'") importopts(bindquotes(strict) `opt')
+    }
+    capture import delimited using "temp/quoted_lines.csv", clear bindquotes(strict) maxquotedrows(2)
+    local rc_n = _rc
+    capture cimport delimited using "temp/quoted_lines.csv", clear bindquotes(strict) maxquotedrows(2)
+    if _rc == `rc_n' test_pass "strict quoted lines ending in `eol' over maxquotedrows(2)"
+    else test_fail "strict quoted lines ending in `eol' over maxquotedrows(2)" "cimport rc=`=_rc', native rc=`rc_n'"
+}
+erase "temp/quoted_lines.csv"
+* XPORT 5: trailing blank rows are observations unless they start in the
+* file's last 80 bytes (row length and rows of each file)
+foreach shape in "3 30" "7 50" "80 3" "40 5" "18 74" "100 3" "200 2" "1 200" "120 4" {
+    gettoken width rows : shape
+    local rows = trim("`rows'")
+    clear
+    set obs `rows'
+    gen str`width' s = "a" if _n == 1
+    export sasxport5 s using "temp/blank_rows.xpt", replace vallabfile(none)
+    cio_import_test using "temp/blank_rows.xpt", kind(sasxport5) name("XPORT5 trailing blank rows: `rows' rows of `width' bytes")
+}
+erase "temp/blank_rows.xpt"
+
+* dBase numbers written in other ways, as native reads them
+quietly do "tests/stata/lib/byte_files.do"
+clear
+set obs 6
+gen str4 s = "a"
+gen long x = 1234567 + _n
+export dbase using "temp/dbf_text.dbf", replace
+mata: _dbf = cio_read_file("temp/dbf_text.dbf")
+local i 0
+foreach t in 1D5 0x1F 0X10 1e2 -2d3 12.5 {
+    local ++i
+    local new = substr("`t'" + 7*" ", 1, 7)
+    mata: _dbf = subinstr(_dbf, strofreal(1234567 + `i', "%7.0f"), st_local("new"), 1)
+}
+mata: cio_write_file("temp/dbf_text.dbf", _dbf)
+cio_import_test using "temp/dbf_text.dbf", kind(dbase) name("dBase numbers: exponents and hexadecimal text")
+capture mata: mata drop _dbf
+erase "temp/dbf_text.dbf"
+
+* Delimiter detection: quotes that stay open over lines hide delimiters, and a
+* tie goes to the delimiter that led first (| separates lines)
+local q = char(34)
+local detect1 "id,note|1,`q'p|x;y;z;w|u;v;w;x`q'|2,`q'k`q'"
+local detect2 "x|a^b|1,5"
+local detect3 "a;b|c:d"
+local detect4 "a:b|a^b|c;d"
+local detect5 "1,5;3|4;5,6"
+local detect6 "1,2|a;b;c|3,4"
+local detect7 "5`q' a|1;2|3;4"
+forvalues i = 1/7 {
+    mata: cio_write_file("temp/detect.csv", subinstr(subinstr(st_local("detect`i'"), "|", char(10)), "^", "|") + char(10))
+    assert_same_import using "temp/detect.csv", testname("delimiter detection, file `i'")
+}
+erase "temp/detect.csv"
+
 noi print_summary "cimport"
 }
 

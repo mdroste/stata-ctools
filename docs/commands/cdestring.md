@@ -26,7 +26,7 @@ variables, and returns 0.
 
 ## Syntax
 
-```stata
+```text
 cdestring [varlist] [if] [in], {generate(newvarlist) | replace} ///
     [ignore("chars" [, aschars asbytes illegal]) force float percent dpcomma threads(#) verbose]
 ```
@@ -154,16 +154,7 @@ Delegating the entire call to `destring` leaves all scalars unchanged.
 
 ## Performance
 
-The README speedups come from the benchmark profile, which runs
-`cdestring number, gen(result)` on its 20-variable datasets, where `number`
-is a `str16` variable holding numbers with two decimals (see the
-[published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md#run-from-stata)).
-One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
-with 4 processors for `destring`, 12 threads for ctools, on an Apple M4 Pro:
-
-| Observations | `destring` | `cdestring` | Speedup |
-|-------------:|-----------:|------------:|--------:|
-| 1M | 0.475 s | 0.015 s | 31.7× |
-| 10M | 4.513 s | 0.140 s | 32.2× |
-| 25M | 11.211 s | 0.356 s | 31.5× |
+The [README benchmark profile](../benchmarks/readme_profile/results.md) runs
+`cdestring number, gen(result)` against `destring` on its 20-variable data,
+where `number` is a `str16` variable holding numbers with two decimals; see
+[how it is run](../performance/README.md#run-from-stata).

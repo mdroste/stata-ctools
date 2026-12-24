@@ -270,8 +270,8 @@ _cc_pair "hashed keys: string and number" 0 : `anyorder', by(code year)
 _cc_pair "hashed keys: sparse integers" 0 : `anyorder', by(sparse)
 _cc_pair "hashed keys: weights and if" 0 : `anyorder' [fw=wi] if k > 1, by(code)
 _cc_pair "sorted keys: many distinct values" 0 : `anyorder', by(odd)
-if scalar(_ccollapse_method) == 5 test_pass "many distinct keys are sorted"
-else test_fail "many distinct keys are sorted" "method `=scalar(_ccollapse_method)'"
+if scalar(_ccollapse_method) == 4 test_pass "many distinct keys are hashed"
+else test_fail "many distinct keys are hashed" "method `=scalar(_ccollapse_method)'"
 _cc_pair "sorted keys: two keys" 0 : `anyorder', by(odd code)
 _cc_pair "inexact sums in any order" 1e-9 : (mean) x (sum) tx=x (sd) sx=x sr=r, by(year)
 

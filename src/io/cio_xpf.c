@@ -77,7 +77,7 @@ int cio_export_xpf(int nvar, const char *path, int replace, char (*mapped)[301],
     readstat_error_t err = readstat_begin_writing_xport(w, fp, rows);
     if (err != READSTAT_OK)
     {
-        rc = 610;
+        rc = err == READSTAT_ERROR_MALLOC ? 909 : 610;
         goto done;
     }
     for (int j = 0; j < nsets; j++)
@@ -110,14 +110,14 @@ int cio_export_xpf(int nvar, const char *path, int replace, char (*mapped)[301],
                 (err = readstat_insert_string_value(w, label, text)) != READSTAT_OK ||
                 (err = readstat_end_row(w)) != READSTAT_OK)
             {
-                rc = 610;
+                rc = err == READSTAT_ERROR_MALLOC ? 909 : 610;
                 goto done;
             }
         }
     }
     if ((err = readstat_end_writing(w)) != READSTAT_OK)
     {
-        rc = 610;
+        rc = err == READSTAT_ERROR_MALLOC ? 909 : 610;
         goto done;
     }
     if (fclose(fp))

@@ -15,9 +15,11 @@
  * Main entry point for creghdfe command.
  *
  * Dispatches to appropriate subcommand based on args:
- *   - "hdfe_init": Initialize HDFE factors, detect singletons
- *   - "mobility_groups": Compute connected components between FEs
- *   - "full_regression": Complete regression (init + partial out + OLS + VCE)
+ *   - "full_regression": the regression (init, partial out, OLS, VCE)
+ *   - "fitstart", "fitfinish", "fitdrop": the same on another thread, while
+ *     Stata posts e(sample)
+ *   - "boot_chunk", "boot_finish", "boot_release": vce(bootstrap)
+ *   - "wild_setup", "wild_chunk", "wild_finish": wildbootstrap()
  *
  * Parameters:
  *   args - Command arguments string (subcommand name)

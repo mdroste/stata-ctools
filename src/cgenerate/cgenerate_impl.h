@@ -47,8 +47,11 @@
     (string widths, _ctools_strw).
     Locals written: __cg_done, __cg_nmiss (missing results, as generate
     counts them: before storage, including unselected rows), __cg_kind,
-    __cg_width, the step times __cg_t_groups, __cg_t_sums, __cg_t_main, and
-    __cg_lanes (the fast kernels' lane width).
+    __cg_width, and with verbose __cg_threads, __cg_lanes (the fast kernels'
+    lane width) and the seconds of each step: __cg_t_load, __cg_t_eval,
+    __cg_t_store, __cg_t_setup (the rest of the call), __cg_t_groups,
+    __cg_t_rand and __cg_t_sums (only when the statement has the step), and
+    from store __cg_t_store and __cg_t_free (freeing the kept values).
 
     License: MIT
 */
@@ -59,6 +62,12 @@
 #include "stplugin.h"
 
 ST_retcode cgenerate_main(const char *args);
+
+/* creplace's engine: replace the target (plugin variable 1, of storage type
+ * type) in place. Locals __cg_expr, __cg_if, __cg_vars, __cg_scalars,
+ * __cg_literals, __cg_bypos, __cg_in1, __cg_in2, __cg_exact as for fill;
+ * writes __cr_done, __cr_changes, __cr_missing (and __cr_partial). */
+ST_retcode cgenerate_replace(const char *type);
 
 /* Free values kept between eval and store. Idempotent. */
 void cgenerate_cleanup_state(void);

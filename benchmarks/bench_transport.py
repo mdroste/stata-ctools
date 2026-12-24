@@ -140,6 +140,8 @@ def transport_main(argv=None):
         "set linesize 255",
         f'log using "{out}/transport.log", text replace',
         f'adopath ++ "{ROOT}/build"',
+        # _ctools_strw: build/ holds only the copies inlined into the commands
+        f'adopath ++ "{ROOT}/src/ado"',
     ]
     for i, (_, binary) in enumerate(variants):
         lines.append(f'program io{i}, plugin using("{binary}")')

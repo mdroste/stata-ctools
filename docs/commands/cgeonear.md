@@ -36,7 +36,7 @@ distance form the WGS 1984 ellipsoid.
 
 ## Syntax
 
-```stata
+```text
 * nearest neighbors (geonear)
 cgeonear baseid baselat baselon using nborfile, neighbors(nborid nborlat nborlon) ///
     [wide long nearcount(#) ignoreself genstub(str) within(#) limit(#) ///
@@ -61,11 +61,11 @@ number; with no variable, `cgeonear` displays the distance and returns
 | `compat(geonear)` | Run the installed `geonear` for its identifier support, ordering and progress reports |
 | `wide` | One pair of variables per neighbor, added to the data in memory (the default) |
 | `long` | Replace the data with one observation per base and neighbor |
-| `nearcount(#)` | The `#` nearest neighbors (default 1; `0` in long form with `within()`) |
+| `nearcount(#)` | The `#` nearest neighbors (default 1). In long form, `nearcount(0)` with `within()` returns only the neighbors within that distance; without it, the nearest neighbor is returned however far it is |
 | `ignoreself` | Ignore the neighbor with the base's identifier |
 | `genstub(str)` | Wide form: name the variables `str`, `km_to_str` (default `nid`) |
 | `within(#)` | Long form: also every neighbor within `#` km (miles with `miles`) |
-| `limit(#)` | Long form: keep at most the `#` nearest neighbors per base |
+| `limit(#)` | Long form: keep at most the `#` nearest neighbors per base; not less than `nearcount()` |
 | `miles` | Distances in miles |
 | `radius(#)` | Sphere radius in km (default 6371) |
 | `ellipsoid` | WGS 1984 ellipsoid |
@@ -91,11 +91,14 @@ and `verbose`. Other calls use the compiled engine.
 | `radius(#)` | Great-circle distances on a sphere of radius `#` km |
 | `ellipsoid(#1,#2)` | Another ellipsoid: semi-major axis (m), reciprocal of the flattening |
 | `maxiter(#)` | Bound on Vincenty's iterations (default 25; undocumented in `geodist`) |
-| `threads(#)`, `verbose` | As above (with `generate()`) |
+| `threads(#)`, `verbose` | As above; without `generate()` they have no effect |
 
 ## Examples
 
-```stata
+These templates use your own files and variables; `help cgeonear` has a sequence that
+creates its data.
+
+```stata template
 * The nearest other cell tower of each tower
 use cell, clear
 cgeonear ctid ctlat ctlon using cell.dta, neighbors(ctid ctlat ctlon) ignoreself
@@ -126,7 +129,7 @@ has no coordinates, get missing values. The data are then sorted by `baseid`.
 **Long form.** The data become one observation per base location and
 neighbor, with `baseid`, `nborid` and `km_to_nborid`, sorted by `baseid`,
 distance and `nborid`. As in `geonear`, a neighbor at distance 0 (the same
-place) is always included, `within()` and `nearcount()` combine (a neighbor
+place) is always included unless `ignoreself` or `limit()` removes it, `within()` and `nearcount()` combine (a neighbor
 that meets either is kept), and `limit()` then keeps the nearest.
 
 **Ties.** Neighbors at the same distance are ranked by ascending `nborid`,
@@ -143,14 +146,16 @@ wide form merges only the dataset notes and characteristics in this way.
 **Errors.** Base and neighbor locations are checked as `geonear` checks them,
 with its messages and return codes: identifiers whose coordinates differ
 (r(459)), no location (r(459)), string coordinates (r(7)), coordinates out of
-range (r(198)), fewer neighbors than `nearcount()` needs (r(2001)). A failure
+range (r(198)), fewer neighbors in the file than `nearcount()` needs, plus one with
+`ignoreself` (r(2001)). A failure
 leaves the data as they were.
 
 ## Differences from geonear and geodist
 
 - Wide form: existing master result columns retain their values and metadata,
   as in `geonear`. Only absent result columns are added. A note and
-  `r(skipped)` list existing columns that have no fresh results.
+  `r(skipped)` list existing columns that have no fresh results. A result may not
+  have the name of `baseid` (error 110).
 - Wide form: observations of one `baseid` keep their order. Data already
   sorted by `baseid` are left in order; other data are sorted by `baseid`, and
   the sort marker is set. `geonear` leaves ties in no particular order and
@@ -173,21 +178,19 @@ leaves the data as they were.
   calculation failed. Repeated observations of one base count once. These
   diagnostics concern the compiled search. Use `compat(geonear)` for the
   original region ordering and its convergence behavior.
-- Distance form: none known. The undocumented `maxiter()` behaves as in
+- Distance form: none known on macOS and Linux; see [Accuracy](#accuracy) for
+  Windows. The undocumented `maxiter()` behaves as in
   `geodist`, including its scalar-mode report of a failure when the iteration
   converges on its last pass.
 
 ## Accuracy
 
-The nearest-neighbor form gives the same results as `geonear`, except in the
-wide-form ellipsoid case above. The distance form gives the same distances as
-`geodist`, except for a few in 10,000 that differ by one or two units in the
-last place.
+On macOS and Linux the nearest-neighbor form gives the distances of `geonear`,
+except in the wide-form ellipsoid case above, and the distance form those of
+`geodist`. On Windows a few ellipsoid distances in 10,000 can also differ by one or
+two units in the last place.
 
 ## Performance
-
-Only the three neighbor variables are read from the using file, in a frame of
-their own on Stata 16 or later.
 
 Memory: about 40 bytes per base location and 95 per neighbor location while
 the search runs (plus the text of string identifiers), 4 bytes per
@@ -195,23 +198,9 @@ observation of the master data, and the results (12 bytes per neighbor of
 each base in wide form, 16 per pair in long form).
 
 In wide form, data that are not already sorted by `baseid` are sorted after
-the search, which added about 0.3 s at 10M observations with 20 variables.
+the search, which takes extra time.
 
-The README speedups come from the benchmark profile, which runs both commands
-on its 20-variable datasets (see the
-[published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md#compare-nearest-neighbors-and-distances)):
-the nearest of `N`/200 places for every observation, and one ellipsoid
-distance per observation. Smallest time of three passes, StataNow 19.5 MP with
-4 processors for `geonear` and `geodist`, 16 threads for ctools, on a machine
-shared with other work:
-
-| Stata command | Observations | Stata | `cgeonear` | Speedup |
-|---------------|-------------:|------:|-----------:|--------:|
-| `geonear` | 1M | 37.3 s | 0.086 s | 433× |
-| `geonear` | 10M | 357 s | 0.78 s | 455× |
-| `geodist` | 1M | 1.73 s | 0.038 s | 45× |
-| `geodist` | 10M | 17.1 s | 0.27 s | 63× |
-| `geodist` | 25M | 43.7 s | 0.72 s | 61× |
-
-`geonear` is not run at 25M (it takes over ten minutes there).
+The [README benchmark profile](../benchmarks/readme_profile/results.md) runs both commands on its
+20-variable data: the nearest of `N`/200 places for every observation
+(`geonear`), and one ellipsoid distance per observation (`geodist`). See
+[how it is run](../performance/README.md#compare-nearest-neighbors-and-distances).

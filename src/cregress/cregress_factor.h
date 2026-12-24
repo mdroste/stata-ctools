@@ -48,6 +48,14 @@ int creg_layout_init(creg_layout *lay, const ST_double *const *cols, const ST_do
 void creg_layout_free(creg_layout *lay);
 
 /*
+ * Whether every level level[k] >= 0 (an integer up to CREG_FACTOR_MAXLEVEL)
+ * has a row where cols[k] equals it, k < n; pairs with a negative level are
+ * skipped. The scan stops when every level has been seen. Returns 1, 0
+ * when one has no row, -1 on allocation failure or an invalid level.
+ */
+int creg_levels_present(const ST_double *const *cols, const ST_double *level, ST_int n, ST_int N);
+
+/*
  * The layout of a design without indicators taken by level: the K columns
  * of D are model columns 0..K-1. The covariances run through the
  * structured code with it. Returns 0, or -1 on allocation failure.

@@ -32,7 +32,7 @@ typedef struct
  *
  * Writes must stay on the checked callback. The unchecked store(i, ...)
  * writes the dataset's variable i, not variable i of the plugin call's
- * varlist (shown with a probe plugin, 2026-11-27), so whenever the two
+ * varlist (shown with a probe plugin), so whenever the two
  * differ it redirects one variable's column into another; that is the
  * corruption cwinsor and cinterpolate validation once saw. It matches the
  * checked store only when the plugin was called with every variable in
@@ -59,8 +59,8 @@ enum
     IO_LONG_STRING = 2
 };
 
-/* Row tiles benefit wide fixed-string transfers, but can slow narrow/numeric
- * data. Keep the column scheduler below this conservative width/size gate. */
+/* The gate for row tiles of fixed strings where the automatic rules of
+ * ctools_data_load_ex() and the bulk store do not apply (IO_AUTO_TILES 0) */
 #define IO_MIN_TILED_VARS 4
 #define IO_MIN_TILED_STRING_BYTES 256
 #define IO_LOAD_TILE_ROWS 512
@@ -79,9 +79,9 @@ enum
  * cells. Re-measure the tile sweep before changing these thresholds. */
 #define IO_NUMERIC_TILE_MIN_VARS 128
 #define IO_NUMERIC_TILE_MIN_ROWS 50000
-/* Loads of numeric columns only take row tiles from this many columns and
- * selected rows on without being asked: one column goes row-parallel anyway
- * (sweep of 2026-11-27 in ctools_data_load_ex, from 300K rows up) */
+/* Loads take row tiles from this many columns and selected rows on without
+ * being asked: one column goes row-parallel anyway (measurements at
+ * ctools_data_load_ex(), from 300K rows up) */
 #define IO_AUTO_TILE_MIN_VARS 2
 #define IO_AUTO_TILE_MIN_ROWS 200000
 /* 1: those row-tile defaults of the loader and the bulk store; 0: the rules

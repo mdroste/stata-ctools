@@ -5,6 +5,11 @@ SAS7BDAT and catalogs, SAS XPORT5/8, SPSS SAV/ZSAV, and ESRI shapefiles; FRED
 and Haver imports run Stata's own commands. See
 [import and export formats](../IO_PARITY.md) for what's supported and how it differs from `import`.
 
+A file name without an extension gets the format's usual one: `.csv` for delimited
+text, `.parquet`, `.dbf`, `.sas7bdat`, `.sav`, `.xpt`, `.v8xpt` or `.shp`; for
+Excel, `.xls` if that file exists and `.xlsx` otherwise. `~` at the start names
+your home directory. Delimited and Excel files may also be URLs.
+
 ## Data recovery
 
 `clear` permits replacement of the data in memory. The compiled readers
@@ -43,7 +48,7 @@ and uses `strL` with `%9s`. SPSS numeric Z formats remain numeric with
 The first examples are independent templates for your own files.
 With `clear`, the imported data replace the current dataset.
 
-```stata
+```stata template
 cimport excel using "data.xls", firstrow clear
 cimport excel identifier=A note=C using "data.xlsx", clear
 cimport excel using "data.xlsx", describe
@@ -70,14 +75,15 @@ cimport parquet make price using "auto.parquet", rowrange(64:74) clear
 
 `cimport parquet` has the syntax of StataNow's `import parquet`:
 
-```stata
+```text
 cimport parquet [using] filename [, clear rowrange([start][:end]) favormemory compat(import) snapshot fast]
 cimport parquet columnlist using filename [, options]
 cimport parquet [using] filename, describe
 ```
 
-It gives the same variables, notes and errors as `import parquet` and stores
-`r(N)` and `r(k)` (`r(N_rows)` and `r(n_columns)` with `describe`). It reads
+It gives the same variables, notes and errors as `import parquet`, except for the
+text width of some [decimals](../IO_PARITY.md#parquet), and stores `r(N)` and
+`r(k)` (`r(N_rows)` and `r(n_columns)` with `describe`). It reads
 every Parquet type, row groups, data pages v1 and v2, every encoding, and
 Snappy, Gzip, Brotli, Zstandard, LZ4 and LZ4_RAW compression; nested columns
 are skipped with a note, as in Stata. Dictionary (categorical)
@@ -98,10 +104,16 @@ must still fit in memory. `favormemory` alone keeps the parallel reader.
 
 ## Excel
 
-```stata
-cimport excel [columnlist] using filename [, sheet(name) cellrange(range) firstrow clear options]
-cimport excel using filename, describe
+```text
+cimport excel [using] filename [, sheet(name) cellrange(range) firstrow clear options]
+cimport excel columnlist using filename [, sheet(name) cellrange(range) clear options]
+cimport excel [using] filename, describe
 ```
+
+A column list such as `id=A amount=C` selects and names columns. Names alone
+take the imported columns in order, starting with the first column of the data
+on the sheet or of `cellrange()`. A column list cannot be combined with
+`firstrow` or `case()`.
 
 `cimport excel` supports sheet names (`sheet("Sheet2")`; the first
 worksheet by default), cell ranges (`cellrange(A1:F100)`), `firstrow`,
@@ -141,6 +153,14 @@ the file. SAS supports catalogs and an explicit encoding. XPORT5
 reads `formats.xpf` from the transport file's directory unless `novallabels` is
 specified.
 
+As in `import sasxport8`, numbers keep the units of the file. Stata's XPORT8
+exports hold daily dates in milliseconds, so a date `d` exported from Stata
+needs `replace d = dofc(d)` after the import. Files from SAS hold days and need
+no conversion.
+
+For dBase, records marked as deleted are skipped, with a note that counts them;
+`import dbase` loads them.
+
 Long text in delimited, Excel and statistical files, and SHP binary headers,
 are stored as strL.
 
@@ -150,7 +170,7 @@ are stored as strL.
 
 ### Syntax
 
-```stata
+```text
 cimport delimited [using] filename [, options]
 cimport delimited extvarlist using filename [, options]
 ```
@@ -159,8 +179,12 @@ As in `import delimited`, an `extvarlist` renames the first variables in order a
 
 When delimiter or header detection is ambiguous, specify `delimiters()` and
 `varnames()` explicitly. Automatic detection uses sampled text and can choose a
-different interpretation than Stata for files mixing several potential separators
-or containing only reserved words in the first row. To use Stata's own
+different interpretation than Stata for files mixing several potential
+separators. The first row is a header when one of its cells can name a variable
+and the data below that cell are numbers; a marker such as `-`, `(5)` or a date
+is data, and so is a reserved word. This decision reads the first 100 data
+rows: if text first appears in a column after them, `cimport` can take the first
+line as variable names where `import delimited` takes it as data. To use Stata's own
 detection and rounding, specify `compat(import)`. This invokes
 `import delimited` with its own options, speed, recovery behavior and stored results.
 
@@ -177,7 +201,7 @@ replacement character U+FFFD survives the conversion.
 | Option | Description |
 |--------|-------------|
 | `clear` | Required by the compiled reader if any observations or variables exist, even if saved |
-| `delimiters(chars)` | Delimiters; by default detected as `import delimited` detects them (the most frequent of tab, comma, semicolon, colon and pipe outside quotes in the first 50 nonempty lines, including the header). `asstring` treats the characters as one delimiter; `collapse` treats consecutive delimiters as one |
+| `delimiters(chars)` | Delimiters; by default detected as `import delimited` detects them (the most frequent of tab, comma, semicolon, colon and pipe outside quotes in the first 50 nonempty lines, including the header). `asstring` treats the characters as one delimiter; `collapse` treats consecutive delimiters as one. Quote the characters; only `comma`, `tab`, `space` and `whitespace` go without quotes |
 
 #### Variable name options
 
@@ -192,14 +216,16 @@ replacement character U+FFFD survives the conversion.
 |--------|-------------|
 | `bindquotes(option)` | Quote handling: `loose` (default), `strict`, or `nobind` |
 | `stripquotes(default\|yes\|no)` | Control quote removal; `no` retains literal quotes |
-| `encoding(encoding)` | Automatic detection, or a Java charset name or alias as `import delimited` takes them (`latin1`, `cyrillic`, `KOI8-U`, `x-MacCyrillic`, `IBM037`, `windows-31j`...) |
+| `encoding(encoding)` | Automatic detection, or a Java charset name or alias as `import delimited` takes them (`latin1`, `cyrillic`, `KOI8-U`, `x-MacCyrillic`, `IBM037`, `windows-31j`...); `charset()` is a synonym |
 | `rowrange([start][:end])` / `colrange([start][:end])` | Select rows and columns before determining variable types. Row numbers count file lines, including headers, blank lines, and line breaks within quoted fields |
 | `maxquotedrows(#)` | Maximum lines per quoted field under `bindquotes(strict)`. The default is 20. Accepts `unlimited`. |
+| `emptylines(skip \| include)` | Ignore empty lines (default), or import each as an observation of missing values |
+| `decimalseparator(char)`, `groupseparator(char)` | Decimal point (default `.`) and thousands separator (default none) |
 | `parselocale(locale)` | Locale for reading numbers, as in `import delimited`; Java is not required |
 | `favorstrfixed` | Prefer fixed strings up to Stata's 2,045-byte limit |
 | `stringcols(numlist \| _all)` | Force selected columns to string |
-| `numericcols(numlist \| _all)` | Force selected columns to numeric |
-| `asdouble`, `asfloat` | Select numeric storage precision. Large integers mixed with fractions can require double even with `asfloat`. See [numeric storage](../IO_PARITY.md#delimited-text) |
+| `numericcols(numlist \| _all)` | Force selected columns to numeric. Hexadecimal floating-point text (`0x1p3`) and numbers with a type suffix (`1f`) become missing, where `import delimited` reads them as numbers; without this option `0x1p3` is imported as text |
+| `asdouble`, `asfloat` | Store noninteger columns as `double` or `float`; the default follows `set type`. Large integers mixed with fractions can require double even with `asfloat`. See [numeric storage](../IO_PARITY.md#delimited-text) |
 | `compat(import)` | Run Stata's `import delimited` using native options |
 
 #### Reporting options
@@ -211,9 +237,11 @@ replacement character U+FFFD survives the conversion.
 | `snapshot`, `fast` | Use a whole-dataset recovery snapshot, or skip recovery; mutually exclusive |
 | `tempdta` | Load strL-heavy data through a temporary `.dta` file (faster, but the file may be written to disk) |
 
+See `help cimport` for every option.
+
 ### Examples
 
-```stata
+```stata template
 * Import a CSV file
 cimport delimited using data.csv, clear
 
@@ -297,4 +325,5 @@ of the imported data, which is faster but may be written to disk.
 ## See also
 
 - [ctools Overview](../../README.md)
-- [cexport](cexport.md) - Fast CSV export
+- [cexport](cexport.md) - Export to the same formats
+- [csql](csql.md) - Query Parquet, CSV, JSON and `.dta` files with SQL

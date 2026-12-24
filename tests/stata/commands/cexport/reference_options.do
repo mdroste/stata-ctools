@@ -135,5 +135,16 @@ capture noisily {
 }
 if _rc test_fail "SPSS, SAS and XPORT8 date conversions at maxvar" "r(`=_rc')"
 else test_pass "SPSS, SAS and XPORT8 date conversions at maxvar"
+capture noisily {
+    sysuse auto, clear
+    foreach n in -1 257 {
+        capture cexport delimited make price using "`dir'/threads.csv", replace threads(`n')
+        assert _rc==198
+        capture cexport excel make price using "`dir'/threads.xlsx", replace threads(`n')
+        assert _rc==198
+    }
+}
+if _rc test_fail "threads() outside 1 to 256" "r(`=_rc')"
+else test_pass "threads() outside 1 to 256"
 print_summary "cexport reference options"
 global CTOOLS_TEST_COMPLETE "checks"

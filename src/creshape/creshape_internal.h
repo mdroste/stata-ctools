@@ -19,6 +19,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "ctools_types.h"
 #include "ctools_rowstage.h"
 #include "formats/ctools_dta_schema.h"
@@ -95,6 +96,8 @@ typedef struct
     size_t ni;
     int *icols; /* owned [ni] */
     int jcol;   /* wide: column of j; long: -1 */
+    int hold_col; /* e(sample), held as a variable by the ado: staged for a restore,
+                     otherwise ignored; -1 when there is none */
     char jname[CRESHAPE_NAME_BYTES];
     char *atwl; /* owned */
     size_t nstubs;
@@ -110,11 +113,23 @@ typedef struct
     perm_idx_t *order; /* owned (aligned) [nobs]: position -> row; NULL: in order */
     /* wide */
     unsigned char *first; /* owned [nobs]: 1 where a position starts a group of i */
-    int scan_unsorted;    /* the rows are not in order of (i, j) */
-    int scan_equal;       /* two neighbouring rows have the same (i, j) */
+    int scanned;          /* the two below are known from the staging */
+    int scan_unsorted;    /* the rows are not in order of i (wide: of (i, j)) */
+    int scan_equal;       /* two neighbouring rows have the same i (wide: (i, j)) */
     size_t ngroups;
     perm_idx_t *group_start; /* owned [ngroups + 1]: positions in order */
     perm_idx_t *cell;        /* owned [ngroups * nlevels]: row, or CTOOLS_ROW_NONE */
+    perm_idx_t *group_row;   /* owned [ngroups]: the row with the group's smallest j, when
+                                creshape_scan_cells() laid out the groups (order and
+                                group_start are then NULL) */
+    int scattered;           /* group_row: a group's rows are not next to each other */
+    int complete;            /* every pair once and in order: row group * nlevels + level is
+                                the cell, and none of the arrays above is set */
+    perm_idx_t *group_carry; /* owned [ngroups]: place in staged.rows2 of the group's carried
+                                (xi) values, when they were staged once per run of rows */
+    uint32_t *note;          /* owned [nobs]: CRESHAPE_NOTE_*, which say where each row's
+                                carried values are, for a restore; NULL with one part */
+    size_t chunk_rows;       /* rows per chunk of the load, with note */
 
     /* the result */
     size_t out_nobs, out_nvars;
@@ -139,6 +154,15 @@ int creshape_name_ok(const char *text);
 /* prefix + middle + suffix into a new string; NULL when out of memory. */
 char *creshape_join(const char *prefix, const char *middle, const char *suffix);
 char *creshape_strdup(const char *text);
+/* text into dst[cap], cut to fit, as snprintf(dst, cap, "%s", text) does;
+ * returns the bytes copied. */
+static inline size_t creshape_copy(char *dst, size_t cap, const char *text)
+{
+    const size_t n = strlen(text), k = n < cap ? n : cap - 1;
+    memcpy(dst, text, k);
+    dst[k] = '\0';
+    return k;
+}
 /* Split a space-separated list in place; returns the number of words and
  * sets *words (owned by the caller, pointing into list), or -1. */
 long creshape_split(char *list, char ***words);
@@ -182,11 +206,46 @@ int creshape_level_cmp(const creshape_state *st, const creshape_level *a, const 
  * when two rows have the same key. */
 int creshape_order_rows(creshape_state *st, int *unique);
 /* Wide: the j values in the data, sorted. Fills levels unless j() listed
- * them, and marks which listed values occur. Displays its own messages. */
-int creshape_wide_levels(creshape_state *st);
+ * them, and marks which listed values occur. Displays its own messages.
+ * sc and res: what the scan of the rows found (sc NULL: no rows). */
+typedef struct creshape_scan creshape_scan;
+typedef struct
+{
+    int bad;             /* bit 0: j has a missing value; bit 1: leading or trailing blanks */
+    int unsorted, equal; /* rows out of order of (i, j); two neighbours with the same pair */
+    size_t starts;       /* runs of equal i */
+    double lo, hi;       /* a single numeric i: its range */
+    int whole;           /* ... and whether every value is a whole number */
+} creshape_scan_result;
+int creshape_wide_levels(creshape_state *st, const creshape_scan *sc,
+                         const creshape_scan_result *res);
 /* Wide: groups of equal i, the row of each (group, level), and the xi
  * variables that vary within a group (*varying owned, [nxi], or NULL). */
 int creshape_wide_groups(creshape_state *st, unsigned char **varying);
+
+/* ---- creshape_scan.c ----------------------------------------------------- */
+
+/* What the scan notes for a row: i differs from the row before; its carried
+ * values are kept (they differ from the row before, or it starts a chunk);
+ * and the number of its j value */
+#define CRESHAPE_NOTE_START UINT32_C(0x80000000)
+#define CRESHAPE_NOTE_KEPT UINT32_C(0x40000000)
+#define CRESHAPE_NOTE_LEVEL UINT32_C(0x3fffffff)
+
+/* chunk_rows: ctools_rowstage_chunk_rows() of the load to come */
+creshape_scan *creshape_scan_new(creshape_state *st, size_t chunk_rows);
+void creshape_scan_free(creshape_scan *sc);
+/* The callback of ctools_rowstage_load_scan() */
+void creshape_scan_tile(void *ctx, int worker, const ctools_rowstage_tile *tile);
+/* After the load: the seams between chunks, and what the workers found */
+int creshape_scan_end(creshape_scan *sc, creshape_scan_result *res);
+/* Every distinct j value the workers met (some more than once) */
+int creshape_scan_values(const creshape_scan *sc, int (*add)(void *set, double num, const char *text),
+                         void *set);
+/* Groups, cells and the xi variables that vary, without sorting the rows;
+ * *done is 0 for unordered rows with values listed in j(), which need a sort. */
+int creshape_scan_cells(creshape_scan *sc, const creshape_scan_result *res, int *done, int *unique,
+                        unsigned char **varying);
 
 /* ---- creshape_schema.c --------------------------------------------------- */
 
@@ -198,5 +257,8 @@ int creshape_schema_write(creshape_state *st, const char *template_path, const c
 
 /* Fill the result: every variable, every observation. */
 stata_retcode creshape_store(const creshape_state *st);
+/* Write the staged observations back in their own order, bit for bit;
+ * allocates nothing. */
+stata_retcode creshape_put_back(const creshape_state *st);
 
 #endif /* CRESHAPE_INTERNAL_H */

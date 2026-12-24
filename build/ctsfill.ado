@@ -80,7 +80,7 @@ program define ctsfill, rclass
         if `threads' local threadopt threads(`threads')
         * The staged route copies every variable through the plugin, which
         * wins on long data; on wide, short data Stata's own sort (the medium
-        * route) is faster. Measured 2026-11-27, sorted or shuffled input: the
+        * route) is faster. With sorted or shuffled input the
         * two break even near 3,000 observations per variable (6 variables:
         * 18,000; 50: 180,000; 150: 450,000-900,000), and 20,000 observations
         * of 3,000 variables take 0.03 s on the medium route against 0.28 s.
@@ -469,7 +469,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

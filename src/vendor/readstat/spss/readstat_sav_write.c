@@ -958,7 +958,12 @@ static readstat_error_t sav_emit_long_string_value_labels_record(readstat_writer
             if (storage_width <= 8)
                 continue;
 
-            space_buffer = realloc(space_buffer, storage_width);
+            char *grown = realloc(space_buffer, storage_width); /* ctools */
+            if (grown == NULL) {
+                retval = READSTAT_ERROR_MALLOC;
+                goto cleanup;
+            }
+            space_buffer = grown;
             memset(space_buffer, ' ', storage_width);
 
             retval = readstat_write_bytes(writer, &name_len, sizeof(int32_t));
@@ -1293,6 +1298,12 @@ static sav_varnames_t *sav_varnames_init(readstat_writer_t *writer) {
     sav_varnames_t *varnames = calloc(writer->variables_count, sizeof(sav_varnames_t));
 
     ck_hash_table_t *table = ck_hash_table_init(writer->variables_count, 8);
+    if (varnames == NULL || table == NULL) { /* ctools */
+        free(varnames);
+        if (table)
+            ck_hash_table_free(table);
+        return NULL;
+    }
     int i, k;
     for (i=0; i<writer->variables_count; i++) {
         readstat_variable_t *r_variable = readstat_get_variable(writer, i);
@@ -1306,7 +1317,11 @@ static sav_varnames_t *sav_varnames_init(readstat_writer_t *writer) {
         if (ck_str_hash_lookup(shortname, table)) {
             snprintf(shortname, sizeof(varnames[0].shortname), "V%d_A", ((unsigned int)i+1)%100000);
         }
-        ck_str_hash_insert(shortname, r_variable, table);
+        if (!ck_str_hash_insert(shortname, r_variable, table) && shortname[0]) { /* ctools */
+            free(varnames);
+            ck_hash_table_free(table);
+            return NULL;
+        }
 
         if (r_variable->user_width <= MAX_STRING_SIZE)
             continue;
@@ -1324,6 +1339,8 @@ static readstat_error_t sav_begin_data(void *writer_ctx) {
         return READSTAT_ERROR_WRITER_NOT_INITIALIZED;
 
     sav_varnames_t *varnames = sav_varnames_init(writer);
+    if (varnames == NULL && writer->variables_count) /* ctools */
+        return READSTAT_ERROR_MALLOC;
 
     retval = sav_emit_header(writer);
     if (retval != READSTAT_OK)
@@ -1383,6 +1400,8 @@ cleanup:
         size_t row_bound = sav_compressed_row_bound(writer->row_len);
         if (writer->compression == READSTAT_COMPRESS_ROWS) {
             writer->module_ctx = readstat_malloc(row_bound);
+            if (writer->module_ctx == NULL && row_bound) /* ctools */
+                retval = READSTAT_ERROR_MALLOC;
 #if HAVE_ZLIB
         } else if (writer->compression == READSTAT_COMPRESS_BINARY) {
             writer->module_ctx = zsav_ctx_init(row_bound, writer->bytes_written);

@@ -6,7 +6,7 @@
  * restricted (WCR) or unrestricted (WCU), by the algorithm of Roodman,
  * MacKinnon, Nielsen and Webb (2019); enumeration of Rademacher sign
  * vectors; bootstrap p-values; and confidence sets by test inversion.
- * Design: docs/development/README.md, "Bootstrap for the HDFE estimators".
+ * Design: docs/development/REGRESSION.md, "Bootstrap for the HDFE estimators".
  *
  * Notation (all on the partialled data): X is N x K, w the weights, u the
  * residuals of the full fit, A = (X'WX)^-1, b the estimates. For a tested
@@ -22,7 +22,7 @@
  *     t*(b0) = (n0 + delta n1) / sqrt(D00 + 2 delta D01 + delta^2 D11),
  * so p(b0) is exact for every b0 at O(B). WCU keeps n1 = D01 = D11 = 0.
  *
- * Fixed effects (plan 5.9): on the aggregate path, the perturbed residuals
+ * Fixed effects: on the aggregate path, the perturbed residuals
  * are used as they are. That is exact when every absorbed effect is nested
  * in the bootstrap clusters, and is the fedgp(partialled) convention
  * otherwise. With projected set, the caller's project() callback partials

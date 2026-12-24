@@ -7,6 +7,13 @@ program define civreghdfe_p, rclass
     capture syntax anything [if] [in], SCore
     local was_score = !c(rc)
     if `was_score' {
+        * suest asks for stub*. No single score variable gives it the sandwich
+        * of an IV fit (it multiplies the score by X, not the projected X), so
+        * it is refused, as after ivreg2
+        if strpos("`anything'", "*") {
+            di as error "score not available for suest after civreghdfe"
+            exit 322
+        }
         _score_spec `anything', score
         local 0 `s(typlist)' `s(varlist)' `if' `in', residuals
     }

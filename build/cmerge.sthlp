@@ -28,14 +28,14 @@
 where {it:merge_type} is one of
 
 {p2colset 9 22 24 2}{...}
-{p2col :{opt 1:1}}one-to-one merge{p_end}
-{p2col :{opt m:1}}many-to-one merge{p_end}
-{p2col :{opt 1:m}}one-to-many merge{p_end}
-{p2col :{opt m:m}}match repeated keys sequentially within each key group{p_end}
+{p2col :{cmd:1:1}}one-to-one merge{p_end}
+{p2col :{cmd:m:1}}many-to-one merge{p_end}
+{p2col :{cmd:1:m}}one-to-many merge{p_end}
+{p2col :{cmd:m:m}}match repeated keys sequentially within each key group{p_end}
 
 {pstd}
-As with {cmd:merge}, {opt n} may be written for {opt m} ({opt 1:n}, {opt n:1}, {opt n:n},
-{opt n:m}, {opt m:n}).
+As with {cmd:merge}, {opt n} may be written for {opt m} ({cmd:1:n}, {cmd:n:1}, {cmd:n:n},
+{cmd:n:m}, {cmd:m:n}).
 
 {synoptset 28 tabbed}{...}
 {synopthdr}
@@ -47,20 +47,20 @@ As with {cmd:merge}, {opt n} may be written for {opt m} ({opt 1:n}, {opt n:1}, {
 {synopt:{opt nogen:erate}}do not create {cmd:_merge} variable{p_end}
 {synopt:{opt keepus:ing(varlist)}}variables to keep from using data{p_end}
 {syntab:Merge behavior}
-{synopt:{opt sorted}}assert that both datasets are sorted on key variables{p_end}
+{synopt:{opt sorted}}assert that both datasets are marked as sorted by the key variables{p_end}
 {synopt:{opt force}}allow string/numeric mismatches for non-key variables only{p_end}
-{synopt:{opt nolabel}}do not copy value labels from using data{p_end}
+{synopt:{opt nol:abel}}do not copy value labels from using data{p_end}
 {synopt:{opt nonotes}}do not copy variable notes from using data{p_end}
 {synopt:{opt update}}update missing values of same-named variables with using data{p_end}
 {synopt:{opt replace}}replace conflicting nonmissing values; requires {opt update}{p_end}
-{synopt:{opt preserve_order(#)}}preserve observation order from master dataset (0=no, 1=yes){p_end}
+{synopt:{opt preserve:_order(#)}}preserve observation order from master dataset (0=no, 1=yes){p_end}
 {syntab:Data recovery}
 {synopt:{opt snap:shot}}use {help preserve} to restore data after an error or interruption{p_end}
 {synopt:{opt fast}}skip data recovery after an error or interruption{p_end}
-{synopt:{opt tempdta}}merge {cmd:strL} data in the plugin, through a temporary file{p_end}
+{synopt:{opt temp:dta}}merge {cmd:strL} data in the plugin, through a temporary file{p_end}
 {syntab:Reporting}
 {synopt:{opt norep:ort}}do not display result summary{p_end}
-{synopt:{opt verbose}}display a timing breakdown{p_end}
+{synopt:{opt v:erbose}}display a timing breakdown{p_end}
 {synopt:{opt compat(merge)}}pass the modern merge syntax to merge{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt debug}}show the command that performs the merge (as {cmd:merge}'s undocumented option){p_end}
@@ -113,7 +113,8 @@ With an invalid match type, such as {cmd:2:2}, {cmd:cmerge} displays
 merged data. As with {help merge}, results are {opt master} (or {opt 1}),
 {opt using} (or {opt 2}), {opt match} (or {opt 3}), {opt match_update}
 (or {opt 4}), and {opt match_conflict} (or {opt 5}), with the same
-abbreviations; the last two arise only with {opt update}.
+abbreviations; the last two arise only with {opt update}. With {opt update},
+{cmd:keep(match)} keeps only code 3; {cmd:keep(3 4 5)} keeps every match.
 
 {phang}
 {opt assert(results)} specifies assertions about the match results that should
@@ -133,10 +134,11 @@ marking the source of each observation. The default name is {cmd:_merge}.
 should be kept in the merged result.
 
 {phang}
-{opt sorted} specifies that both datasets are already sorted on the key
-variables. This skips the internal sorting step and can improve performance
-for pre-sorted data. As with {help merge}, if the data are not sorted,
-{cmd:cmerge} exits with error 5.
+{opt sorted} asserts that both datasets are marked as sorted by the key
+variables, as they are after {cmd:sort} or {cmd:csort} ({helpb describe} shows
+"Sorted by"). As with {help merge}, data without that mark give error 5, even
+when they are in order. {cmd:cmerge} skips the sort of marked data even
+without this option.
 
 {phang}
 {opt force} allows incompatible string/numeric types in shared non-key variables.
@@ -169,11 +171,15 @@ nonmissing master values.
 and appends the using-only observations. The default, {cmd:preserve_order(0)},
 gives {cmd:merge}'s order. First comes one observation for each master
 observation, in key order. Then come the using-only observations and any
-further observations that a {opt 1:m} or {opt m:m} match creates for a master
-observation, also in key order. A {opt 1:1} merge without using-only
+further observations that a {cmd:1:m} or {cmd:m:m} match creates for a master
+observation, also in key order. A {cmd:1:1} merge without using-only
 observations is sorted by the keys. When an unsorted master has tied keys,
 {cmd:merge} orders the ties according to {help set sortseed}; {cmd:cmerge}
-keeps them in their existing order.
+keeps them in their existing order. When {cmd:merge} does the work (see
+{help cmerge##remarks:Remarks}), ties follow the sort seed here too, and with
+{cmd:m:m} so does which observations are paired. {opt preserve_order(1)}
+restores the master's order;
+{cmd:set sortseed} makes the ties repeatable.
 
 {phang}
 {opt noreport} suppresses the table of merge results.
@@ -206,9 +212,8 @@ leave a partially merged dataset. It cannot be combined with {opt snapshot}.
 {opt tempdta} merges data with {cmd:strL} variables in the plugin instead of
 in Stata's {cmd:merge}. The plugin writes the merged data to a temporary
 {cmd:.dta} file, as large as the merged dataset, and loads it with {cmd:use};
-the result is the same as {cmd:merge}'s. This is faster for large merges: with
-10 million master observations, it took about half as long as {cmd:merge}, but
-with 2 million it was about 10% slower. Without {cmd:strL} variables,
+the result is the same as {cmd:merge}'s. This can be much faster for large merges
+(about 10 million observations) and somewhat slower for smaller ones. Without {cmd:strL} variables,
 {opt tempdta} has no effect. If an error or interruption occurs before the
 merged data are loaded, the master data are unchanged. {opt tempdta} is
 ignored when the master data contain frame alias variables.
@@ -220,11 +225,11 @@ ignored when the master data contain frame alias variables.
 Shared numeric and fixed-width string variables are widened as needed to hold
 both inputs; a {cmd:long}/{cmd:float} combination uses {cmd:double}. New
 variables retain the using data's formats, labels, notes, and characteristics.
-If either dataset contains a {cmd:strL} variable that will be retained,
-{cmd:cmerge} passes the merge to Stata's {cmd:merge}, then restores the
-order {opt preserve_order()} asks for; {opt verbose} reports when this
-happens. With
-{opt tempdta}, the plugin merges such data itself, with the same result.
+{cmd:cmerge} passes the merge to Stata's {cmd:merge} when either dataset has a
+{cmd:strL} variable that will be retained and {opt tempdta} is not specified,
+when either has no observations, or when there are more than 32 key variables.
+It then restores the order {opt preserve_order(1)} asks for. The {opt verbose}
+breakdown gives the reason.
 
 {pstd}
 The plugin allows at most 2,147,483,647 observations in each input and in
@@ -292,17 +297,23 @@ in one do-file so the temporary datasets remain available.{p_end}
 
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Scalars}{p_end}
-{synopt:{cmd:r(N)}}number of observations after merge{p_end}
+{synopt:{cmd:r(N)}}number of observations in the result, after {opt keep()}{p_end}
 {synopt:{cmd:r(N_1)}}number of observations only in master{p_end}
 {synopt:{cmd:r(N_2)}}number of observations only in using{p_end}
-{synopt:{cmd:r(N_3)}}number of matched observations{p_end}
-{synopt:{cmd:r(N_4)}}matches with missing values updated (with {opt update}){p_end}
-{synopt:{cmd:r(N_5)}}matches with conflicting nonmissing values (with {opt update}){p_end}
+{synopt:{cmd:r(N_3)}}number of matched observations; with {opt update}, only those neither updated nor in conflict{p_end}
+{synopt:{cmd:r(N_4)}}with {opt update}, matches with missing values updated{p_end}
+{synopt:{cmd:r(N_5)}}with {opt update}, matches with conflicting nonmissing values{p_end}
 {synopt:{cmd:r(time)}}with {opt verbose}, elapsed time in seconds (the breakdown's wall clock total); missing otherwise, and when Stata's {cmd:merge} is used{p_end}
 
 {p2col 5 20 24 2: Macros}{p_end}
 {synopt:{cmd:r(using)}}name of using file{p_end}
 {synopt:{cmd:r(keyvars)}}key variable names{p_end}
+{p2colreset}{...}
+
+{pstd}
+{cmd:r(N_1)} to {cmd:r(N_5)} count the merge results before {opt keep()} drops
+any. Without {opt update}, {cmd:r(N_4)} and {cmd:r(N_5)} are absent, or 0 when
+Stata's {cmd:merge} does the work.
 
 
 {title:Author}

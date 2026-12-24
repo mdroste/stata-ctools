@@ -616,15 +616,17 @@ static ST_int read_flag_matrix(const char *name, ST_int n, ST_int *flags)
     one flag per column of the original list) onto the columns that survived
     the collinearity checks (dropped[j] != 0 marks a removed column; NULL =
     none removed). Writes the distinct 1-based positions among the surviving
-    columns to out[0..n_flag-1]. A flagged column that was dropped cannot be
-    tested (ivreg2 rejects it as well): its option code and position are
-    saved for the ado's message and 198 is returned.
+    columns to out[0..*n_test-1]. A flagged column that was dropped cannot be
+    tested: its option code and position are saved for the ado, *n_test is set
+    to 0 and the fit goes on without the test. The ado then applies ivreg2's
+    collinearity rules, which may keep the column, or stops with an error.
 */
 static ST_retcode map_test_cols(const char *name, const char *opt, ST_int opt_code,
-                                ST_int n_flag, ST_int n_orig, const ST_int *dropped,
+                                ST_int *n_test, ST_int n_orig, const ST_int *dropped,
                                 ST_int *out)
 {
     char msg[200];
+    const ST_int n_flag = *n_test;
     if (n_flag <= 0) return 0;
     ST_int *flags = (ST_int *)calloc((size_t)(n_orig > 0 ? n_orig : 1), sizeof(ST_int));
     if (!flags) {
@@ -643,13 +645,11 @@ static ST_retcode map_test_cols(const char *name, const char *opt, ST_int opt_co
         pos += keep;
         if (!flags[j]) continue;
         if (!keep) {
-            snprintf(msg, sizeof(msg),
-                     "civreghdfe: a variable in %s() was dropped as collinear or absorbed by the fixed effects\n", opt);
-            SF_error(msg);
+            *n_test = 0;
             ST_retcode save_rc = ctools_scal_save("__civreghdfe_dropped_opt", (ST_double)opt_code);
             if (!save_rc) save_rc = ctools_scal_save("__civreghdfe_dropped_col", (ST_double)(j + 1));
             free(flags);
-            return save_rc ? save_rc : 198;
+            return save_rc;
         }
         out[n++] = pos;
     }
@@ -734,8 +734,14 @@ ST_retcode civ_fwl_partial_out(ST_double *data, ST_int N, ST_int total_cols,
     /* coef = (P'WP)^-1 P'W data for every column */
     ctools_matmul_atdb(P, P, w, N, n_keep, n_keep, PtP);
     memcpy(PtP_inv, PtP, (size_t)n_keep * n_keep * sizeof(ST_double));
-    if (ctools_cholesky(PtP_inv, n_keep) != 0 ||
-        ctools_invert_from_cholesky(PtP_inv, n_keep, PtP_inv) != 0) {
+    stata_retcode inv_rc = STATA_ERR_INVALID_INPUT;
+    if (ctools_cholesky(PtP_inv, n_keep) == 0) inv_rc = ctools_invert_from_cholesky(PtP_inv, n_keep, PtP_inv);
+    if (inv_rc == STATA_ERR_MEMORY) {
+        if (report) SF_error("civreghdfe: Memory allocation failed for FWL workspace\n");
+        rc = 920;
+        goto fwl_done;
+    }
+    if (inv_rc != STATA_OK) {
         if (report) SF_error("civreghdfe: cannot partial out the partial() variables (P'WP is singular)\n");
         rc = 498;
         goto fwl_done;
@@ -968,9 +974,9 @@ static ST_retcode civ_build_extra(civ_extra_buf *b, ST_int N, ST_int K_exog_in, 
         b->ox = (ST_int *)malloc((size_t)n * sizeof(ST_int));
         if (!b->ox) rc = 920;
         else {
-            rc = map_test_cols("__civreghdfe_orthogx_flags", "orthog", 4, n, K_exog_post,
+            rc = map_test_cols("__civreghdfe_orthogx_flags", "orthog", 4, &n, K_exog_post,
                                is_collinear_x, b->ox);
-            b->n_ox = n;
+            b->n_ox = rc ? 0 : n;
         }
     }
     b->ex.S0 = b->S0;
@@ -2180,7 +2186,12 @@ static ST_retcode do_iv_regression(void)
     }
 
     if (projection.status || fwl_rc) {
-        if (projection.status && projection.status != 1) SF_error("civreghdfe: fixed-effect projection did not converge\n");
+        if (projection.status == 920)
+            SF_error("civreghdfe: memory allocation failed in the fixed-effect projection\n");
+        else if (projection.status == 498)
+            SF_error("civreghdfe: numerical breakdown in fixed-effect projection\n");
+        else if (projection.status && projection.status != 1)
+            SF_error("civreghdfe: fixed-effect projection did not converge\n");
         iv_rc = projection.status ? projection.status : fwl_rc;
         goto iv_cleanup;
     }
@@ -2769,19 +2780,20 @@ static ST_retcode do_iv_regression(void)
         if (SF_scal_use("__civreghdfe_n_endogtest", &dv) == 0 && dv > 0) n_endogtest_t = (ST_int)dv;
         if (SF_scal_use("__civreghdfe_n_redundant", &dv) == 0 && dv > 0) n_redund_t = (ST_int)dv;
     }
+    const ST_int endog_at = n_orthog_t, redund_at = n_orthog_t + n_endogtest_t;
     test_idx = (ST_int *)malloc(((size_t)n_orthog_t + n_endogtest_t + n_redund_t + 1) * sizeof(ST_int));
     ST_retcode test_rc = test_idx ? 0 : 920;
     if (test_rc) SF_error("civreghdfe: Memory allocation failed for test columns\n");
     if (!test_rc)
-        test_rc = map_test_cols("__civreghdfe_orthog_flags", "orthog", 1, n_orthog_t, K_excl_z,
+        test_rc = map_test_cols("__civreghdfe_orthog_flags", "orthog", 1, &n_orthog_t, K_excl_z,
                                 is_collinear_z ? is_collinear_z + K_exog : NULL, test_idx);
     if (!test_rc)
-        test_rc = map_test_cols("__civreghdfe_endogtest_flags", "endogtest", 2, n_endogtest_t, K_endog_orig,
-                                is_collinear_x + K_exog_orig, test_idx + n_orthog_t);
+        test_rc = map_test_cols("__civreghdfe_endogtest_flags", "endogtest", 2, &n_endogtest_t, K_endog_orig,
+                                is_collinear_x + K_exog_orig, test_idx + endog_at);
     if (!test_rc)
-        test_rc = map_test_cols("__civreghdfe_redundant_flags", "redundant", 3, n_redund_t, K_excl_z,
+        test_rc = map_test_cols("__civreghdfe_redundant_flags", "redundant", 3, &n_redund_t, K_excl_z,
                                 is_collinear_z ? is_collinear_z + K_exog : NULL,
-                                test_idx + n_orthog_t + n_endogtest_t);
+                                test_idx + redund_at);
     if (bs_retain && !test_rc) {
         bs_collin_z = (ST_int *)calloc((size_t)(K_excl_z > 0 ? K_excl_z : 1), sizeof(ST_int));
         if (!bs_collin_z) test_rc = 920;
@@ -2794,6 +2806,14 @@ static ST_retcode do_iv_regression(void)
     if (K_iv < K_total || test_rc) {
         if (!test_rc) SF_error("civreghdfe: Model is underidentified after removing collinear variables\n");
         iv_rc = test_rc ? test_rc : 481;
+        goto iv_cleanup;
+    }
+
+    /* Without absorbed effects, ivreg2 needs more observations (the integer
+       part of N) than instruments, the constant included */
+    if (G == 0 && floor(N_eff) <= (ST_double)K_iv) {
+        SF_error("civreghdfe: no more observations than instruments (constant included)\n");
+        iv_rc = 2001;
         goto iv_cleanup;
     }
 
@@ -2881,8 +2901,8 @@ static ST_retcode do_iv_regression(void)
 
     civreghdfe_test_cols test_cols = {
         test_idx, n_orthog_t,
-        test_idx + n_orthog_t, n_endogtest_t,
-        test_idx + n_orthog_t + n_endogtest_t, n_redund_t,
+        test_idx + endog_at, n_endogtest_t,
+        test_idx + redund_at, n_redund_t,
         NULL, 0
     };
 
@@ -3306,7 +3326,7 @@ static ST_retcode do_iv_regression(void)
     iv_rc = civreghdfe_post_results(&result);
     if (iv_rc) goto iv_cleanup;
 
-    /* vce(bootstrap): keep the model for the replicates (plan 9.3) */
+    /* vce(bootstrap): keep the model for the replicates */
     if (bs_retain) {
         const ST_int K_b = K_exog_orig + K_endog_orig;
         bs_b = (ST_double *)calloc((size_t)(K_b > 0 ? K_b : 1), sizeof(ST_double));

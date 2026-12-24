@@ -18,7 +18,7 @@ observations stay in their original order.
 
 ## Syntax
 
-```stata
+```text
 cinterpolate yvar xvar [if] [in], generate(newvar) ///
     [by(varlist) epolate cubic compat(cipolate) threads(#) verbose]
 ```
@@ -34,7 +34,7 @@ place if the data are sorted. Combining the two gives error 190.
 | `by(varlist)` | Interpolate separately within groups. Group variables may be numeric, string or `strL` (including long and binary values); missing values form groups of their own, with `.`, `.a`, `.b`, … each a separate group |
 | `epolate` | Also extrapolate at both ends, along the line through the nearest two distinct known x values |
 | `cubic` | Local cubic interpolation through the two nearest distinct known x values on each side of a gap. Not allowed with `epolate` |
-| `compat(cipolate)` | With `cubic`, use the installed command's anchor selection, storage type, and rounding |
+| `compat(cipolate)` | Run the installed `cipolate`, for its choice of points, storage type and rounding. Requires `cubic` (error 198); `threads()` and `verbose` have no effect |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results |
 
@@ -96,18 +96,9 @@ before deleting them.
 
 ## Performance
 
-Seconds from the README benchmark profile (the profile's 20-variable data;
-StataNow/MP 19.5 with 4 processors on an Apple M4 Pro, 12 ctools threads; one
-timed pass after an untimed warm-up of the ctools command):
-
-| Observations | `ipolate` | `cinterpolate` | Speedup | `cipolate` | `cinterpolate, cubic` | Speedup |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1,000,000 | 1.202 | 0.017 | 71× | 0.907 | 0.017 | 53× |
-| 10,000,000 | 12.208 | 0.146 | 84× | 9.918 | 0.144 | 69× |
-| 25,000,000 | 32.577 | 0.383 | 85× | 26.530 | 0.380 | 70× |
-
-See the [published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md).
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times linear interpolation
+within firms against `ipolate`, and `cubic` against `cipolate`, on its
+20-variable data; see [how it is run](../performance/README.md#run-from-stata).
 
 ## Explicit reference behavior
 

@@ -152,7 +152,7 @@ static inline ST_int count_le(const ST_double *s, ST_int n, ST_double v)
 }
 
 /* Bin of xi for cutpoints cut[0..nq]: the first bin whose upper cutpoint is
- * >= xi, as assign_bins() assigns it (0 = missing). The cutpoints are sorted,
+ * >= xi, so ties go to the lower bin, as in binscatter (0 = missing). The cutpoints are sorted,
  * so that bin is one more than the number of cut[1..nq-1] below xi. */
 static inline ST_int bin_of(ST_double xi, const ST_double *cut, ST_int nq)
 {
@@ -1164,43 +1164,3 @@ ST_retcode compute_quantile_cutpoints(
     return CBINSCATTER_OK;
 }
 
-void assign_bins(
-    const ST_double *x,
-    ST_int N,
-    const ST_double *cutpoints,
-    ST_int nquantiles,
-    ST_int *bin_ids
-) {
-    ST_int i;
-
-    for (i = 0; i < N; i++) {
-        if (SF_is_missing(x[i])) {
-            bin_ids[i] = 0;
-        } else {
-            /* Binary search for bin */
-            ST_int lo = 1, hi = nquantiles;
-            ST_double xi = x[i];
-
-            /* Quick bounds check */
-            if (xi <= cutpoints[1]) {
-                bin_ids[i] = 1;
-                continue;
-            }
-            if (xi > cutpoints[nquantiles - 1]) {
-                bin_ids[i] = nquantiles;
-                continue;
-            }
-
-            /* Binary search */
-            while (lo < hi) {
-                ST_int mid = (lo + hi) / 2;
-                if (xi > cutpoints[mid]) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            bin_ids[i] = lo;
-        }
-    }
-}

@@ -5,7 +5,7 @@ if "`__workload'" == "" {
 }
 
 if "`__workload'" == "csort_performance" {
-/* Focused csort benchmark; prepare_csort_performance.py supplies frozen builds.
+/* Focused csort benchmark; `bench.py sort` supplies frozen builds.
    Each case starts from deterministic, unmarked data. Native stable sorting,
    reloads, warmups, and exact whole-dataset comparisons are outside timing. */
 args buildpath label outdir cases threads reps datadir keepdata
@@ -188,6 +188,100 @@ foreach W in 64 128 256 512 1024 2048 {
             _hold_time
             set niceness `nice'
             di "HOLD_REGROW N=`N' W=`w' rep=`r' t=" %8.4f r(t)
+        }
+    }
+}
+exit
+}
+
+if "`__workload'" == "csort_integer_range" {
+/* The key range up to which ctools_sort_counting.c counts: csort of 1M shuffled
+   rows by integer keys of growing range, as auto chooses and by radix sort
+   (lsd). auto should be the faster or equal one in every row; where it is not,
+   the factor in counting_range_worth() does not fit the machine. Prints
+   CSORT_RANGE lines (milliseconds, medians of nine calls). Run:
+   python3 benchmarks/bench.py do csort_integer_range --output temp/csort_range */
+clear all
+set more off
+set linesize 255
+adopath ++ "build"
+set seed 77
+quietly set obs 1000000
+quietly gen long key = .
+quietly gen double x = rnormal()
+tempfile base
+foreach range in 1000 10000 100000 300000 1000000 {
+    quietly replace key = ceil(runiform() * `range')
+    quietly save `base', replace
+    foreach algorithm in auto lsd {
+        local times
+        forvalues r = 0/9 {
+            quietly use `base', clear
+            timer clear 1
+            timer on 1
+            quietly csort key, algorithm(`algorithm')
+            timer off 1
+            quietly timer list 1
+            if `r' local times `times' `=1000 * r(t1)'
+        }
+        mata: st_local("median", strofreal(sort(strtoreal(tokens(st_local("times")))', 1)[5], "%9.1f"))
+        di "CSORT_RANGE range=`range' algorithm=`algorithm' ms=`median'"
+    }
+}
+exit
+}
+
+if "`__workload'" == "csort_esample" {
+/* What csort.ado weighs when it carries e(sample), in Stata alone (no plugin),
+   at 4 numeric variables: _estimates hold and unhold with and without the copy
+   option, and Mata's first st_nvar() and order (crangejoin) after a variable
+   was created behind the hidden e(sample) column. Prints ESAMPLE lines (milliseconds, three
+   repetitions). Run: stata -b do benchmarks/sorting.do csort_esample */
+clear all
+set more off
+set linesize 255
+capture program drop _es_time
+program define _es_time
+    args label
+    timer off 1
+    quietly timer list 1
+    di "ESAMPLE N=" _N " `label' ms=" %8.1f 1000 * r(t1)
+    timer clear 1
+    timer on 1
+end
+foreach N in 1000000 10000000 {
+    clear
+    quietly set obs `N'
+    quietly gen double x = mod(_n, 1009)
+    quietly gen long id = _n
+    quietly gen float y = id
+    quietly gen double u = mod(_n, 997)
+    forvalues r = 1/3 {
+        quietly regress y u
+        foreach copy in "copy" "restore" {
+            timer clear 1
+            timer on 1
+            _estimates hold h, `copy' varname(held)
+            _es_time "hold, `copy'"
+            _estimates unhold h
+            _es_time "unhold after `copy'"
+        }
+        quietly gen byte later = 1
+        timer clear 1
+        timer on 1
+        mata: (void) st_nvar()
+        _es_time "st_nvar() after generate"
+        drop later
+        foreach k in 1 4 {
+            quietly regress y u
+            forvalues j = 1/`k' {
+                quietly gen double later`j' = 1
+            }
+            timer clear 1
+            timer on 1
+            order x id y u later*
+            _es_time "order after generate of `k'"
+            drop later*
         }
     }
 }

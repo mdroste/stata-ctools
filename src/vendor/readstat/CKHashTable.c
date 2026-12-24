@@ -229,8 +229,13 @@ int ck_str_n_hash_insert(const char *key, size_t keylen, const void *value, ck_h
         if (entry->key_length == 0) {
             table->count++;
             while (table->keys_used + keylen > table->keys_capacity) {
+                char *grown = realloc(table->keys, 2 * table->keys_capacity); /* ctools */
+                if (grown == NULL) {
+                    table->count--;
+                    return 0;
+                }
+                table->keys = grown;
                 table->keys_capacity *= 2;
-                table->keys = realloc(table->keys, table->keys_capacity);
             }
             memcpy(table->keys + table->keys_used, key, keylen);
             entry->key_offset = table->keys_used;
@@ -291,6 +296,7 @@ int ck_hash_table_grow(ck_hash_table_t *table) {
     uint64_t old_capacity = table->capacity;
     uint64_t new_capacity = 2 * table->capacity;
     if ((table->entries = calloc(new_capacity, sizeof(ck_hash_entry_t))) == NULL) {
+        table->entries = old_entries; /* ctools */
         return -1;
     }
     table->capacity = new_capacity;

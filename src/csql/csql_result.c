@@ -456,13 +456,15 @@ static int numeric_stype(ctools_dta_type t)
     return t != CTOOLS_DTA_STR && t != CTOOLS_DTA_STRL;
 }
 
+/* As dta_format_ok() in formats/ctools_dta.c */
 static int format_ok(const char *f, int string)
 {
     size_t n = strlen(f);
     if (n < 2 || n > 56 || f[0] != '%') return 0;
     for (size_t i = 0; i < n; i++)
         if ((unsigned char)f[i] < 0x20 || (unsigned char)f[i] > 0x7e) return 0;
-    return string ? f[n - 1] == 's' : f[n - 1] != 's';
+    const char kind = f[1] == '-' ? f[2] : f[1];
+    return string ? f[n - 1] == 's' && kind != 't' : f[n - 1] != 's' || kind == 't';
 }
 
 static int fmt_kind(const char *f, const char *code)
@@ -490,13 +492,13 @@ static void label_copy(char *dst, const char *src)
     dst[o] = '\0';
 }
 
-/* Labels and formats from the first source read that has the variable. */
-static void inherit(csql_ctx *ctx, res_col *c, int labels, const csql_source **label_src)
+/* The first source read that has the column's variable, and the variable
+ * (NULL: none has it). */
+static const csql_meta_var *source_var(const csql_ctx *ctx, const res_col *c, const csql_source **src)
 {
     const csql_source *best = NULL;
     const csql_meta_var *bv = NULL;
     const char *want = c->orig ? c->orig : c->name;
-    *label_src = NULL;
     /* the column as SQL named it; an exact match first, then one that
      * differs only in case (SELECT PRICE reads price) */
     for (int pass = 0; pass < 2 && !bv; pass++)
@@ -510,6 +512,43 @@ static void inherit(csql_ctx *ctx, res_col *c, int labels, const csql_source **l
                         break;
                     }
             }
+    *src = best;
+    return bv;
+}
+
+/* The period a DATE column is stored as: a DATE named like a %tm (%tq, %th,
+ * %tw) source is that period; 0 for a day. */
+static char source_period(const csql_ctx *ctx, const res_col *c)
+{
+    const csql_source *src;
+    if (c->kind != K_DATE || !ctx->datetime) return 0;
+    const csql_meta_var *bv = source_var(ctx, c, &src);
+    if (!bv || bv->type == CTOOLS_DTA_CODE_STRL || bv->type <= CSQL_STR_MAX || !format_ok(bv->format, 0)) return 0;
+    return csql_period_format(bv->format);
+}
+
+/* The display format of a string column from its source variable's. The
+ * source's own format is kept while it is as wide as the strings need;
+ * Stata's default for its width ([-]max(9, width)s) becomes the default for
+ * the width of the result, as compress and recast do. A width not known yet
+ * (Parquet metadata) is 0. */
+static void inherit_string_format(res_col *c, const csql_meta_var *v)
+{
+    const char *f = v->format, *digits = f + 1 + (f[1] == '-' || f[1] == '~');
+    int src = v->type <= CSQL_STR_MAX ? v->type : 0, wide = atoi(digits);
+    if (format_ok(f, 1) && (f[1] == '~' || wide != (src < 9 ? 9 : src)) &&
+        (c->width <= src || wide >= c->width))
+        snprintf(c->format, sizeof(c->format), "%s", f);
+    else if (f[1] == '-')
+        snprintf(c->format, sizeof(c->format), "%%-%ds", c->width < 9 ? 9 : c->width);
+}
+
+/* Labels and formats from the first source read that has the variable. */
+static void inherit(csql_ctx *ctx, res_col *c, int labels, const csql_source **label_src)
+{
+    const csql_source *best;
+    const csql_meta_var *bv = source_var(ctx, c, &best);
+    *label_src = NULL;
     if (bv) {
         int src_string = bv->type == CTOOLS_DTA_CODE_STRL || bv->type <= CSQL_STR_MAX;
         int dst_string = !numeric_stype(c->stype);
@@ -538,8 +577,7 @@ static void inherit(csql_ctx *ctx, res_col *c, int labels, const csql_source **l
             }
             if (copy) snprintf(c->format, sizeof(c->format), "%s", bv->format);
         }
-        if (src_string && dst_string && bv->format[1] == '-' && c->stype == CTOOLS_DTA_STR)
-            snprintf(c->format, sizeof(c->format), "%%-%ds", c->width < 9 ? 9 : c->width);
+        if (src_string && dst_string && c->stype == CTOOLS_DTA_STR) inherit_string_format(c, bv);
         if (labels && bv->vlabel[0] && !dst_string && c->kind != K_ENUM && c->kind != K_DATE &&
             c->kind != K_TS && c->kind != K_TIME &&
             (c->stype == CTOOLS_DTA_BYTE || c->stype == CTOOLS_DTA_INT || c->stype == CTOOLS_DTA_LONG) &&
@@ -902,6 +940,7 @@ static int display_rows(res_col *cols, size_t ncols, const res_rows *r, uint64_t
             if (!numeric) pad(&b, width[j] - w);
         }
         csql_buf_str(&b, "\n");
+        if (!b.p) break;
         SF_display(b.p);
         b.len = 0;
         csql_buf_str(&b, "{txt}");
@@ -913,6 +952,7 @@ static int display_rows(res_col *cols, size_t ncols, const res_rows *r, uint64_t
             csql_buf_str(&b, rule);
         }
         csql_buf_str(&b, "\n");
+        if (!b.p) break;
         SF_display(b.p);
         for (uint64_t k = 0; k < shown; k++) {
             b.len = 0;
@@ -930,12 +970,14 @@ static int display_rows(res_col *cols, size_t ncols, const res_rows *r, uint64_t
                 if (!right[(size_t)k * ncols + j]) pad(&b, width[j] - w);
             }
             csql_buf_str(&b, "\n");
+            if (!b.p) break;
             SF_display(b.p);
         }
+        if (!b.p) break;
         SF_display("\n");
         j0 = j1;
     }
-    b.len = 0;
+    const int rc = b.failed ? 920 : 0;
     char foot[160];
     if (shown < total)
         snprintf(foot, sizeof(foot), "{txt}(%llu rows, %zu columns; first %llu shown)\n",
@@ -943,10 +985,10 @@ static int display_rows(res_col *cols, size_t ncols, const res_rows *r, uint64_t
     else
         snprintf(foot, sizeof(foot), "{txt}(%llu row%s, %zu column%s)\n", (unsigned long long)total,
                  total == 1 ? "" : "s", ncols, ncols == 1 ? "" : "s");
-    SF_display(foot);
+    if (!rc) SF_display(foot);
     csql_buf_free(&b);
     free(width), free(cells), free(right);
-    return 0;
+    return rc;
 }
 
 /* ------------------------------------------------------------ description */
@@ -987,8 +1029,9 @@ static const csql_source *first_source(const csql_ctx *ctx)
 }
 
 /* The query text for the csql_query characteristic: at most 67,783 bytes
- * (Stata's limit), cut at a character. Allocated; NULL without a query. */
-static char *query_char_text(const csql_ctx *ctx)
+ * (Stata's limit), cut at a character. Allocated; NULL without a query, and
+ * with *rc 920 when memory runs out. */
+static char *query_char_text(const csql_ctx *ctx, int *rc)
 {
     if (!ctx->query_text || !ctx->query_len) return NULL;
     size_t n = ctx->query_len;
@@ -997,7 +1040,10 @@ static char *query_char_text(const csql_ctx *ctx)
         while (n && ((unsigned char)ctx->query_text[n] & 0xC0) == 0x80) n--;
     }
     char *t = malloc(n + 1);
-    if (!t) return NULL;
+    if (!t) {
+        *rc = 920;
+        return NULL;
+    }
     memcpy(t, ctx->query_text, n);
     t[n] = '\0';
     return t;
@@ -1045,10 +1091,11 @@ static void number_text(double v, char *buf, size_t cap)
     }
 }
 
-static void save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk chunk)
+static int save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk chunk)
 {
     csql_buf names = {0}, kinds = {0};
     char mname[48], text[64];
+    int rc = 0;
     size_t n = ncols < CSQL_FIRSTROW_MAX ? ncols : CSQL_FIRSTROW_MAX;
     for (size_t j = 0; j < n; j++) {
         const res_col *c = &cols[j];
@@ -1077,6 +1124,8 @@ static void save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk 
                 t[len] = '\0';
                 SF_macro_save(mname, t);
                 free(t);
+            } else {
+                rc = 920;
             }
         } else {
             double v = csql_missing();
@@ -1115,8 +1164,10 @@ static void save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk 
     }
     SF_macro_save("_csql_vnames", names.p ? names.p : "");
     SF_macro_save("_csql_vkinds", kinds.p ? kinds.p : "");
+    if (names.failed || kinds.failed) rc = 920;
     csql_buf_free(&names);
     csql_buf_free(&kinds);
+    return rc;
 }
 
 /* ------------------------------------------------------------ matrix */
@@ -1878,6 +1929,19 @@ static void cols_free(res_col *cols, size_t n)
     free(cols);
 }
 
+/* The first row of a materialized result, for scalar(), local() and r();
+ * 0 or 920. */
+static int first_row_of(duckdb_result *res, const csql_out_opts *opts, const res_col *cols, size_t ncols,
+                        uint64_t total)
+{
+    if (!total || (!opts->firstrow && total != 1)) return 0;
+    duckdb_data_chunk c0 = DK(result_get_chunk)(*res, 0);
+    if (!c0) return 920;
+    int rc = save_first_row(cols, ncols, c0);
+    DK(destroy_data_chunk)(&c0);
+    return rc;
+}
+
 int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const csql_out_opts *opts,
                        int64_t *nrows_out, int64_t *ncols_out)
 {
@@ -1911,6 +1975,9 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         }
     }
     free(names);
+    /* before any output: scalar(), local(), r() and matrix() return the
+     * values the variables would hold */
+    for (size_t j = 0; j < ncols; j++) cols[j].period = source_period(ctx, &cols[j]);
 
     /* rows */
     uint64_t limit = opts->mode == CSQL_OUT_DISPLAY ? (uint64_t)(opts->rows > 0 ? opts->rows : 0) : UINT64_MAX;
@@ -1939,7 +2006,7 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         } else if ((rc = rows_push(&rows, chunk, n)) != 0) {
             DK(destroy_data_chunk)(&chunk);
         }
-        if (!rc && csql_break_requested(ctx)) {
+        if (!rc && !ctx->no_cancel && csql_break_requested(ctx)) {
             atomic_store(&ctx->cancelled, 1);
             DK(interrupt)(ctx->con);
             rc = 1;
@@ -1956,7 +2023,7 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
 
     if (!rc && (opts->firstrow || total == 1) && rows.nchunks && !random &&
         (opts->mode == CSQL_OUT_DISPLAY || opts->mode == CSQL_OUT_MATRIX))
-        save_first_row(cols, ncols, rows.chunks[0]);
+        rc = save_first_row(cols, ncols, rows.chunks[0]);
     if (!rc && opts->mode == CSQL_OUT_MATRIX) {
         rc = write_matrix(ctx, cols, ncols, &rows, opts);
     } else if (!rc && opts->mode == CSQL_OUT_DISPLAY) {
@@ -2018,23 +2085,18 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         }
         free(part);
         double t_stats = ctools_timer_seconds();
-        if (!rc && (opts->firstrow || total == 1) && total && rows.nchunks) {
-            duckdb_data_chunk c0 = DK(result_get_chunk)(*res, 0);
-            if (c0) {
-                save_first_row(cols, ncols, c0);
-                DK(destroy_data_chunk)(&c0);
-            }
-        }
-
+        /* a store first settles the periods: the variables stored into say */
         if (opts->mode == CSQL_OUT_STORE) {
             if (!rc && !random) rc = 198;
             if (!rc) rc = store_plan(ctx, res, opts, cols, ncols, rows.nchunks, total);
+            if (!rc) rc = first_row_of(res, opts, cols, ncols, total);
             if (ctx->verbose && !rc) {
                 ctx->t_fetch += t_fetch - t0;
                 ctx->t_types += ctools_timer_seconds() - t_fetch;
             }
             goto store_done;
         }
+        if (!rc) rc = first_row_of(res, opts, cols, ncols, total);
 
         /* the dataset's description */
         ctools_dta_column *dcols = calloc(ncols ? ncols : 1, sizeof(*dcols));
@@ -2142,7 +2204,7 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
             spec.producer = &pr;
             /* the description beyond the variables, and csql's provenance */
             char_list chl = {0};
-            char *qtext = query_char_text(ctx);
+            char *qtext = query_char_text(ctx, &rc);
             char version[96];
             snprintf(version, sizeof(version), "DuckDB %s", csql_db.version);
             const csql_source *first = opts->labels ? first_source(ctx) : NULL;
@@ -2353,10 +2415,10 @@ int csql_parquet_kv(csql_ctx *ctx, duckdb_prepared_statement stmt, int labels, c
      * variable's, grouped by owner */
     if (!rc) {
         char_list chl = {0};
-        char *qtext = query_char_text(ctx);
+        char *qtext = query_char_text(ctx, &rc);
         char version[96];
         snprintf(version, sizeof(version), "DuckDB %s", csql_db.version);
-        rc = result_chars(ctx, cols, n, labels, &chl, qtext, version);
+        rc = rc ? rc : result_chars(ctx, cols, n, labels, &chl, qtext, version);
         rc = rc ? rc : csql_buf_str(&chars, "{");
         int first_owner = 1;
         for (size_t i = 0; !rc && i < chl.n; i++) {

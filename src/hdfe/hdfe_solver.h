@@ -56,9 +56,10 @@ int hdfe_levels_grouped(const ST_int *levels, ST_int N);
  * 920 for allocation failure, 498 for numerical breakdown, or 430 for nonconvergence),
  * convergence flag, and maximum iterations used across columns.
  *
- * Two or more categorical effects (no slopes) are solved for their
- * coefficients (hdfe_coef.h), unless S->maxiter is below
- * HDFE_COEF_MIN_MAXITER. Everything else, and every call of
+ * Two to HDFE_COEF_MAX_EFFECTS categorical effects are solved for their
+ * coefficients (hdfe_coef.h), and so are heterogeneous slopes in larger
+ * samples that also absorb an intercept (hdfe_coef_slope.inc), unless
+ * S->maxiter is below HDFE_COEF_MIN_MAXITER. Everything else, and every call of
  * partial_out_columns_options(), runs the iteration on the rows: conjugate
  * gradients on the symmetric Kaczmarz sweep, reghdfe's default.
  * ======================================================================== */

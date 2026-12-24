@@ -19,8 +19,13 @@
 #include <stdint.h>
 #include "stplugin.h"
 #include "ctools_data.h"
+#include "ctools_condition.h"
 
 #define CCOLLAPSE_MODULE "ccollapse"
+
+
+/* No row / no group */
+#define CC_NONE UINT32_MAX
 
 /* Statistics, as collapse names them. CC_STAT_PCTILE carries its percentile
  * (1..99) in cc_target.pct; median is p50. */
@@ -149,6 +154,67 @@ stata_retcode cc_compute_quantiles(const cc_job *job);
 */
 stata_retcode cc_compute_overlapped(const cc_job *job, int *done);
 
+/*
+    One pass over Stata's rows for whole-number keys (ccollapse_stream.c).
+
+    cc_stream() reads the by() variables 1 .. nby, the sources after them, the
+    weight after those and the marker, the last plugin variable, itself.
+    *res: done = 0 when the job is not of this kind or the guess of the key
+    box failed (the general path then does everything); else rc is 0, 401,
+    402 or 2000 as in cc_apply_sample, and with 0 out holds the collapsed
+    dataset.
+*/
+typedef struct
+{
+    size_t nby, nsources, ntargets;
+    const cc_target *targets;
+    cc_wtype wtype;
+    int marker, cw, threads;
+    const int *widths; /* [nby + nsources] string widths, 0 unknown; or NULL */
+    const ctools_condition *cond; /* the if condition, or NULL */
+} cc_stream_spec;
+
+typedef struct
+{
+    int done, rc;
+    int hashed;  /* the keys went through the dictionary */
+    size_t nobs, ngroups;
+    stata_data out;
+    double load, group, stats; /* seconds */
+} cc_stream_result;
+
+stata_retcode cc_stream(const cc_stream_spec *spec, cc_stream_result *res);
+
+/* The rows as the pass leaves them. Part p of chunk c is at places
+ * c * chunk + off[c * (np + 1) + p] up to the next part's; code is the row's
+ * group within its part. */
+typedef struct
+{
+    const uint16_t *off;
+    size_t nchunks, np, chunk;
+    const uint32_t *code;
+    double *const *val; /* [nsources] */
+    const double *w;    /* NULL when unweighted */
+} cc_parts_view;
+
+/* The passes over a source's values that its targets need, or
+ * CC_PASSES_PERCENTILE when one of them is a percentile */
+#define CC_PASSES_PERCENTILE 99
+int cc_source_passes(const cc_stream_spec *spec, size_t source);
+
+/* Every statistic of one source in the groups of one part, on the calling
+ * thread. The part's group g goes to values[t][to[g]] (nowhere when to[g] is
+ * CC_NONE: a cell without rows), or to values[t][at + g] when to is NULL;
+ * percent gets the group's weight, which cc_finish_percent() turns into the
+ * percentage. */
+stata_retcode cc_part_source(const cc_stream_spec *spec, const cc_parts_view *view, size_t part,
+                             size_t source, size_t groups, size_t at, const uint32_t *to,
+                             double *const *values);
+void cc_finish_percent(const cc_stream_spec *spec, double *const *values, size_t ngroups);
+stata_retcode cc_part_quantiles(const cc_stream_spec *spec, const cc_parts_view *view, size_t part,
+                                size_t source, size_t groups, size_t at, const uint32_t *to,
+                                size_t rows, double *const *values);
+
 /* 1 for CC_STAT_PCTILE and CC_STAT_IQR */
 static inline int cc_stat_is_quantile(cc_stat stat)
 {
@@ -162,7 +228,5 @@ static inline double cc_storable(double value, double missval)
     return value < missval && value >= -1.7976931348623157e308 ? value : missval;
 }
 
-/* No row / no group */
-#define CC_NONE UINT32_MAX
 
 #endif /* CCOLLAPSE_INTERNAL_H */

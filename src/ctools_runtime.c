@@ -88,7 +88,6 @@ void ctools_verbose(const char *module, int verbose, const char *fmt, ...)
     #define CTOOLS_TIMER_POSIX 1
     #include <time.h>
 #else
-    #define CTOOLS_TIMER_FALLBACK 1
     #include <sys/time.h>
 #endif
 
@@ -184,7 +183,11 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
     if (!cmd) { ctools_command_reset(); return 198; }
     switch (cmd->owner) {
     case CTOOLS_CMD_CMERGE:
-        if (!strcmp(op, "load_using")) next_phase = 1;
+        /* describe keeps the using file's description for load_using */
+        if (!strcmp(op, "describe")) next_phase = 4;
+        else if (!strcmp(op, "load_using")) { next_phase = 1; if (phase == 4) preserve = 1; }
+        /* stream writes a master that stays in place; tail or plan may follow */
+        else if (!strcmp(op, "stream") || !strcmp(op, "tail")) { required = 1; next_phase = 1; }
         else if (!strcmp(op, "plan")) { required = 1; next_phase = 2; }
         /* execute keeps the undo copy until rollback or commit ends the merge */
         else if (!strcmp(op, "execute")) { required = 2; next_phase = 3; }
@@ -347,6 +350,11 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
         if (!strcmp(op, "plan")) next_phase = 1;
         else if (!strcmp(op, "rows")) { required = 1; next_phase = 1; }
         else if (!strcmp(op, "store")) required = 1;
+        break;
+    case CTOOLS_CMD_CSUMMARIZE:
+        /* run keeps the results its matrix had no room for; fetch reads them */
+        if (!strcmp(op, "run")) next_phase = 1;
+        else if (!strcmp(op, "fetch")) { required = 1; next_phase = 1; }
         break;
     case CTOOLS_CMD_CFUZZYJOIN:
         /* a weights file stays for the master or column call after it; the

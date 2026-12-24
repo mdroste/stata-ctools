@@ -1127,8 +1127,11 @@ ST_retcode civreghdfe_compute_dwh_test(
                         XaXa_vv[j * K_endog + i] = XaXa_inv[(K_total + j) * K_aug + (K_total + i)];
                     }
                 }
-                if (ctools_cholesky(XaXa_vv, K_endog) == 0 &&
-                    ctools_invert_from_cholesky(XaXa_vv, K_endog, vv_inv) == STATA_OK) {
+                stata_retcode vv_rc = STATA_ERR_INVALID_INPUT;
+                if (ctools_cholesky(XaXa_vv, K_endog) == 0)
+                    vv_rc = ctools_invert_from_cholesky(XaXa_vv, K_endog, vv_inv);
+                if (vv_rc == STATA_ERR_MEMORY) trc = 920;
+                if (vv_rc == STATA_OK) {
                     ST_double quad = 0.0;
                     for (j = 0; j < K_endog; j++) {
                         ST_double sum = 0.0;

@@ -1176,7 +1176,12 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
 
     /* Use Cholesky solve */
     if (ctools_cholesky(XkX_copy, K_total) != 0) {
-        if (report) SF_error("civreghdfe: XkX matrix is singular\n");
+        if (report) {
+            if (est_method == 3 && kclass > 1.0)
+                SF_error("civreghdfe: kclass() is too large: X'(I - k M_Z)X is not positive definite\n");
+            else
+                SF_error("civreghdfe: XkX matrix is singular\n");
+        }
         est_rc = 198;
         goto est_cleanup;
     }
@@ -1518,14 +1523,16 @@ est_cleanup:
     posts also with a non-iid S; the given W0 with wmatrix() (also for
     two-step GMM, as ivreg2 posts it); otherwise (GMM2S, CUE, b0(),
     smatrix()) the efficient W = (S/N)^-1. cond() is the ratio of the largest to the
-    smallest eigenvalue (missing when singular), as Mata's cond().
+    smallest eigenvalue (missing when singular), as Mata's cond();
+    civ_cond_sym returns 0, or 920 when memory runs out.
 */
-static ST_double civ_cond_sym(const ST_double *A, ST_int n)
+static ST_retcode civ_cond_sym(const ST_double *A, ST_int n, ST_double *cond)
 {
-    if (n <= 0) return SV_missval;
+    *cond = SV_missval;
+    if (n <= 0) return 0;
     ST_double *ev = (ST_double *)malloc((size_t)n * sizeof(ST_double));
     ST_double *Q = (ST_double *)malloc((size_t)n * n * sizeof(ST_double));
-    if (!ev || !Q || civ_sym_eigvec(A, n, ev, Q) != 0) { free(ev); free(Q); return SV_missval; }
+    if (!ev || !Q || civ_sym_eigvec(A, n, ev, Q) != 0) { free(ev); free(Q); return 920; }
     free(Q);
     ST_double lo = fabs(ev[0]), hi = fabs(ev[0]);
     for (ST_int i = 1; i < n; i++) {
@@ -1533,7 +1540,8 @@ static ST_double civ_cond_sym(const ST_double *A, ST_int n)
         if (fabs(ev[i]) > hi) hi = fabs(ev[i]);
     }
     free(ev);
-    return (lo > 0.0 && isfinite(hi / lo)) ? hi / lo : SV_missval;
+    if (lo > 0.0 && isfinite(hi / lo)) *cond = hi / lo;
+    return 0;
 }
 
 /* A (n x n, symmetric) of columns translated by -m (all but column c)
@@ -1584,7 +1592,9 @@ static ST_retcode civ_store_sw(const ST_double *S_main, const ST_double *ZtZ, co
     if (!rc && ZtZ) {
         ST_double *raw = cons_means ? civ_untranslate(ZtZ, K_iv, cons_col, cons_means + K_total) : NULL;
         if (cons_means && !raw) return 920;
-        rc = ctools_scal_save("__civreghdfe_condzz", civ_cond_sym(raw ? raw : ZtZ, K_iv));
+        ST_double cond;
+        rc = civ_cond_sym(raw ? raw : ZtZ, K_iv, &cond);
+        if (!rc) rc = ctools_scal_save("__civreghdfe_condzz", cond);
         free(raw);
     }
     if (!rc && X_all && K_total > 0) {
@@ -1595,7 +1605,9 @@ static ST_retcode civ_store_sw(const ST_double *S_main, const ST_double *ZtZ, co
         else ctools_matmul_ata(X_all, N, K_total, XX);
         ST_double *raw = cons_means ? civ_untranslate(XX, K_total, cons_col, cons_means) : NULL;
         if (cons_means && !raw) { free(XX); return 920; }
-        rc = ctools_scal_save("__civreghdfe_condxx", civ_cond_sym(raw ? raw : XX, K_total));
+        ST_double cond;
+        rc = civ_cond_sym(raw ? raw : XX, K_total, &cond);
+        if (!rc) rc = ctools_scal_save("__civreghdfe_condxx", cond);
         free(raw);
         free(XX);
     }
@@ -1869,6 +1881,18 @@ ST_retcode ivest_compute_2sls(
     const ST_double *vce_S = s_noniid && s_kernel <= 0 && est_method <= 3 && !S0 && !W0 && !b0 &&
                              !center && !om.psd ? S_main : NULL;
 
+    /* center or psd0/psda with a V that has to come from S_main, because the
+       sums over the observations below give the V of the uncorrected moments:
+       - center, except for 2SLS without weights or with fweights: the 2SLS
+         residuals make sum(w e z)'A zero, so taking the mean out changes
+         nothing. With aweights and pweights the mean is that of w^2 e z.
+       - psd0/psda with two-way clusters, whose S can have negative
+         eigenvalues. The other S without a kernel are semidefinite as they
+         are, and vce(conley) is not a function of S_main. */
+    const int center_moves_v = center && (est_method >= 1 || (weights && weight_type != 0 && weight_type != 2));
+    const int vce_from_s = s_noniid && est_method <= 3 &&
+                           (center_moves_v || (om.psd && s_kind == CIV_OMEGA_TWOWAY));
+
     if (gmm_hessian_inv == NULL && gmmw_ineff) {
         /* inefficient GMM with a given W (ivreg2's s_iegmm):
            V = B (X'Z) W S W (Z'X) B, B = (X'Z W Z'X)^-1 */
@@ -1877,9 +1901,8 @@ ST_retcode ivest_compute_2sls(
             est_rc = vce_rc;
             goto est_cleanup;
         }
-    } else if (gmm_hessian_inv == NULL && center && s_noniid && est_method >= 1 && est_method <= 3) {
-        /* center: the k-class sandwich with the centered S (the 2SLS VCE
-           does not change: its moments are orthogonal to the mean) */
+    } else if (gmm_hessian_inv == NULL && vce_from_s) {
+        /* the sandwich with the centered or semidefinite S */
         ST_retcode vce_rc = ivvce_compute_sandwich(temp1, S_main, vce_bread_k, K_total, K_iv, dof_adj_s, V);
         if (vce_rc) {
             est_rc = vce_rc;
@@ -2360,9 +2383,12 @@ ST_retcode ivest_compute_2sls(
         /* ivreg2 re-estimates with liml (LIML, Fuller) or gmm2s; 2SLS
            otherwise (cue and kclass are not passed) */
         ST_int endog_est = (est_method == 1 || est_method == 2) ? 1 : (est_method == 4 ? 4 : 0);
+        /* and passes psd0 / psda on to it (not to ranktest) */
+        civ_omega endog_om = rk_om;
+        endog_om.psd = om.psd;
         est_rc = civreghdfe_compute_endogtest_subset(
             y, Xa, Z, N, weights, weight_type,
-            K_exog, K_endog, K_iv, endog_est, &rk_om,
+            K_exog, K_endog, K_iv, endog_est, &endog_om,
             test_cols->endogtest, test_cols->n_endogtest,
             &endogtest_stat, &endogtest_df_out
         );
@@ -2370,6 +2396,11 @@ ST_retcode ivest_compute_2sls(
             SF_error("civreghdfe: Memory allocation failed for the diagnostic tests\n");
             goto est_cleanup;
         }
+
+        /* rk_om has no dofminus() factor; ivreg2's S carries N/(N - dofminus)
+           unless clustered, and both J statistics scale with 1/S */
+        if (!s_cluster && dofminus != 0 && endogtest_stat < SV_missval)
+            endogtest_stat *= (N_eff - dofminus) / N_eff;
 
         ctools_scal_save("__civreghdfe_endogtest_stat", s_fullrank ? endogtest_stat : SV_missval);
         ctools_scal_save("__civreghdfe_endogtest_df", (ST_double)endogtest_df_out);

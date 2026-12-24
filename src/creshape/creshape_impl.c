@@ -41,6 +41,9 @@ void creshape_cleanup_state(void)
     ctools_rowstage_release(&st->staged);
     ctools_release_later_aligned(st->order);
     ctools_release_later(st->cell);
+    free(st->group_row);
+    free(st->group_carry);
+    ctools_release_later(st->note);
     free(st->group_start);
     free(st->first);
     free(st->names);
@@ -171,7 +174,7 @@ static int creshape_fall_back(const char *reason)
     return 0;
 }
 
-static ST_retcode creshape_plan(const char *args)
+static ST_retcode creshape_plan_with(creshape_scan **scan, const char *args)
 {
     creshape_state *st = &state;
     creshape_cleanup_state();
@@ -214,14 +217,41 @@ static ST_retcode creshape_plan(const char *args)
         }
         for (size_t j = 0; j < st->nvars; j++)
             vars[j] = (int)j + 1;
-        if (!ctools_rowstage_supported(vars, st->nvars, NULL, st->nobs))
+        /* long data: the carried variables are constant within i, so they are
+         * staged once per run of rows (listed j values may need a sort, which
+         * reads whole rows) */
+        unsigned char *repeats = NULL;
+        if (st->dir == CRESHAPE_WIDE && st->nxi && !st->user_levels)
+        {
+            if (!(repeats = (unsigned char *)calloc(st->nvars, 1)))
+            {
+                free(vars);
+                ctools_error_alloc("creshape");
+                return 920;
+            }
+            for (size_t x = 0; x < st->nxi; x++)
+                repeats[st->xicols[x]] = 1;
+        }
+        const size_t chunk_rows =
+            ctools_rowstage_chunk_rows(vars, st->nvars, repeats, NULL, st->nobs);
+        if (!chunk_rows)
         {
             free(vars);
+            free(repeats);
             return creshape_fall_back("strings too wide to stage");
         }
+        if (!(*scan = creshape_scan_new(st, chunk_rows)))
+        {
+            free(vars);
+            free(repeats);
+            ctools_error_alloc("creshape");
+            return 920;
+        }
         stata_retcode loaded =
-            ctools_rowstage_load(&st->staged, vars, st->nvars, NULL, 1, st->nobs);
+            ctools_rowstage_load_scan(&st->staged, vars, st->nvars, repeats, NULL, 1, st->nobs,
+                                      creshape_scan_tile, *scan);
         free(vars);
+        free(repeats);
         if (loaded != STATA_OK)
         {
             if (loaded == STATA_ERR_MEMORY)
@@ -233,6 +263,20 @@ static ST_retcode creshape_plan(const char *args)
     }
     st->t_load = ctools_timer_seconds() - t0;
     const double t1 = ctools_timer_seconds();
+
+    creshape_scan_result found;
+    memset(&found, 0, sizeof(found));
+    if (*scan && (rc = creshape_scan_end(*scan, &found)))
+    {
+        ctools_error_alloc("creshape");
+        return rc;
+    }
+    if (*scan)
+    {
+        st->scanned = 1;
+        st->scan_unsorted = found.unsorted;
+        st->scan_equal = found.equal;
+    }
 
     if (st->dir == CRESHAPE_LONG)
     {
@@ -250,7 +294,7 @@ static ST_retcode creshape_plan(const char *args)
     }
     else
     {
-        if ((rc = creshape_wide_levels(st)))
+        if ((rc = creshape_wide_levels(st, *scan, &found)))
         {
             if (rc == 920)
                 ctools_error_alloc("creshape");
@@ -258,21 +302,37 @@ static ST_retcode creshape_plan(const char *args)
         }
         st->t_levels = ctools_timer_seconds() - t1;
         const double t2 = ctools_timer_seconds();
-        int unique = 1;
-        if ((rc = creshape_order_rows(st, &unique)))
+        int unique = 1, laid_out = 0;
+        unsigned char *varying = NULL;
+        if (*scan && (rc = creshape_scan_cells(*scan, &found, &laid_out, &unique, &varying)))
+        {
+            creshape_error("creshape: not enough memory to lay out the wide data");
+            return rc;
+        }
+        if (!laid_out && st->nobs)
+        {
+            /* the rows need a sort: it flags where i changes in first[] */
+            if (!(st->first = (unsigned char *)malloc(st->nobs)))
+            {
+                ctools_error_alloc("creshape");
+                return 920;
+            }
+            st->first[0] = 1;
+        }
+        if (!laid_out && (rc = creshape_order_rows(st, &unique)))
         {
             ctools_error_alloc("creshape");
             return rc;
         }
         if (!unique)
         {
+            free(varying);
             creshape_error_j_unique(st);
             return 9;
         }
         st->t_sort = ctools_timer_seconds() - t2;
         const double t3 = ctools_timer_seconds();
-        unsigned char *varying = NULL;
-        if ((rc = creshape_wide_groups(st, &varying)))
+        if (!laid_out && (rc = creshape_wide_groups(st, &varying)))
         {
             creshape_error("creshape: not enough memory to lay out the wide data");
             return rc;
@@ -301,6 +361,14 @@ static ST_retcode creshape_plan(const char *args)
     CTOOLS_SAVE_THREAD_INFO("_creshape");
     st->stage = 1;
     return 0;
+}
+
+static ST_retcode creshape_plan(const char *args)
+{
+    creshape_scan *scan = NULL;
+    ST_retcode rc = creshape_plan_with(&scan, args);
+    creshape_scan_free(scan);
+    return rc;
 }
 
 /* ------------------------------------------------------------------------
@@ -449,7 +517,7 @@ static ST_retcode creshape_restore(void)
         if ((size_t)SF_nvars() != st->nvars || (size_t)SF_nobs() != st->nobs)
             rc = STATA_ERR_INVALID_INPUT;
         else
-            rc = ctools_rowstage_store(&st->staged, NULL, st->nobs, 1);
+            rc = creshape_put_back(st);
     }
     creshape_cleanup_state();
     if (rc != STATA_OK)

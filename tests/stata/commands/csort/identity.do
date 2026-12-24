@@ -499,5 +499,31 @@ capture noisily {
 if _rc test_fail "held route with threads(1) stores the sorted rows" "r(`=_rc')"
 else test_pass "held route with threads(1) stores the sorted rows"
 
+* sort leaves c(changed) as it was; so does the held route, which empties the
+* dataset on the way, with and without e(sample)
+foreach keys in "s" "x id" {
+    foreach changed in 0 1 {
+        foreach esample in 0 1 {
+            capture noisily {
+                _csort_marker_data 100000
+                if `esample' quietly regress f id in 1/500
+                capture scalar drop _csort_held
+                mata: st_updata(`changed')
+                csort `keys'
+                assert scalar(_csort_held) == 1
+                assert c(changed) == `changed'
+                if `esample' {
+                    quietly count if e(sample)
+                    assert r(N) == 500
+                }
+            }
+            local label "held route keeps c(changed) = `changed': `keys', e(sample) `esample'"
+            if _rc test_fail "`label'" "r(`=_rc')"
+            else test_pass "`label'"
+            ereturn clear
+        }
+    }
+}
+
 print_summary "csort_identity"
     global CTOOLS_TEST_COMPLETE "checks"

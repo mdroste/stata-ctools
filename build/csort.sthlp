@@ -69,9 +69,10 @@ in streaming mode. Reload the data if the command reports that recovery failed.
 {cmd:csort} {varlist} {cmd:in} {it:range} sorts only the observations in the
 range and leaves the others in place. This is done by {cmd:sort, stable},
 which marks the data as sorted only when the range covers the whole dataset.
-A dataset that contains a {cmd:strL} variable, whether or not it is a sort
-variable, is also sorted by {cmd:sort, stable}. In both cases, the timing
-results are missing, and {opt nosortedby} clears the sort marker.
+{cmd:sort, stable} also sorts a dataset that contains a {cmd:strL} variable,
+whether or not it is a sort variable, and one with no room for another variable
+(see {cmd:c(maxvar)}) while {cmd:e(sample)} is set. In these cases,
+{opt nosortedby} clears the sort marker.
 
 {marker options}{...}
 {title:Options}
@@ -93,8 +94,10 @@ treated as 16. Higher values of {it:#} use more memory but can be faster;
 holds a copy of every observation while it sorts, and streams instead when
 that copy would take more than half of the memory available: free memory and
 memory the operating system can reclaim at once, such as its file cache
-(within any container or job memory limit on Linux). With {opt nostream}, all
-variables are loaded at once, which uses more memory; streaming is slower.
+(within any container or job memory limit on Linux). If the available memory is
+unknown, it streams datasets with more than 30 variables and 10 million
+observations. With {opt nostream}, all variables are loaded at once, which uses
+more memory; streaming is slower. {opt nostream} overrides {opt stream()}.
 {cmd:verbose} reports the size of the copy and the memory available.
 
 {phang}
@@ -116,7 +119,8 @@ observations again, they are lost: {cmd:csort} reports the error and leaves
 the dataset with no observations. {opt nosortedby} never empties the dataset.
 
 {phang}
-{opt verbose} displays a timing breakdown after the sort.
+{opt verbose} displays a timing breakdown after the sort. When {cmd:e(sample)}
+is set, one row is the time spent moving it with the observations.
 
 
 {marker algorithms}{...}
@@ -151,7 +155,7 @@ possible integer values in the range being sorted.
 {p2colset 5 28 30 2}{...}
 {p2col :{opt counting}}Integer data with small range (dates, years, categories). O(n+k) performance.
 Falls back to LSD radix if range is too large.{p_end}
-{p2col :{opt lsd}}Numeric data and strings of up to 16 bytes. Processes bytes from least to most significant.{p_end}
+{p2col :{opt lsd}}Numeric data and short strings; strings longer than 16 bytes take longer. Processes bytes from least to most significant.{p_end}
 {p2col :{opt msd}}Long string data. Processes from most significant byte, can skip trailing bytes.{p_end}
 {p2col :{opt ips4o}}General-purpose parallel samplesort.{p_end}
 {p2col :{opt timsort}}Comparison sort that uses existing ordered runs; O(n log n) worst case.{p_end}
@@ -210,7 +214,7 @@ and sort seed for exact replay. Omit {opt stable} and plugin options.
 {pstd}Force a specific algorithm (normally not needed):{p_end}
 {phang2}{cmd:. csort rep78, algorithm(counting)}{p_end}
 {phang2}{cmd:. csort make, algorithm(msd)}{p_end}
-{phang2}{cmd:. csort make, algorithm(ips4o)}{p_end}
+{phang2}{cmd:. csort trunk, algorithm(ips4o)}{p_end}
 
 {pstd}Sort with detailed progress information:{p_end}
 {phang2}{cmd:. csort price mpg, verbose}{p_end}
@@ -219,7 +223,7 @@ and sort seed for exact replay. Omit {opt stable} and plugin options.
 {phang2}{cmd:. csort make, stream(1)}{p_end}
 
 {pstd}Use streaming mode with 4 variables processed at a time:{p_end}
-{phang2}{cmd:. csort make, stream(4)}{p_end}
+{phang2}{cmd:. csort price, stream(4)}{p_end}
 
 {pstd}Limit parallelism to 4 threads:{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
@@ -237,13 +241,13 @@ and sort seed for exact replay. Omit {opt stable} and plugin options.
 
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Scalars}{p_end}
-{synopt:{cmd:r(N)}}number of observations sorted{p_end}
+{synopt:{cmd:r(N)}}number of observations in the dataset{p_end}
 {synopt:{cmd:r(time_load)}}time to load data from Stata to C (seconds){p_end}
 {synopt:{cmd:r(time_sort)}}time to sort data (seconds){p_end}
-{synopt:{cmd:r(time_permute)}}time to reorder observations (seconds){p_end}
+{synopt:{cmd:r(time_permute)}}time to reorder the sort variables in streaming mode (seconds); otherwise 0, because {cmd:r(time_store)} includes the reordering{p_end}
 {synopt:{cmd:r(time_store)}}time to store data back to Stata (seconds){p_end}
 {synopt:{cmd:r(time_stream)}}time to stream non-key variables (streaming mode only){p_end}
-{synopt:{cmd:r(time_cleanup)}}time to free C memory (seconds){p_end}
+{synopt:{cmd:r(time_cleanup)}}time to free C memory (seconds); usually 0{p_end}
 {synopt:{cmd:r(time_total)}}total C plugin time (seconds){p_end}
 {synopt:{cmd:r(stream)}}1 if streaming mode was used, 0 otherwise{p_end}
 {synopt:{cmd:r(threads_max)}}maximum threads available{p_end}
@@ -253,6 +257,14 @@ and sort seed for exact replay. Omit {opt stable} and plugin options.
 {synopt:{cmd:r(algorithm)}}requested algorithm (auto, counting, lsd, msd, ips4o, timsort, sample, or merge){p_end}
 {synopt:{cmd:r(sortvars)}}variables used for sorting{p_end}
 {synopt:{cmd:r(cmd)}}{cmd:csort}{p_end}
+{p2colreset}{...}
+
+{pstd}
+Without {cmd:in}, data already marked as sorted by exactly {varlist} are left
+alone, and all times are 0. When {cmd:sort, stable} does the work (see
+{help csort##description:Description}), all times are missing. In both cases,
+{cmd:r(stream)} is 0, and {cmd:r(threads_max)} and {cmd:r(openmp_enabled)} are
+missing.
 
 
 {title:Author}

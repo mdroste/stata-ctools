@@ -30,7 +30,7 @@
 {syntab:Model}
 {synopt:{opt compat(reghdfe)}}run the installed {cmd:reghdfe} for the entire fit{p_end}
 {synopt:{opt a:bsorb(absvars[, suboptions])}}categorical variables representing fixed effects to absorb, with optional heterogeneous slopes and {it:newvar}{cmd:=} targets; optional; suboptions {opt save:fe} (or {opt g:enerate}), {opt replace}, {opt noi:sily}{p_end}
-{synopt:{opt noab:sorb}}absorb only the constant (the default without {opt absorb()}){p_end}
+{synopt:{opt noab:sorb}}absorb only the constant (the default without {opt absorb()}); ignored with {opt absorb()}, as in {cmd:reghdfe}{p_end}
 {synopt:{opt nocon:stant}}do not report {cmd:_cons}{p_end}
 {synopt:{opt keepsin:gletons}}keep singleton groups{p_end}
 {synopt:{opt dof:adjustments(doftype)}}degrees of freedom adjustment method{p_end}
@@ -80,7 +80,7 @@
 
 {pstd}
 {opt aweight}s, {opt fweight}s, and {opt pweight}s are allowed; see {help weight}.
-{opt pweight}s imply {opt vce(robust)} unless clustering is specified.
+With {opt pweight}s the default is {opt vce(robust)}.
 
 {pstd}
 {bf:Protect existing variables.} A successful fit with the compiled estimator
@@ -108,7 +108,8 @@ versions of {cmd:reghdfe}.
 
 {pstd}
 Observations with missing model variables are excluded. Singleton fixed-effect
-groups are dropped repeatedly until none remain (unless {opt keepsingletons}).
+groups are dropped repeatedly until none remain (unless {opt keepsingletons});
+with {cmd:fweight}s, a group is a singleton when its total weight is 1.
 {cmd:e(sample)} marks the observations retained for estimation. Without
 regressors, the model is the fixed effects and the constant.
 
@@ -175,7 +176,8 @@ When no absorbed effect has an intercept, as in
 {cmd:e(report_constant)} is 0. Such a model requires at least one regressor.
 Each intercept and each
 slope is one row of the absorbed degrees of freedom table and of
-{cmd:e(extended_absvars)}.
+{cmd:e(extended_absvars)}. At most ten intercepts and slopes are allowed; use
+{opt compat(reghdfe)} for more.
 
 {pmore}
 A term may be preceded by {it:newvar}{cmd:=} to save its estimates in
@@ -184,7 +186,9 @@ A term may be preceded by {it:newvar}{cmd:=} to save its estimates in
 synonym {opt generate}) saves every effect not so named, in {cmd:__hdfe1__},
 {cmd:__hdfe2__}, etc. (and {cmd:__hdfe1__Slope1}, ... for slopes), numbered by
 term. A saved slope is the coefficient of the level, not its product with the
-slope variable.
+slope variable. With {opt noconstant}, which leaves {cmd:_cons} out of
+{cmd:e(b)}, the first absorbed effect with an intercept includes the constant,
+as in {cmd:reghdfe}.
 
 {pmore}
 At the end of a successful fit, the compiled estimator drops existing
@@ -222,7 +226,8 @@ marked {cmd:?} in the table and in column {cmd:Inexact?} of
 
 {phang}
 {opt group(groupid)}, {opt individual(indvar)}, and {opt aggregation(mean|sum)}
-fit {cmd:reghdfe}'s models of group outcomes with individual fixed effects. The
+fit {cmd:reghdfe}'s models of group outcomes with individual fixed effects.
+{it:groupid} and {it:indvar} must be numeric. The
 data have one observation per group and individual, such as a patent and each
 of its inventors. The dependent variable, regressors, cluster variables, and
 weight must be constant within each group (error 498 otherwise), and each pair
@@ -280,7 +285,9 @@ cluster variables (up to ten), standard errors are multiway clustered as in
 of each intersection of the cluster variables are added (odd number of
 variables) or subtracted (even number), with one small-sample adjustment based
 on the fewest clusters. Negative eigenvalues of the result are set to zero,
-with a warning, and the coefficient block keeps its own correction. This can
+with a warning, and the coefficient block keeps its own correction. For a
+regressor whose standard deviation is below 0.001, {cmd:reghdfe}'s correction
+depends on the regressor's units, and {cmd:creghdfe}'s does not. The correction can
 leave {cmd:e(V)} indefinite, and {cmd:ereturn post} may then set it to zero,
 as happens with {cmd:reghdfe} for some orderings of the cluster variables;
 {cmd:creghdfe} instead posts a positive semidefinite {cmd:e(V)} with the same
@@ -319,7 +326,7 @@ follows {opt vce(robust)}. The cutoff may also be given as
 {p2col:{opt p:anel(varname)}}panel unit for serial correlation (also {opt id()}). Default: the {helpb xtset} panel variable, if any{p_end}
 {p2col:{opt notime} {opt nopanel}}ignore the {helpb tsset} or {helpb xtset} variables{p_end}
 {p2col:{opt lag:cutoff(#)}}serial correlation within a unit up to {it:#} periods apart (default 0){p_end}
-{p2col:{opt bart:lett}}Bartlett (conical) spatial kernel, 1 - d/{it:#}, instead of the uniform one{p_end}
+{p2col:{opt uni:form}, {opt bart:lett}}spatial kernel: uniform (default), or Bartlett (conical), 1 - d/{it:#}{p_end}
 {p2col:{opt acr:eg}}{cmd:acreg}'s conventions instead of {cmd:ols_spatial_HAC}'s (below){p_end}
 {p2col:{opt lagdist:cutoff(#)}}with {opt acreg}: spatial pairs up to {it:#} periods apart (default 0){p_end}
 {p2col:{opt hac}}with {opt acreg}: Bartlett weights in time{p_end}
@@ -360,9 +367,8 @@ are correlated with each other (as in {cmd:acreg}). {opt wildbootstrap()} is not
 available with {opt vce(conley)}.
 
 {phang}
-With {cmd:pweight}s the standard errors are robust unless {opt vce(cluster)} is
-specified; {opt vce(unadjusted)} and {opt vce(ols)} are not allowed, as in
-{cmd:reghdfe}.
+With {cmd:pweight}s the default is {opt vce(robust)}, and {opt vce(unadjusted)}
+is not allowed (error 9), as in {cmd:reghdfe}. The other types are allowed.
 
 {marker bootstrap}{...}
 {phang}
@@ -374,15 +380,15 @@ after official estimation commands, so
 {helpb bootstrap postestimation:estat bootstrap} reports
 the normal, percentile and bias-corrected intervals. Inference is z-based;
 {cmd:e(df_r)} is not posted, and the header reports a Wald chi-squared test of
-the regressors. The fit's own (unadjusted) covariance is posted as
-{cmd:e(V_modelbased)}. A replicate whose omitted regressors differ from the full
+the regressors. The fit's own covariance (unadjusted, or robust with
+{cmd:pweight}s) is posted as {cmd:e(V_modelbased)}. A replicate whose omitted regressors differ from the full
 sample's is missing, as with the {cmd:bootstrap} prefix. {it:bootopts} are:
 
 {p2colset 9 32 34 2}{...}
 {p2col:{opt r:eps(#)}}replications; default 50{p_end}
 {p2col:{opt seed(#)}}{cmd:set seed} {it:#} before the first draw{p_end}
-{p2col:{opt cl:uster(clustvar)}}resample clusters (one variable, {cmd:i.}{it:var}, or {it:var1}{cmd:#}{it:var2}){p_end}
-{p2col:{opt str:ata(varlist)}}resample within strata; a cluster is a unit within each stratum{p_end}
+{p2col:{opt cl:uster(clustvar)}}resample clusters (one variable, {cmd:i.}{it:var}, or {it:var1}{cmd:#}{it:var2}); missing values in the sample are an error (459){p_end}
+{p2col:{opt str:ata(varlist)}}resample within strata; a cluster is a unit within each stratum. Observations with a missing stratum are left out of the fit too, with a note{p_end}
 {p2col:{opt draws(stata|fast)}}how Stata's random numbers become draws; default {cmd:stata}{p_end}
 {p2col:{opt mse}}center the variance on {cmd:e(b)} instead of the replicate mean ({cmd:e(vcetype)} is then {cmd:Bstrap *} and {cmd:e(mse)} is {cmd:mse}, as with {cmd:bootstrap}){p_end}
 {p2col:{opt l:evel(#)}}level of the posted intervals and of the table at estimation; the command's own {opt level()} sets it too, and the two may not differ{p_end}
@@ -433,7 +439,9 @@ standard error is the standard deviation of its effect over the replicates in
 which it is estimable. The standard error of the {it:g}th effect is saved in
 {cmd:__fese}{it:g}{cmd:__} on the estimation sample, and that of slope {it:h}
 (saved by {opt savefe} in {cmd:__hdfe}{it:g}{cmd:__Slope}{it:h}) in
-{cmd:__fese}{it:g}{cmd:__Slope}{it:h}. It is missing where fewer than two
+{cmd:__fese}{it:g}{cmd:__Slope}{it:h}. Each run replaces these variables and the
+{cmd:__fe*} variables of {opt nreps} and {opt ci}; names given in
+{opt sestub()} or {opt dse()} must be new. A standard error is missing where fewer than two
 replicates estimated the level. A slope is estimable in a level where the
 replicate's slope variable varies; where the full fit estimates a level's
 slope but a replicate cannot, that replicate does not estimate the level's
@@ -441,15 +449,20 @@ intercept either.
 
 {pmore}
 With {opt vce(bootstrap)}, the coefficients and the fixed effects share one set
-of replicates. Resampling options may be given to either option and must agree
-when given to both; {opt level()}, {opt mse}, and {opt dots()} are taken from
+of replicates. Put the design and any {opt saving()} request in {opt vce()}, as in
+{cmd:vce(bootstrap, reps(200) seed(1)) fevce(bootstrap)}. If {opt fevce()} names
+any of {opt reps()}, {opt seed()}, {opt cluster()}, {opt strata()} or
+{opt draws()}, all five must equal those of {opt vce()}, defaults included
+(error 198). {opt level()}, {opt mse}, and {opt dots()} are taken from
 {opt vce()}, and {opt fevce()} may repeat them. Without {opt vce(bootstrap)},
-{opt fevce()} does not change {cmd:e(V)}. {it:feopts} are the {it:bootopts}
+{opt fevce()} does not change {cmd:e(b)}, {cmd:e(V)} or the sample: missing
+values of {opt cluster()} or {opt strata()} in it are an error (459).
+{it:feopts} are the {it:bootopts}
 and the options below. {opt saving()} saves the coefficients' replicates; with
 {opt vce(bootstrap)}, specify it in {opt vce()}, not in {opt fevce()}.
 
 {p2colset 9 32 34 2}{...}
-{p2col:{opt sestub(stub)}}name the standard errors {it:stub}{cmd:1}, {it:stub}{cmd:2}, ...{p_end}
+{p2col:{opt sestub(stub)}}name the standard errors {it:stub}{cmd:1}, {it:stub}{cmd:2}, ... (for slopes, {it:stub}{cmd:1Slope1}, ...){p_end}
 {p2col:{opt nreps}}also save the number of replicates that estimated each level, in {cmd:__fenrep}{it:g}{cmd:__} (or {it:stub}{it:g}{cmd:_nrep}){p_end}
 {p2col:{opt dse(newvar)}}save the standard error of the summed fixed effects d, the sum over the absorbed effects{p_end}
 {p2col:{opt ci}}also save percentile bounds at {opt level()} in {cmd:__felb}{it:g}{cmd:__} and {cmd:__feub}{it:g}{cmd:__} (or {it:stub}{it:g}{cmd:_lb} and {cmd:_ub}), as {cmd:e(ci_percentile)} is computed; every replicate's effects are kept in memory (4 bytes each), and {cmd:creghdfe} exits with error 909 when they do not fit{p_end}
@@ -497,7 +510,7 @@ weights, and hence the p-values, are boottest's. {it:wildopts} are:
 {p2col:{opt fedgp(full|partialled)}}how absorbed effects not nested in the bootstrap clusters enter the bootstrap; default {cmd:full}{p_end}
 {p2col:{opt noci}}skip the confidence intervals{p_end}
 {p2col:{opt l:evel(#)}}level of the intervals{p_end}
-{p2col:{opt bootcl:uster(varname)}}draw the weights at this (coarser) clustering instead{p_end}
+{p2col:{opt bootcl:uster(varname)}}draw the weights at this (coarser) clustering instead; missing values in the sample are an error (459){p_end}
 {p2col:{opt nodots}, {opt dots(#)}}progress display{p_end}
 {p2colreset}{...}
 
@@ -542,15 +555,22 @@ notes both. {opt wildbootstrap()} may be combined with
 fixed-effect solver. The default is {cmd:1e-8}.
 
 {pmore}
-With two to eight absorbed categorical effects and no slopes or
-{opt individual()}, {cmd:creghdfe} solves for the fixed-effect coefficients
-directly instead of using {cmd:reghdfe}'s iteration. The residuals are those
-of the same projection, to the same {opt tolerance()}, but {cmd:e(ic)} differs
-from {cmd:reghdfe}'s; it is 1 when the effects other than the largest have
-about 1,000 levels or fewer in total. Models with {opt individual()} use
-LSMR. Without {opt individual()}, heterogeneous slopes, more than eight
-effects, or explicit solver options select the method of alternating
-projections (MAP); {opt iterate()} below 1000 also selects MAP.
+With two to eight absorbed categorical effects, {cmd:creghdfe} solves for the
+fixed-effect coefficients directly instead of using {cmd:reghdfe}'s iteration.
+It does so with heterogeneous slopes too, when the sample has 50,000
+observations or more and at least one effect has an intercept. The residuals
+are those of the same projection, to the same {opt tolerance()}, but
+{cmd:e(ic)} differs from {cmd:reghdfe}'s. It is 1 when one factorization gives
+the coefficients. This requires that the effects other than the largest have
+about 1,000 levels or fewer in total and that factoring costs less than
+iterating.
+
+{pmore}
+The method of alternating projections (MAP) is used with slopes on smaller
+samples or without any absorbed intercept, with more than eight categorical
+effects, with weights that differ by a factor of more than 1e8, with
+{opt iterate()} below 1000, and with explicit solver options. Models with
+{opt individual()} use LSMR.
 
 {phang}
 {opt iterate(.)} sets a cap of 2,147,483,646.
@@ -594,7 +614,8 @@ and replay. {cmd:e(cmd)} is {cmd:reghdfe} and {cmd:e(ctools_cmd)} is
 {cmd:reghdfe}'s default iteration, in place of the default direct solve for
 the coefficients of the fixed effects. The estimates agree to within
 {opt tolerance()}; {cmd:e(ic)} then counts MAP iterations.
-With {opt individual()}, the compiled solver uses {cmd:lsmr}.
+With {opt individual()}, the compiled solver uses {cmd:lsmr}, and
+{cmd:technique(map)} is not allowed (error 198).
 {cmd:technique(lsmr)} without {opt individual()} and {cmd:technique(lsqr)}
 run the installed {cmd:reghdfe} with the requested solver. These calls keep
 its estimation results, prediction support and replay; {cmd:e(ctools_cmd)}
@@ -703,6 +724,11 @@ absorbed effects. {opt stdp} gives its standard error. Estimate with
 {p 8 12 2}{opt dresiduals}: absorbed effects plus residual, y - xb.{p_end}
 
 {pstd}
+Do not use {helpb suest} after {cmd:creghdfe}: as after {cmd:reghdfe}, it runs
+but its standard errors are wrong, because the score {cmd:predict} supplies is
+the residual, not the residual divided by its variance.
+
+{pstd}
 Residual and fixed-effect output variables are missing outside the estimation
 sample. Use distinct names for all outputs. Supply new names to
 {opt residuals(newvar)} and {opt groupvar(newvar)}. Bare {opt residuals}
@@ -745,6 +771,7 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 
 
 {pstd}Template for your own county panel: Conley standard errors, 500 km and two years of serial correlation (coordinates {cmd:lat} and {cmd:lon} of each county; time and panel from {cmd:xtset}), then with {cmd:acreg}'s conventions:{p_end}
+{* template}{...}
 {phang2}{cmd:. xtset county year}{p_end}
 {phang2}{cmd:. creghdfe y x1 x2, absorb(county year) vce(conley 500, latitude(lat) longitude(lon) lagcutoff(2))}{p_end}
 {phang2}{cmd:. creghdfe y x1 x2, absorb(county year) vce(conley 500, lat(lat) lon(lon) lag(2) bartlett acreg)}{p_end}
@@ -757,9 +784,9 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Scalars}{p_end}
-{synopt:{cmd:e(N)}}number of observations{p_end}
+{synopt:{cmd:e(N)}}number of observations (the sum of the weights with {cmd:fweight}s){p_end}
 {synopt:{cmd:e(df_m)}}model degrees of freedom{p_end}
-{synopt:{cmd:e(df_r)}}residual degrees of freedom{p_end}
+{synopt:{cmd:e(df_r)}}residual degrees of freedom (not with {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(r2)}}R-squared{p_end}
 {synopt:{cmd:e(r2_within)}}within R-squared{p_end}
 {synopt:{cmd:e(r2_a)}}adjusted R-squared{p_end}
@@ -772,7 +799,7 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 {synopt:{cmd:e(df_a_initial)}}levels of the absorbed effects, before redundant coefficients are removed{p_end}
 {synopt:{cmd:e(df_a_redundant)}}redundant coefficients of the absorbed effects, nested ones included{p_end}
 {synopt:{cmd:e(df_a_nested)}}degrees of freedom from nested FEs{p_end}
-{synopt:{cmd:e(F)}}F-statistic{p_end}
+{synopt:{cmd:e(F)}}F-statistic (not with {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(r2_a_within)}}adjusted within R-squared{p_end}
 {synopt:{cmd:e(ll)}}log likelihood{p_end}
 {synopt:{cmd:e(ll_0)}}log likelihood of the model with the fixed effects only{p_end}
@@ -796,6 +823,9 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 {synopt:{cmd:e(conley_pairs)}}pairs with nonzero weight, ordered, each observation with itself included (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_periods)}, {cmd:e(conley_units)}}periods and panel units (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_tdelta)}}the delta the {helpb tsset} or {helpb xtset} times were divided by, if not 1 (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(chi2)}, {cmd:e(p)}}Wald chi-squared test of the regressors and its p-value (if {cmd:vce(bootstrap)}){p_end}
+{synopt:{cmd:e(N_reps)}, {cmd:e(N_misreps)}}complete and missing replicates (if {cmd:vce(bootstrap)}){p_end}
+{synopt:{cmd:e(level)}}level of the posted intervals (if {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(fe_N_reps)}}replicates run for the fixed effects (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(fe_split_reps)}}replicates in which a connected set of levels split (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(fe_norm_warning)}}1 with two or more absorbed effects: the normalization caveat applies (if {cmd:fevce(bootstrap)}){p_end}
@@ -809,7 +839,7 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 {synopt:{cmd:e(cmdline)}}command as typed{p_end}
 {synopt:{cmd:e(depvar)}}name of dependent variable{p_end}
 {synopt:{cmd:e(indepvars)}}regressors partialled out, as {cmd:reghdfe} lists them ({cmd:2bn.rep78}, ...; base levels left out), and {cmd:_cons} when it is reported{p_end}
-{synopt:{cmd:e(absorb)}}absorbed fixed effect variables{p_end}
+{synopt:{cmd:e(absorb)}}absorbed fixed effect variables (not set without {opt absorb()}){p_end}
 {synopt:{cmd:e(absvars)}}absorbed effects as specified ({cmd:_cons} without {opt absorb()}){p_end}
 {synopt:{cmd:e(extended_absvars)}}absorbed intercepts and slopes, one per row of {cmd:e(dof_table)}: {it:id} and {it:id}{cmd:#c.}{it:x}, without {cmd:i.} prefixes{p_end}
 {synopt:{cmd:e(title)}}{cmd:HDFE Linear regression}{p_end}
@@ -817,7 +847,7 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 {synopt:{cmd:e(dofmethod)}}degrees-of-freedom adjustments applied{p_end}
 {synopt:{cmd:e(vce)}}VCE type: {cmd:ols} (unadjusted), {cmd:robust}, {cmd:cluster}, {cmd:dkraay}, {cmd:conley}, or {cmd:bootstrap}{p_end}
 {synopt:{cmd:e(vcetype)}}{cmd:Robust} (if {cmd:vce(robust)}, {cmd:vce(cluster)} or {cmd:vce(dkraay)}); {cmd:Conley} with {cmd:vce(conley)}; {cmd:Bootstrap} with {cmd:vce(bootstrap)}, {cmd:Bstrap *} with its {opt mse}{p_end}
-{synopt:{cmd:e(title3)}}{cmd:Statistics robust to heteroskedasticity} (if {cmd:vce(cluster)} or {cmd:vce(dkraay)}){p_end}
+{synopt:{cmd:e(title3)}}{cmd:Statistics robust to heteroskedasticity} (if {cmd:vce(cluster)}, {cmd:vce(dkraay)} or {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(title4)}}{cmd:and autocorrelation (Driscoll-Kraay)} (if {cmd:vce(dkraay)}); {cmd:and spatial correlation (Conley)} or {cmd:and spatial and serial correlation (Conley)} (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_lat)}, {cmd:e(conley_lon)}}coordinate variables (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_time)}, {cmd:e(conley_panel)}}time and panel variables used, if any (if {cmd:vce(conley)}){p_end}
@@ -831,6 +861,11 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 {synopt:{cmd:e(model)}}{cmd:ols}{p_end}
 {synopt:{cmd:e(marginsnotok)}}predictions not allowed by {cmd:margins}: {cmd:Residuals SCore}{p_end}
 {synopt:{cmd:e(wtype)}, {cmd:e(wexp)}}weight type and expression (if weighted){p_end}
+{synopt:{cmd:e(chi2type)}}{cmd:Wald} (if {cmd:vce(bootstrap)}){p_end}
+{synopt:{cmd:e(rngstate)}, {cmd:e(draws)}}random-number state before the first draw, and {opt draws()} (if {cmd:vce(bootstrap)}){p_end}
+{synopt:{cmd:e(cluster_bs)}, {cmd:e(strata_bs)}}resampled clusters and strata (if {cmd:vce(bootstrap)} with {opt cluster()} or {opt strata()}){p_end}
+{synopt:{cmd:e(mse)}}{cmd:mse} (if {cmd:vce(bootstrap, mse)}){p_end}
+{synopt:{cmd:e(prefix)}, {cmd:e(command)}}{cmd:bootstrap} and the command line, as {helpb bootstrap} posts them (if {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(fevce)}}{cmd:bootstrap} (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(wb_method)}}{cmd:wcr} or {cmd:wcu} (if {cmd:wildbootstrap}){p_end}
 {synopt:{cmd:e(wb_weighttype)}, {cmd:e(wb_ptype)}}weight type and p-value type{p_end}
@@ -857,7 +892,7 @@ replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
 
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Functions}{p_end}
-{synopt:{cmd:e(sample)}}marks estimation sample{p_end}
+{synopt:{cmd:e(sample)}}marks estimation sample (not with {opt nosample}){p_end}
 
 
 {title:Author}

@@ -6,7 +6,9 @@
  * (Correia, Guimaraes and Zylkin). Positive-y rows receive the Van Loan penalty
  * ceil(eps^(-1/2)). Partialling out FEs keeps memory O(N K). Pivoted, twice
  * orthogonalized QR avoids squaring the condition number. Small positive fitted
- * means alone are never evidence of separation. */
+ * means alone are never evidence of separation, and no row is dropped without a
+ * certificate that is verified in the span of the regressors and the effects;
+ * ppmlhdfe takes the iteration's last fit for one, unverified. */
 
 /* The regressors less the fixed effects, for the basis the ReLU residual is
  * orthogonalized against. Solved for the coefficients of the effects when
@@ -378,6 +380,56 @@ out:
     return result;
 }
 
+/* How far the candidate certificate z (N) is from the span of the regressors
+ * and the fixed effects: *gap is the largest absolute residual of its
+ * unweighted projection on them. z less its residuals is in the span to
+ * rounding whatever the projection's own accuracy, so an inexact projection
+ * can only make the gap too large. (With the penalty weights the rows a
+ * million times lighter than the others converge too poorly to tell.)
+ * z becomes the residuals and q (N K) the unweighted basis; S->weights are
+ * left at 1 with their level counts. Returns 0 or minus the status of a
+ * failure. */
+static ST_int ppml_relu_gap(HDFE_State *S, const ST_double *X, ST_int N, ST_int K, ST_double *q,
+                            ST_double *z, ST_int nthreads, hdfe_coef_plan *plan, ST_double *gap)
+{
+    ST_int i;
+#pragma omp parallel for schedule(static) if (N > 100000)
+    for (i = 0; i < N; i++)
+        S->weights[i] = 1.0;
+    ppml_update_fe_weights(S, S->weights, N);
+    const ST_int rank = ppml_relu_basis(S, X, N, K, q, nthreads, plan);
+    if (rank < 0)
+        return rank;
+    /* ppml_reference_partial() sets a residual to zero whose sum of squares is
+     * below a tenth of the tolerance times the column's: tight, so that this
+     * hides no gap that counts */
+    const ST_double tolerance = S->tolerance;
+    S->tolerance = 1e-12;
+    const HDFE_SolveResult projection = ppml_reference_partial(S, z, N, 1, nthreads);
+    S->tolerance = tolerance;
+    /* 430: the last iterate, like any, differs from z by an element of the span */
+    if (projection.status && projection.status != 430)
+        return -projection.status;
+    for (ST_int pass = 0; pass < 2; pass++)
+        for (ST_int k = 0; k < rank; k++)
+        {
+            const ST_double *column = q + (size_t)k * N;
+            const ST_double dot = fast_dot(column, z, N);
+#pragma omp parallel for schedule(static) if (N > 100000)
+            for (i = 0; i < N; i++)
+                z[i] -= dot * column[i];
+        }
+    ST_double largest = 0.0;
+    for (i = 0; i < N; i++)
+    {
+        if (!isfinite(z[i]))
+            largest = INFINITY;
+        largest = fmax(largest, fabs(z[i]));
+    }
+    *gap = largest;
+    return 0;
+}
+
 ST_int ppml_relu_ex(const PPML_Options *options, HDFE_State *S, const ST_double *y,
                     const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
                     ST_double *certificate)
@@ -413,7 +465,7 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
      * r, fit and last only past the screen */
     ST_double *q = scratch ? scratch : malloc((size_t)N * (K + 1) * sizeof(*q));
     ST_double *u = scratch ? scratch + (size_t)N * (K + 1) : malloc((size_t)N * sizeof(*u));
-    ST_double *r = NULL, *fit = NULL, *last = NULL;
+    ST_double *r = NULL, *fit = NULL, *last = NULL, *constrained = NULL;
     ST_double *squares = malloc((size_t)(K > 0 ? K : 1) * 2 * sizeof(*squares));
     if (!q || !u || !squares)
     {
@@ -622,16 +674,82 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
         progress1 = progress;
         candidates2 = candidates1;
         candidates1 = candidates;
+        /* The rows at which the iteration may end: with no negative fit, the
+         * rows with a positive one; with no negative residual, those of them
+         * without a positive residual. (The residuals are orthogonal to every
+         * certificate, so a row with a positive one has a zero in all of
+         * them.) That shows which rows are not separated, not that the others
+         * are: fit on the candidates and zero elsewhere, z, must itself be a
+         * certificate, that is in the span of the regressors and the effects.
+         *
+         * z less the projection's residuals e is in the span. It is a
+         * certificate as far as this check can tell zero from positive when
+         * |e| <= delta, the band that counts as zero here, and when |e| is
+         * small against every candidate's z, which keeps them all positive.
+         * At a finite maximum the scores y - mu are orthogonal to z - e, so
+         * the candidates' sum of mu z is at most max|e| times the sum of
+         * |y - mu|: rows accepted here have fitted means of nearly zero
+         * whether or not the maximum is finite. */
         if (min_fit >= 0 || min_resid >= 0)
         {
+            ST_int candidates_now = 0;
+            ST_double smallest = INFINITY, gap = 0.0;
             for (ST_int i = 0; i < N; i++)
             {
-                separated[i] = y[i] == 0 && fit[i] > 0 && (min_fit >= 0 || r[i] <= delta);
-                if (certificate)
-                    certificate[i] = separated[i] ? fit[i] : 0;
-                rc += separated[i];
+                const int excluded = min_fit < 0 && r[i] > delta;
+                separated[i] = y[i] == 0 && fit[i] > 0 && !excluded;
+                if (separated[i])
+                {
+                    candidates_now++;
+                    smallest = fmin(smallest, fit[i]);
+                }
+                else if (y[i] == 0 && excluded)
+                    separated[i] = -1;
             }
-            goto done;
+            if (candidates_now)
+            {
+#pragma omp parallel for schedule(static) if (N > 100000)
+                for (ST_int i = 0; i < N; i++)
+                    r[i] = separated[i] == 1 ? fit[i] : 0.0;
+                rc = ppml_relu_gap(S, X, N, K, q, r, nthreads, plan, &gap);
+                if (rc)
+                    goto done;
+            }
+            if (gap <= fmin(delta, 0.1 * smallest))
+            {
+                for (ST_int i = 0; i < N; i++)
+                {
+                    separated[i] = separated[i] == 1;
+                    if (certificate)
+                        certificate[i] = separated[i] ? fit[i] : 0;
+                }
+                rc = candidates_now;
+                goto done;
+            }
+            /* Not a certificate: the iteration goes on, with the rows just
+             * shown not to be separated held at zero as those with a positive
+             * outcome are. (S->weights are 1 now: the update below sets them
+             * and rebuilds the basis.) */
+            for (ST_int i = 0; i < N; i++)
+            {
+                if (separated[i] < 0)
+                {
+                    if (!constrained)
+                    {
+                        constrained = malloc((size_t)N * sizeof(*constrained));
+                        if (!constrained)
+                        {
+                            rc = -920;
+                            goto done;
+                        }
+                        memcpy(constrained, y, (size_t)N * sizeof(*constrained));
+                        y = constrained;
+                    }
+                    constrained[i] = 1.0;
+                    fit[i] = 0.0;
+                }
+                separated[i] = 0;
+            }
         }
         int changed_weights = 0, accelerated = 0;
         if (stuck)
@@ -682,6 +800,7 @@ done:
     free(r);
     free(fit);
     free(last);
+    free(constrained);
     return rc;
 }
 

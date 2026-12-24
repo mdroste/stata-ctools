@@ -99,6 +99,10 @@ program define cqreg, eclass byable(recall) prop(sw mi)
         di as error "cqreg: nopreprocess() must be nonnegative"
         exit 198
     }
+    if !inrange(`threads', 0, 256) {
+        di as error "cqreg: threads() must be between 0 and 256"
+        exit 198
+    }
     if `tolerance' <= 0 | `tolerance' > 1 | missing(`tolerance') {
         di as error "cqreg: tolerance() must be greater than zero and at most one"
         exit 198
@@ -225,6 +229,8 @@ program define cqreg, eclass byable(recall) prop(sw mi)
 
     * Parse variable list
     gettoken depvar indepvars : varlist
+    * As qreg, r(198) for a factor-variable outcome, with e() kept
+    _fv_check_depvar `depvar'
 
     * The previous results are released before the sample is marked: posting
     * a new e(sample) while the old one is held costs a pass over the data
@@ -321,6 +327,10 @@ program define cqreg, eclass byable(recall) prop(sw mi)
 
     * Expand factor variables to temporary numeric variables
     * This handles i.varname, c.varname, etc.
+    if "`weight'" != "" & strpos("`indepvars'", ".") {
+        _ctools_fvfreq `varlist' [`weight'`exp'], touse(`touse')
+        gettoken depvar indepvars : varlist
+    }
     if "`indepvars'" != "" {
         * Expand factor variables to temp numeric vars
         fvrevar `indepvars' if `touse'
@@ -423,252 +433,264 @@ program define cqreg, eclass byable(recall) prop(sw mi)
         local __bw = `__z_alpha' * sqrt(`nobs_w'^(-1)*`quantile'*(1-`quantile'))
     }
 
-    * Set up parameters via Stata scalars (expected by C plugin)
-    scalar __cqreg_quantile = `quantile'
-    scalar __cqreg_K = `nvars'              // depvar + indepvars
-    scalar __cqreg_vce_type = `vcetype'
-    scalar __cqreg_bw_method = `bwmethod_num'
-    scalar __cqreg_density_method = `denmethod_num'
-    scalar __cqreg_verbose = ("`verbose'" != "")
-    scalar __cqreg_tolerance = `tolerance'
-    scalar __cqreg_maxiter = `maxiter'
-    scalar __cqreg_nopreprocess = (`nopreprocess' > 0)
-    scalar __cqreg_bandwidth = `__bw'
-    scalar __cqreg_wtype = `wtype_num'
+    * From here on the internal scalars and matrices exist: they are dropped
+    * also after an error or a Break
+    capture noisily {
+        * Set up parameters via Stata scalars (expected by C plugin)
+        scalar __cqreg_quantile = `quantile'
+        scalar __cqreg_K = `nvars'              // depvar + indepvars
+        scalar __cqreg_vce_type = `vcetype'
+        scalar __cqreg_bw_method = `bwmethod_num'
+        scalar __cqreg_density_method = `denmethod_num'
+        scalar __cqreg_verbose = ("`verbose'" != "")
+        scalar __cqreg_tolerance = `tolerance'
+        scalar __cqreg_maxiter = `maxiter'
+        scalar __cqreg_nopreprocess = (`nopreprocess' > 0)
+        scalar __cqreg_bandwidth = `__bw'
+        scalar __cqreg_wtype = `wtype_num'
 
-    * Kernel method: qreg's KernelBWidth factor invnormal(q+h) - invnormal(q-h),
-    * missing when q-h <= 0 or q+h >= 1 (the plugin then exits with r(498))
-    if `denmethod_num' == 2 {
-        local __kernels "epanechnikov epan2 biweight cosine gaussian parzen rectangle triangle"
-        local __kpos : list posof "`kernel_name'" in __kernels
-        scalar __cqreg_kernel = `__kpos' - 1
-        scalar __cqreg_kfactor = cond(`quantile' - `__bw' > 0 & ///
-            `quantile' + `__bw' < 1, ///
-            invnormal(`quantile' + `__bw') - invnormal(`quantile' - `__bw'), .)
-    }
-
-    * Build threads option string
-    local threads_code ""
-    if `threads' > 0 {
-        local threads_code "threads(`threads')"
-    }
-
-    * Build varlist for plugin: depvar indepvars [cluster_var] [weight]
-    * Use expanded varlist (factor variables converted to temp numeric vars)
-    local plugin_varlist `varlist_expanded'
-    if `vcetype' == 2 {
-        local plugin_varlist `plugin_varlist' `clustervar'
-    }
-    if `wtype_num' {
-        local plugin_varlist `plugin_varlist' `wvar'
-    }
-    * With factor variables, the plugin picks the rows on which e(b) is
-    * posted with buildfvinfo (_ctools_fvpost); their factor variables come
-    * before the marker
-    if strpos("`indepvars'", ".") {
-        _ctools_fvpost_setup `indepvars', stub(__cqreg) names(`: word count `coef_names_all'') ///
-            varlist(`plugin_varlist')
-        if `__fvh_ok' local plugin_varlist `plugin_varlist' `__fvh_append'
-    }
-    * The sample marker goes last, in place of if `touse': the plugin reads
-    * it in parallel, where Stata answers an if one observation at a time
-    local plugin_varlist `plugin_varlist' `touse'
-    scalar __cqreg_touse = 1
-
-    * Create matrix to store VCE (plugin will fill __cqreg_V)
-    matrix __cqreg_V = J(`K_x' + 1, `K_x' + 1, 0)
-    * and the same covariance in the plugin's scaled response units (rank)
-    matrix __cqreg_Vn = J(`K_x' + 1, `K_x' + 1, 0)
-    * the observation numbers of the basis (the plugin fills the first
-    * __cqreg_basis_n)
-    matrix __cqreg_basis = J(1, `K_x' + 1, .)
-    scalar __cqreg_basis_n = 0
-
-    * Call the C plugin with full_regression subcommand
-    if "`verbose'" != "" quietly _ctools_clock __ct_call
-    capture noisily plugin call ctools_plugin `plugin_varlist', ///
-        "cqreg `threads_code' full_regression"
-
-    local reg_rc = _rc
-    if "`verbose'" != "" quietly _ctools_clock __ct_called
-    if `reg_rc' {
-        _ctools_cleanup cqreg
-        if `reg_rc' == 430 & "`iterate'" != "" exit 498
-        di as error "cqreg: regression failed (rc=`reg_rc')"
-        exit `reg_rc'
-    }
-
-    * Retrieve results from scalars set by C plugin
-    * e(N) is the sum of the fweights, as in qreg
-    local N_final = cond(`wtype_num' == 1, `nobs_w', __cqreg_N)
-    local K_keep = __cqreg_K_keep
-    local sum_adev = __cqreg_sum_adev
-    local sum_rdev = __cqreg_sum_rdev
-    local q_v = __cqreg_q_v
-    local sparsity = __cqreg_sparsity
-    local bandwidth = __cqreg_bandwidth
-    local iterations = __cqreg_iterations
-    local converged = __cqreg_converged
-    local nonunique = __cqreg_nonunique
-
-    * Get number of clusters if cluster VCE
-    local num_clusters = 0
-    if `vcetype' == 2 {
-        capture local num_clusters = __cqreg_N_clust
-        if _rc != 0 local num_clusters = .
-    }
-
-    * e(b) and e(V) in qreg's layout: every term in order, with zeros for
-    * omitted regressors (o. prefix) and for factor-variable base levels
-    tempname b V
-    if `"`coef_names_all'"' == "" {
-        * constant-only model
-        matrix `b' = (__cqreg_cons)
-        matrix `V' = __cqreg_V
-        matrix colnames `b' = _cons
-        matrix colnames `V' = _cons
-        matrix rownames `V' = _cons
-    }
-    else {
-        _ctools_ebv `b' `V', names(`coef_names_all') base(`coef_is_base') ///
-            stub(__cqreg) kkeep(`K_keep') vmatrix(__cqreg_V) cons(__cqreg_cons)
-    }
-    local K_full = colsof(`b')
-
-    * Assess covariance rank in the plugin's scaled response units (the
-    * spread of y near one), so it does not depend on the units of y. At
-    * extreme scales Stata's ereturn post can discard even a valid
-    * covariance; do not report a successful fit with a zero matrix
-    * substituted by that host check.
-    tempname rank_V rank_scale rank_inverse posted_scale
-    matrix `rank_V' = __cqreg_Vn
-    mata: st_numscalar("`rank_scale'", max(abs(st_matrix("`V'"))))
-    _ctools_fvpost `b' `V', touse(`touse') stub(__cqreg) terms(`indepvars') ///
-        depname(`depvar') obs(`N_final')
-    mata: st_numscalar("`posted_scale'", max(abs(st_matrix("e(V)"))))
-    if !missing(`rank_scale') & `rank_scale' > 0 & `posted_scale' == 0 {
-        ereturn clear
-        _ctools_cleanup cqreg
-        di as error "cqreg: Stata cannot post the covariance at this response scale; rescale the dependent variable"
-        exit 498
-    }
-
-    * Compute pseudo R-squared
-    local r2_p = 1 - `sum_adev' / `sum_rdev'
-
-    * Compute density at quantile (f_r = 1/sparsity)
-    local f_r = 1 / `sparsity'
-
-    * Store scalar results (matching qreg)
-    matrix `rank_inverse' = invsym(`rank_V')
-    ereturn scalar rank = rowsof(`rank_V') - diag0cnt(`rank_inverse')
-
-    * df_r as qreg: N - e(rank), so directions the VCE zeroes (no density)
-    * do not count
-    local df_r = `N_final' - e(rank)
-    ereturn scalar sparsity = `sparsity'
-    ereturn scalar bwidth = `bandwidth'
-    if `denmethod_num' == 2 {
-        ereturn scalar kbwidth = __cqreg_kbwidth
-    }
-    ereturn scalar df_m = `K_keep'
-    ereturn scalar df_r = `df_r'
-    ereturn scalar f_r = `f_r'
-    ereturn scalar N = `N_final'
-    ereturn scalar sum_w = `sum_w'
-    ereturn scalar q_v = `q_v'
-    ereturn scalar q = `quantile'
-    ereturn scalar sum_rdev = `sum_rdev'
-    ereturn scalar sum_adev = `sum_adev'
-    ereturn scalar convcode = cond(`converged', 0, 1)
-    ereturn scalar iterations = `iterations'
-    ereturn scalar r2_p = `r2_p'
-    * 1 when an edge of optimal solutions leaves the reported vertex (other
-    * coefficients attain the same minimum), 0 when none does, missing when
-    * the solver found no basis
-    ereturn scalar nonunique = cond(`nonunique' < 0, ., `nonunique')
-
-    if `vcetype' == 2 {
-        ereturn scalar N_clust = `num_clusters'
-    }
-
-    * Store macro results (matching qreg)
-    ereturn local cmd "cqreg"
-    ereturn local cmdline "`cmdline'"
-    ereturn local predict "qreg_p"
-    ereturn local properties "b V"
-    ereturn local marginsnotok "stdp stddp residuals"
-    ereturn local vce = cond(`vcetype'==0, "iid", cond(`vcetype'==1, "robust", "cluster"))
-    if `vcetype' != 0 ereturn local vcetype "Robust"
-    ereturn local denmethod "`denmethod_name'"
-    if `denmethod_num' == 2 {
-        ereturn local kernel "`kernel_name'"
-    }
-    ereturn local bwmethod = cond(`bwmethod_num'==0, "hsheather", cond(`bwmethod_num'==1, "bofinger", "chamberlain"))
-    ereturn local depvar "`depvar'"
-    if `vcetype' == 2 {
-        ereturn local clustvar "`clustervar_orig'"
-    }
-    if "`weight'" != "" {
-        ereturn local wexp "`exp'"
-        ereturn local wtype "`weight'"
-    }
-    * qreg's hidden results: the observation numbers of the basis of the
-    * linear program (the observations the fitted hyperplane passes
-    * through), empty when the solver identified none, and the solver's
-    * convergence tolerance (qreg's simplex reports its own, 1e-10)
-    local basis
-    if scalar(__cqreg_basis_n) > 0 & scalar(__cqreg_basis_n) < . {
-        forvalues j = 1/`=scalar(__cqreg_basis_n)' {
-            local basis `basis' `=__cqreg_basis[1, `j']'
+        * Kernel method: qreg's KernelBWidth factor invnormal(q+h) - invnormal(q-h),
+        * missing when q-h <= 0 or q+h >= 1 (the plugin then exits with r(498))
+        if `denmethod_num' == 2 {
+            local __kernels "epanechnikov epan2 biweight cosine gaussian parzen rectangle triangle"
+            local __kpos : list posof "`kernel_name'" in __kernels
+            scalar __cqreg_kernel = `__kpos' - 1
+            scalar __cqreg_kfactor = cond(`quantile' - `__bw' > 0 & ///
+                `quantile' + `__bw' < 1, ///
+                invnormal(`quantile' + `__bw') - invnormal(`quantile' - `__bw'), .)
         }
-    }
-    ereturn hidden local basis `"`basis'"'
-    ereturn hidden scalar tolerance = `tolerance'
-    * and the legacy globals qreg sets; $S_E_vl is the dependent variable
-    * and the coefficients' names (qreg's _rmcoll list)
-    local __vl : colnames e(b)
-    local __cons _cons
-    local __vl : list __vl - __cons
-    global S_E_mdf = e(df_m)
-    global S_E_tdf = e(df_r)
-    global S_E_rd = e(f_r)
-    global S_E_nobs = e(N)
-    global S_E_q = e(q)
-    global S_E_rq = e(q_v)
-    global S_E_rsd = e(sum_rdev)
-    global S_E_msd = e(sum_adev)
-    global S_E_vl "`depvar' `__vl'"
-    global S_E_frc = e(convcode)
-    global S_E_cmd "cqreg"
-    if "`verbose'" != "" quietly _ctools_clock __ct_posted
 
-    * Iteration log. The interior-point steps have no counterpart in qreg's
-    * iterations, so the log is qreg's final line: the iteration count and
-    * the minimized sum. nolog (or set iterlog off) hides it, as in qreg.
-    if "`trace'" != "" | ("`nolog'" == "" & ("`log'" != "" | "`c(iterlog)'" != "off")) {
-        di as text "Iteration `iterations':  Sum of abs. weighted deviations = " ///
-            as result %10.0g `sum_adev'
-    }
-    * trace: qreg prints the coefficients under each iteration's line; here,
-    * those of the solution
-    if "`trace'" != "" {
-        tempname __tb
-        matrix `__tb' = e(b)
-        di as result _skip(12) %9.0g `__tb'[1, 1] _c
-        forvalues j = 2/`=colsof(`__tb')' {
-            di as result "  " %9.0g `__tb'[1, `j'] _c
+        * Build threads option string
+        local threads_code ""
+        if `threads' > 0 {
+            local threads_code "threads(`threads')"
         }
-        di
+
+        * Build varlist for plugin: depvar indepvars [cluster_var] [weight]
+        * Use expanded varlist (factor variables converted to temp numeric vars)
+        local plugin_varlist `varlist_expanded'
+        if `vcetype' == 2 {
+            local plugin_varlist `plugin_varlist' `clustervar'
+        }
+        if `wtype_num' {
+            local plugin_varlist `plugin_varlist' `wvar'
+        }
+        * With factor variables, the plugin picks the rows on which e(b) is
+        * posted with buildfvinfo (_ctools_fvpost); their factor variables come
+        * before the marker
+        if strpos("`indepvars'", ".") {
+            _ctools_fvpost_setup `indepvars', stub(__cqreg) names(`: word count `coef_names_all'') ///
+                varlist(`plugin_varlist')
+            if `__fvh_ok' local plugin_varlist `plugin_varlist' `__fvh_append'
+        }
+        * The sample marker goes last, in place of if `touse': the plugin reads
+        * it in parallel, where Stata answers an if one observation at a time
+        local plugin_varlist `plugin_varlist' `touse'
+        scalar __cqreg_touse = 1
+
+        * Create matrix to store VCE (plugin will fill __cqreg_V)
+        matrix __cqreg_V = J(`K_x' + 1, `K_x' + 1, 0)
+        * and the same covariance in the plugin's scaled response units (rank)
+        matrix __cqreg_Vn = J(`K_x' + 1, `K_x' + 1, 0)
+        * the observation numbers of the basis (the plugin fills the first
+        * __cqreg_basis_n)
+        matrix __cqreg_basis = J(1, `K_x' + 1, .)
+        scalar __cqreg_basis_n = 0
+
+        * Call the C plugin with full_regression subcommand
+        if "`verbose'" != "" quietly _ctools_clock __ct_call
+        capture noisily plugin call ctools_plugin `plugin_varlist', ///
+            "cqreg `threads_code' full_regression"
+
+        local reg_rc = _rc
+        if "`verbose'" != "" quietly _ctools_clock __ct_called
+        if `reg_rc' {
+            * as qreg, no results are left behind, also where the release above
+            * was skipped
+            ereturn clear
+            if `reg_rc' == 1 exit 1
+            if `reg_rc' == 430 & "`iterate'" != "" exit 498
+            di as error "cqreg: regression failed (rc=`reg_rc')"
+            exit `reg_rc'
+        }
+
+        * Retrieve results from scalars set by C plugin
+        * e(N) is the sum of the fweights, as in qreg
+        local N_final = cond(`wtype_num' == 1, `nobs_w', __cqreg_N)
+        local K_keep = __cqreg_K_keep
+        local sum_adev = __cqreg_sum_adev
+        local sum_rdev = __cqreg_sum_rdev
+        local q_v = __cqreg_q_v
+        local sparsity = __cqreg_sparsity
+        local bandwidth = __cqreg_bandwidth
+        local iterations = __cqreg_iterations
+        local converged = __cqreg_converged
+        local nonunique = __cqreg_nonunique
+        local singular = __cqreg_singular
+
+        * Get number of clusters if cluster VCE
+        local num_clusters = 0
+        if `vcetype' == 2 {
+            capture local num_clusters = __cqreg_N_clust
+            if _rc != 0 local num_clusters = .
+        }
+
+        * e(b) and e(V) in qreg's layout: every term in order, with zeros for
+        * omitted regressors (o. prefix) and for factor-variable base levels
+        tempname b V
+        if `"`coef_names_all'"' == "" {
+            * constant-only model
+            matrix `b' = (__cqreg_cons)
+            matrix `V' = __cqreg_V
+            matrix colnames `b' = _cons
+            matrix colnames `V' = _cons
+            matrix rownames `V' = _cons
+        }
+        else {
+            _ctools_ebv `b' `V', names(`coef_names_all') base(`coef_is_base') ///
+                stub(__cqreg) kkeep(`K_keep') vmatrix(__cqreg_V) cons(__cqreg_cons)
+        }
+        local K_full = colsof(`b')
+
+        * Assess covariance rank in the plugin's scaled response units (the
+        * spread of y near one), so it does not depend on the units of y. At
+        * extreme scales Stata's ereturn post can discard even a valid
+        * covariance; do not report a successful fit with a zero matrix
+        * substituted by that host check.
+        tempname rank_V rank_scale rank_inverse posted_scale
+        matrix `rank_V' = __cqreg_Vn
+        mata: st_numscalar("`rank_scale'", max(abs(st_matrix("`V'"))))
+        _ctools_fvpost `b' `V', touse(`touse') stub(__cqreg) terms(`indepvars') ///
+            depname(`depvar') obs(`N_final')
+        mata: st_numscalar("`posted_scale'", max(abs(st_matrix("e(V)"))))
+        if !missing(`rank_scale') & `rank_scale' > 0 & `posted_scale' == 0 {
+            ereturn clear
+            di as error "cqreg: Stata cannot post the covariance at this response scale; rescale the dependent variable"
+            exit 498
+        }
+
+        * Compute pseudo R-squared
+        local r2_p = 1 - `sum_adev' / `sum_rdev'
+
+        * Compute density at quantile (f_r = 1/sparsity)
+        local f_r = 1 / `sparsity'
+
+        * Store scalar results (matching qreg)
+        matrix `rank_inverse' = invsym(`rank_V')
+        ereturn scalar rank = rowsof(`rank_V') - diag0cnt(`rank_inverse')
+
+        * df_r as qreg: N - e(rank), so directions the VCE zeroes (no density)
+        * do not count
+        local df_r = `N_final' - e(rank)
+        ereturn scalar sparsity = `sparsity'
+        ereturn scalar bwidth = `bandwidth'
+        if `denmethod_num' == 2 {
+            ereturn scalar kbwidth = __cqreg_kbwidth
+        }
+        ereturn scalar df_m = `K_keep'
+        ereturn scalar df_r = `df_r'
+        ereturn scalar f_r = `f_r'
+        ereturn scalar N = `N_final'
+        ereturn scalar sum_w = `sum_w'
+        ereturn scalar q_v = `q_v'
+        ereturn scalar q = `quantile'
+        ereturn scalar sum_rdev = `sum_rdev'
+        ereturn scalar sum_adev = `sum_adev'
+        ereturn scalar convcode = cond(`converged', 0, 1)
+        ereturn scalar iterations = `iterations'
+        ereturn scalar r2_p = `r2_p'
+        * 1 when an edge of optimal solutions leaves the reported vertex (other
+        * coefficients attain the same minimum), 0 when none does, missing when
+        * the solver found no basis
+        ereturn scalar nonunique = cond(`nonunique' < 0, ., `nonunique')
+
+        if `vcetype' == 2 {
+            ereturn scalar N_clust = `num_clusters'
+        }
+
+        * Store macro results (matching qreg)
+        ereturn local cmd "cqreg"
+        ereturn local cmdline "`cmdline'"
+        ereturn local predict "qreg_p"
+        ereturn local properties "b V"
+        ereturn local marginsnotok "stdp stddp residuals"
+        ereturn local vce = cond(`vcetype'==0, "iid", cond(`vcetype'==1, "robust", "cluster"))
+        if `vcetype' != 0 ereturn local vcetype "Robust"
+        ereturn local denmethod "`denmethod_name'"
+        if `denmethod_num' == 2 {
+            ereturn local kernel "`kernel_name'"
+        }
+        ereturn local bwmethod = cond(`bwmethod_num'==0, "hsheather", cond(`bwmethod_num'==1, "bofinger", "chamberlain"))
+        ereturn local depvar "`depvar'"
+        if `vcetype' == 2 {
+            ereturn local clustvar "`clustervar_orig'"
+        }
+        if "`weight'" != "" {
+            ereturn local wexp "`exp'"
+            ereturn local wtype "`weight'"
+        }
+        * qreg's hidden results: the observation numbers of the basis of the
+        * linear program (the observations the fitted hyperplane passes
+        * through), empty when the solver identified none, and the solver's
+        * convergence tolerance (qreg's simplex reports its own, 1e-10)
+        local basis
+        if scalar(__cqreg_basis_n) > 0 & scalar(__cqreg_basis_n) < . {
+            forvalues j = 1/`=scalar(__cqreg_basis_n)' {
+                local basis `basis' `=__cqreg_basis[1, `j']'
+            }
+        }
+        ereturn hidden local basis `"`basis'"'
+        ereturn hidden scalar tolerance = `tolerance'
+        * and the legacy globals qreg sets; $S_E_vl is the dependent variable
+        * and the coefficients' names (qreg's _rmcoll list)
+        local __vl : colnames e(b)
+        local __cons _cons
+        local __vl : list __vl - __cons
+        global S_E_mdf = e(df_m)
+        global S_E_tdf = e(df_r)
+        global S_E_rd = e(f_r)
+        global S_E_nobs = e(N)
+        global S_E_q = e(q)
+        global S_E_rq = e(q_v)
+        global S_E_rsd = e(sum_rdev)
+        global S_E_msd = e(sum_adev)
+        global S_E_vl "`depvar' `__vl'"
+        global S_E_frc = e(convcode)
+        global S_E_cmd "cqreg"
+        if "`verbose'" != "" quietly _ctools_clock __ct_posted
+
+        * Iteration log. The interior-point steps have no counterpart in qreg's
+        * iterations, so the log is qreg's final line: the iteration count and
+        * the minimized sum. nolog (or set iterlog off) hides it, as in qreg.
+        if "`trace'" != "" | ("`nolog'" == "" & ("`log'" != "" | "`c(iterlog)'" != "off")) {
+            di as text "Iteration `iterations':  Sum of abs. weighted deviations = " ///
+                as result %10.0g `sum_adev'
+        }
+        * trace: qreg prints the coefficients under each iteration's line; here,
+        * those of the solution
+        if "`trace'" != "" {
+            tempname __tb
+            matrix `__tb' = e(b)
+            di as result _skip(12) %9.0g `__tb'[1, 1] _c
+            forvalues j = 2/`=colsof(`__tb')' {
+                di as result "  " %9.0g `__tb'[1, `j'] _c
+            }
+            di
+        }
+
+        * Display results (matching qreg format exactly)
+        _cqreg_display, level(`level') `diopts'
+        if `singular' {
+            di as text "Note: the estimated density is zero in some direction (such as a factor level);"
+            di as text "      the standard errors depend on which coefficient gets zero variance."
+        }
+
+        * verbose: the timing breakdown, before the plugin's scalars are dropped
+        if "`verbose'" != "" _cqreg_timing `__ct_lap99' `__ct_call' `__ct_called' `__ct_posted'
     }
-
-    * Display results (matching qreg format exactly)
-    _cqreg_display, level(`level') `diopts'
-
-    * verbose: the timing breakdown, before the plugin's scalars are dropped
-    if "`verbose'" != "" _cqreg_timing `__ct_lap99' `__ct_call' `__ct_called' `__ct_posted'
-
+    local __rc = _rc
     _ctools_cleanup cqreg
+    if `__rc' exit `__rc'
 end
 
 * verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's
@@ -1100,6 +1122,33 @@ void _ctools_ebv_build(string scalar bname, string scalar Vname)
     if (hascons) names = names, "_cons"
     st_local("outnames", invtokens(names))
 }
+end
+
+* ctools: the weighted base levels of ib(freq). terms
+* _ctools_fvfreq <varlist> [weight], touse(): regress, areg and qreg take the
+* most frequent level by the sum of the weights as the base of ib(freq).f;
+* fvexpand and fvrevar take no weights. Each ib(freq).f of the varlist is
+* replaced by ib#.f with the level _rmcoll finds, in the caller's local
+* varlist, which is unchanged when there is none.
+program define _ctools_fvfreq
+    version 14.1
+    syntax anything [aw fw pw iw], touse(name)
+    local re "(?<![A-Za-z0-9_.])i?b\(freq\)\.([^ #().|]+)(?=[ #)|]|$)"
+    if !ustrregexm(`"`anything'"', "`re'") exit
+    local wgt [`weight'`exp']
+    while ustrregexm(`"`anything'"', "`re'") {
+        local var = ustrregexs(1)
+        local one "(?<![A-Za-z0-9_.])i?b\(freq\)\.`var'(?=[ #)|]|$)"
+        local base
+        capture _rmcoll ib(freq).`var' `wgt' if `touse', expand
+        if !_rc {
+            if ustrregexm("`r(varlist)'", "(^| )([0-9]+)b[a-z]*\.") local base = ustrregexs(2)
+        }
+        * no base found: the caller's expansion decides, or reports the error
+        if "`base'" == "" exit
+        local anything = ustrregexra(`"`anything'"', "`one'", "ib`base'.`var'")
+    }
+    c_local varlist `anything'
 end
 
 * ctools: ereturn post with buildfvinfo, on a few rows when that gives the same results
@@ -1768,7 +1817,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

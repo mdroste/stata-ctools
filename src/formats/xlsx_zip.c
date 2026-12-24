@@ -1,6 +1,6 @@
 /*
- * cimport_xlsx_zip.c
- * ZIP archive interface for XLSX import
+ * xlsx_zip.c
+ * ZIP archive interface for XLSX files
  *
  * Wrapper around miniz for extracting files from XLSX archives.
  */
@@ -47,18 +47,29 @@ static bool xlsx_zip_size_ok(xlsx_zip_archive *archive, const mz_zip_archive_fil
 
 xlsx_zip_archive *xlsx_zip_open_file(const char *filename)
 {
+    bool no_memory;
+    return xlsx_zip_open_checked(filename, &no_memory);
+}
+
+xlsx_zip_archive *xlsx_zip_open_checked(const char *filename, bool *no_memory)
+{
+    *no_memory = false;
     if (!filename)
         return NULL;
 
     xlsx_zip_archive *archive = (xlsx_zip_archive *)calloc(1, sizeof(xlsx_zip_archive));
     if (!archive)
+    {
+        *no_memory = true;
         return NULL;
+    }
 
     mz_zip_zero_struct(&archive->zip);
     archive->is_memory = false;
 
     if (!mz_zip_reader_init_file(&archive->zip, filename, 0))
     {
+        *no_memory = mz_zip_get_last_error(&archive->zip) == MZ_ZIP_ALLOC_FAILED;
         free(archive);
         return NULL;
     }
@@ -75,6 +86,28 @@ void xlsx_zip_close(xlsx_zip_archive *archive)
     free(archive);
 }
 
+/* Some writers store entry names with backslashes or a leading slash. Case is
+ * ignored, as in the exact lookup. */
+static bool xlsx_zip_same_path(const char *entry, const char *name)
+{
+    while (*entry == '/' || *entry == '\\')
+        entry++;
+    while (*name == '/')
+        name++;
+    for (;; entry++, name++)
+    {
+        int a = *entry == '\\' ? '/' : (unsigned char)*entry, b = (unsigned char)*name;
+        if (a >= 'A' && a <= 'Z')
+            a += 'a' - 'A';
+        if (b >= 'A' && b <= 'Z')
+            b += 'a' - 'A';
+        if (a != b)
+            return false;
+        if (!a)
+            return true;
+    }
+}
+
 size_t xlsx_zip_locate_file(xlsx_zip_archive *archive, const char *filename)
 {
     if (!archive || !filename)
@@ -82,7 +115,15 @@ size_t xlsx_zip_locate_file(xlsx_zip_archive *archive, const char *filename)
 
     int idx = mz_zip_reader_locate_file(&archive->zip, filename, NULL, 0);
     if (idx < 0)
+    {
+        char entry[1024];
+        const mz_uint count = mz_zip_reader_get_num_files(&archive->zip);
+        for (mz_uint i = 0; i < count; i++)
+            if (mz_zip_reader_get_filename(&archive->zip, i, entry, sizeof(entry)) &&
+                (strchr(entry, '\\') || entry[0] == '/') && xlsx_zip_same_path(entry, filename))
+                return i;
         return (size_t)-1;
+    }
 
     return (size_t)idx;
 }

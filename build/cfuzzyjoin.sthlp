@@ -70,7 +70,7 @@ Groups of similar strings (as {cmd:strgroup})
 {synopt:{opt compat(reclink)}}run the installed {cmd:reclink} for its pairing of duplicate records{p_end}
 {synopt:{opt wm:atch(numlist)}}weights of agreement, one per variable; default 1 each{p_end}
 {synopt:{opt wnom:atch(numlist)}}weights of disagreement; default {opt wmatch()}{p_end}
-{synopt:{opt orb:lock(varlist|none)}}compare only records that agree on at least one of these variables; default all of {varlist} when it has four or more{p_end}
+{synopt:{opt orbl:ock(varlist|none)}}compare only records that agree on at least one of these variables; default all of {varlist} when it has four or more{p_end}
 {synopt:{opt req:uired(varlist)}}compare only records that agree on all of these variables{p_end}
 {synopt:{opt exa:ctstr(varlist)}}string variables compared as equal or not, without the bigram comparator{p_end}
 {synopt:{opt exc:lude(filename)}}leave out the pairs, and their records, already matched in {it:filename}{p_end}
@@ -92,15 +92,15 @@ Groups of similar strings (as {cmd:strgroup})
 {synopt:{opt w:eights(wgtfunc)}}weight grams by their frequency: {cmd:noweights} (the default), {cmd:simple}, {cmd:root} or {cmd:log}{p_end}
 {synopt:{opt wgtf:ile(filename)}}take the gram frequencies from {it:filename}{p_end}
 {synopt:{opt t:hreshold(#)}}keep pairs scoring at least {it:#}; default 0.5 (two datasets only){p_end}
-{synopt:{opt stopw:ordsauto}}ignore grams found in more than {opt swthreshold()} of the observations{p_end}
-{synopt:{opt swt:hreshold(#)}}frequency of stopwords per observation; default 0.2{p_end}
-{synopt:{opt di:agnose}}report the most frequent grams and what the index can save{p_end}
+{synopt:{opt stopw:ordsauto}}ignore grams found in more than {opt swthreshold()} of the observations (two datasets only){p_end}
+{synopt:{opt swt:hreshold(#)}}frequency of stopwords per observation; default 0.2 (two datasets only){p_end}
+{synopt:{opt di:agnose}}report the most frequent grams and what the index can save (two datasets only){p_end}
 {synopt:{opt g:enerate(newvarname)}}name of the score variable; default {cmd:similscore}{p_end}
 {synopt:{opt over:ride}}replace the data in memory even when they have unsaved changes{p_end}
 {synopt:{opt ti:me}}display the date and time at the start and the end{p_end}
 {synopt:{opt compat(matchit)}}run installed {cmd:matchit} for original diagnostics and Mata state{p_end}
 {synopt:{opt strictw:eights}}refuse a weighted join if {opt wgtfile()} lacks any gram{p_end}
-{synopt:{opt f:lag(#)}}progress interval under {opt compat(matchit)}{p_end}
+{synopt:{opt f:lag(#)}}progress interval under {opt compat(matchit)}; must be positive{p_end}
 {synopt:{opt keepm:ata}}retain working data under {opt compat(matchit)}{p_end}
 {synopt:{opt verbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
@@ -110,7 +110,7 @@ Groups of similar strings (as {cmd:strgroup})
 {synopthdr:group_options}
 {synoptline}
 {synopt:{opt norm:alize(shorter|longer|none)}}divide the edit distance by the length of the shorter string (the default), of the longer one, or by nothing{p_end}
-{synopt:{opt first}}match only strings with the same first character{p_end}
+{synopt:{opt first}}match only strings with the same first letter, in either case{p_end}
 {synopt:{opt noclean}}do not trim leading and trailing blanks before comparing{p_end}
 {synopt:{opt compat(strgroup)}}run installed {cmd:strgroup} with its original rules{p_end}
 {synopt:{opt longt:ext}}compare complete grouping strings over 2,045 bytes{p_end}
@@ -153,7 +153,11 @@ variables of {varlist}, as {cmd:reclink} does. String variables are compared
 with reclink's bigram comparator, and numeric variables (and strings in
 {opt exactstr()}) as equal or not. The agreement of each variable is weighted
 by {opt wmatch()} and {opt wnomatch()}, and the score of a pair ranges from 0
-to 1; records equal on every variable score 1. The match is the using record
+to 1; records equal on every variable score 1. Such a pair is a perfect match:
+it is kept whatever {opt minscore()} is, and its using records are not compared
+with the other master observations, as in {cmd:reclink}. For example, if the
+master has Smith and Smithe and {it:filename} has only Smith, Smithe gets no
+match. Otherwise the match is the using record
 with the highest score, if that score exceeds {opt minscore()}; if several
 records tie for the highest score, all of them are matches. The result
 keeps every master observation and adds the score, {opt idusing()}, the using
@@ -201,7 +205,10 @@ and no missing values.
 
 {phang}
 {opt idusing(varname)} is required and names the variable of {it:filename} that
-identifies its observations, with the same conditions.
+identifies its observations, with the same conditions. The result has both
+identifiers, so its name must differ from every variable in the master data,
+{opt idmaster()} included (error 110). If both files call it {cmd:id}, rename
+one first.
 
 {phang}
 {opt gen(newvarname)} is required and names the new variable that holds the
@@ -217,7 +224,8 @@ many common values, such as a city, a small one.
 {phang}
 {opt wnomatch(numlist)} gives the weight of disagreement of each variable.
 A small value means that disagreement is common even among true matches
-(phone numbers change). The default is {opt wmatch()}.
+(phone numbers change). The default is {opt wmatch()}. Do not use negative
+weights: they are accepted, as in {cmd:reclink}, but the scores can then exceed 1.
 
 {phang}
 {opt orblock(varlist|none)} compares a master observation only with the using
@@ -244,7 +252,8 @@ of the search, so that {cmd:cfuzzyjoin link} can be run again with other
 settings on what is left. They stay in the result without a match.
 
 {phang}
-{opt minscore(#)} is the score a match must exceed; default 0.6.
+{opt minscore(#)} is the score a match that is not perfect must exceed; default
+0.6.
 
 {phang}
 {opt minbigram(#)} is the bigram score at which two strings count as agreeing;
@@ -259,7 +268,8 @@ differ from {varlist}, in the same order.
 {opt uprefix(string)} is the prefix of the using matching variables brought
 into the result; default {cmd:U}. A using variable named like a master
 variable of {varlist} takes the prefix; other using variables that the master
-data already have are not brought in.
+data already have are not brought in. The master variable keeps its values but may
+get a wider storage type, as with {helpb merge}.
 
 {phang}
 {opt _merge(newvarname)} names the merge variable; default {cmd:_merge}.
@@ -300,7 +310,8 @@ token; {cmd:tkngram,} {it:n} tokens and n-grams. {cmd:soundex} and
 the full soundex key, {cmd:soundex_ext} the growing prefixes of that key and
 {cmd:nysiis_fk} the full NYSIIS key; {cmd:token_soundex} and {cmd:tokenwrap}
 apply them to each token. Strings too short for one gram are one gram. All
-methods count bytes and are case sensitive.
+methods count bytes. The phonetic methods ignore the case of ASCII letters; the
+others are case sensitive.
 
 {phang}
 {opt score(scorefunc)} sets the score of two gram vectors with dot product N
@@ -324,12 +335,12 @@ are added to those of the file, as {cmd:matchit} does. It applies only with
 Only pairs that share a gram are scored, even with {cmd:threshold(0)}.
 
 {phang}
-{opt stopwordsauto} treats grams more frequent than {opt swthreshold()} times
+{opt stopwordsauto}, with {cmd:using}, treats grams more frequent than {opt swthreshold()} times
 the number of observations of both datasets as stopwords: they are left out of
 the vectors. This saves time on common grams at the cost of some matches.
 
 {phang}
-{opt diagnose} lists the most frequent grams of each dataset and the grams that
+{opt diagnose}, with {cmd:using}, lists the most frequent grams of each dataset and the grams that
 cost the index the most comparisons.
 
 {phang}
@@ -344,6 +355,8 @@ unsaved changes.
 {phang}
 {opt time} prints timestamps. Use {opt compat(matchit)} for progress
 under {opt flag()}, the full diagnostic tables and {opt keepmata} data.
+With {opt flag()} of 0 or less, the command stops without a result and without an
+error, as {cmd:matchit} does.
 The wrapper releases its callback pointers on success and on error so
 that {cmd:clear all} can unload the code safely.
 
@@ -447,7 +460,8 @@ before any selection and in the result. {cmd:cfuzzyjoin match}
 reads complete text {cmd:strL} values, including strings longer than 2,045
 bytes, and retains complete text in join results. Binary matching text is
 not supported. {cmd:link} compares complete matching strings. Keep
-{opt idusing()} within 2,045 bytes. {cmd:group} requires {opt longtext}
+{opt idusing()} within 2,045 bytes. {cmd:link} compares at most 64 variables
+(error 103). {cmd:group} requires {opt longtext}
 above 2,045 bytes because distance calculations can become expensive.
 {opt compat(strgroup)} uses the original 244-byte comparisons, blank
 handling and large-group checks. Do not combine it with {opt longtext}.
@@ -521,13 +535,19 @@ and search again using the name alone.{p_end}
 
 {pstd}
 {cmd:cfuzzyjoin match} with {cmd:using} stores {cmd:r(N)}, the number of
-pairs. {cmd:cfuzzyjoin group} stores:
+pairs, and, with {opt weights()} and {opt wgtfile()}, {cmd:r(N_imputed)}, the
+number of distinct grams that {opt wgtfile()} lacks. {cmd:cfuzzyjoin group}
+stores:
 
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Scalars}{p_end}
 {synopt:{cmd:r(N)}}number of strings grouped{p_end}
 {synopt:{cmd:r(groups)}}number of groups{p_end}
-{synopt:{cmd:r(distinct)}}number of distinct strings{p_end}
+{synopt:{cmd:r(distinct)}}number of distinct strings, counted within each by-group{p_end}
+
+{pstd}
+With {opt compat()} or a custom {cmd:matchit} function, the original command runs.
+It stores no results, and {opt verbose} and {opt threads()} have no effect.
 
 
 {title:Author}

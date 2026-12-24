@@ -74,6 +74,24 @@ foreach spec in "price i.fneg" "price mpg if nosuch > 1" "price mpg if make > 1"
     else test_fail `"previous estimates after: `spec'"' "regress r(`rrc') keeps `rkeep', cregress r(`crc') keeps `ckeep'"
 }
 
+* a dataset without observations
+preserve
+quietly drop if 1
+foreach spec in "price mpg" "price mpg, vce(robust)" "price mpg, vce(cluster turn)" ///
+    "price mpg if mpg < 3" "price i.rep78" "price i.rep78#c.mpg" "price mpg [aw=weight]" ///
+    "price mpg [fw=rep78]" "price i.rep78 [fw=rep78]" {
+    _cr_error "`spec'"
+}
+foreach spec in "price mpg, absorb(rep78)" "price mpg, absorb(rep78) vce(cluster turn)" {
+    capture quietly areg `spec'
+    local rrc = _rc
+    capture quietly cregress `spec'
+    local crc = _rc
+    if `rrc' & `crc' == `rrc' test_pass `"no observations: `spec' (r(`rrc'))"'
+    else test_fail `"no observations: `spec'"' "areg r(`rrc'), cregress r(`crc')"
+}
+restore
+
 * hc2 and hc3 together: regress computes HC2
 quietly regress price mpg weight, hc2 hc3
 matrix ref_V = e(V)
@@ -113,7 +131,7 @@ quietly save `before_async'
 quietly regress y x1 x2 x3
 matrix ref_b = e(b)
 matrix ref_V = e(V)
-foreach fault in between finish {
+foreach fault in between finish post {
     quietly regress y x1
     global CTOOLS_cregress_fault `fault'
     capture quietly cregress y x1 x2 x3
@@ -121,6 +139,8 @@ foreach fault in between finish {
     global CTOOLS_cregress_fault
     capture confirm matrix e(b)
     local noresults = _rc != 0 & "`e(cmd)'" == ""
+    local left : all scalars "__cregress_*"
+    if "`left'" != "" local noresults 0
     capture cf _all using `before_async'
     local same = !_rc & c(k) == `k0'
     if `crc' & `noresults' & `same' test_pass "overlap: a failure (`fault') leaves no results"
@@ -151,6 +171,32 @@ foreach spec in "price mpg [iw=gear_ratio], absorb(rep78)" "price mpg, absorb(re
     local crc = _rc
     if `rrc' & `crc' == `rrc' test_pass `"error: `spec' (r(`rrc'))"'
     else test_fail `"error: `spec'"' "areg r(`rrc'), cregress r(`crc')"
+}
+
+* options regress and areg refuse
+sysuse auto, clear
+_cr_error "price mpg, robust vce(cluster rep78)"
+_cr_error "price mpg, vce(cluster turn foreign) robust"
+foreach spec in "price mpg, absorb()" "price mpg, absorb( )" "price mpg, abs()" ///
+    "price mpg, absorb(rep78) robust vce(cluster rep78)" {
+    capture quietly areg `spec'
+    local rrc = _rc
+    capture quietly cregress `spec'
+    local crc = _rc
+    if `rrc' & `crc' == `rrc' test_pass `"error: `spec' (r(`rrc'))"'
+    else test_fail `"error: `spec'"' "areg r(`rrc'), cregress r(`crc')"
+}
+
+* no observations: no earlier results stay, also with factor variables
+foreach spec in "price i.rep78 if price > 1e9" "price i.rep78 [fw=rep78] if price > 1e9" ///
+    "price i.rep78#c.mpg if price > 1e9" {
+    foreach c in regress cregress {
+        quietly regress price mpg
+        capture quietly `c' `spec'
+        local s_`c' = "`=_rc' `e(cmd)'"
+    }
+    if "`s_regress'" == "2000 " & "`s_cregress'" == "`s_regress'" test_pass "no observations: `spec'"
+    else test_fail "no observations: `spec'" "`s_cregress' against `s_regress'"
 }
 
 print_summary "cregress errors"

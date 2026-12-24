@@ -76,15 +76,17 @@ void _cjoinby_types()
      sharedstrl          the shared ones held as strL on either side
      payshared           under update, the other shared ones (the plugin
                          applies update to them)
-   A shared variable that is a string in one dataset and a number in the
-   other, or a frame alias in the master, is in none: merge leaves it alone. */
+     mismatched  the shared ones that are a string in one dataset and a
+                 number in the other: only their metadata are used
+   A frame alias in the master is in none: merge leaves it alone. */
 void _cjoinby_classify(string rowvector keys, string rowvector mastervars,
     string rowvector mastertypes, string rowvector aliasvars, real scalar update)
 {
     transmorphic M, K, A
     string rowvector newvars, newtypes, newstrl, paynew, shared, targets, sharedstrl, payshared
+    string rowvector mismatched
     string scalar name, ut, mt, target
-    real scalar j, k, nnew, nstrl, npay, nshared, nsstrl, nspay
+    real scalar j, k, nnew, nstrl, npay, nshared, nsstrl, nspay, nmis
 
     M = asarray_create()
     for (j = 1; j <= cols(mastervars); j++) asarray(M, mastervars[j], j)
@@ -94,8 +96,8 @@ void _cjoinby_classify(string rowvector keys, string rowvector mastervars,
     for (j = 1; j <= cols(aliasvars); j++) asarray(A, aliasvars[j], 1)
     k = st_nvar()
     newvars = newtypes = newstrl = paynew = J(1, k, "")
-    shared = targets = sharedstrl = payshared = J(1, k, "")
-    nnew = nstrl = npay = nshared = nsstrl = nspay = 0
+    shared = targets = sharedstrl = payshared = mismatched = J(1, k, "")
+    nnew = nstrl = npay = nshared = nsstrl = nspay = nmis = 0
     for (j = 1; j <= k; j++) {
         name = st_varname(j)
         if (asarray_contains(K, name)) continue
@@ -109,7 +111,10 @@ void _cjoinby_classify(string rowvector keys, string rowvector mastervars,
         }
         if (asarray_contains(A, name)) continue
         mt = mastertypes[asarray(M, name)]
-        if ((substr(mt, 1, 3) == "str") != (substr(ut, 1, 3) == "str")) continue
+        if ((substr(mt, 1, 3) == "str") != (substr(ut, 1, 3) == "str")) {
+            mismatched[++nmis] = name
+            continue
+        }
         target = _cjoinby_wider(mt, ut)
         shared[++nshared] = name
         targets[nshared] = target
@@ -124,6 +129,7 @@ void _cjoinby_classify(string rowvector keys, string rowvector mastervars,
     st_local("sharedtargets", _cjoinby_first(targets, nshared))
     st_local("sharedstrl", _cjoinby_first(sharedstrl, nsstrl))
     st_local("payshared", _cjoinby_first(payshared, nspay))
+    st_local("mismatched", _cjoinby_first(mismatched, nmis))
 }
 
 /* The variables of vars whose storage type differs from its target, in
@@ -267,7 +273,8 @@ void _cjoinby_meta_collect(string rowvector newvars, string rowvector common,
 
 /* Append the using notes of owner (a variable or _dta) to the master's, as
    merge does: a note whose text the master's own notes already hold is left
-   out. notes are the using note texts, in order. */
+   out, and so is an empty one (a note that notes drop deleted). notes are the
+   using note texts, in order. */
 void _cjoinby_notes_append(string scalar owner, string colvector notes)
 {
     real scalar n0, k, j, h
@@ -279,11 +286,11 @@ void _cjoinby_notes_append(string scalar owner, string colvector notes)
     for (h = 1; h <= n0; h++) have[h] = st_global(owner + "[note" + strofreal(h) + "]")
     k = n0
     for (j = 1; j <= rows(notes); j++) {
-        if (anyof(have, notes[j])) continue
+        if (notes[j] == "" | anyof(have, notes[j])) continue
         k++
         st_global(owner + "[note" + strofreal(k) + "]", notes[j])
     }
-    if (k != n0) st_global(owner + "[note0]", strofreal(k))
+    if (k != n0 | st_global(owner + "[note0]") == "") st_global(owner + "[note0]", strofreal(k))
 }
 
 /* Run in the master, once the new variables exist. Applies what
@@ -333,28 +340,25 @@ void _cjoinby_meta_apply(real scalar update)
         for (j = i; j <= rows(C); j++) {
             if (C[j, 1] != owner) break
             name = C[j, 2]
-            if (isnew) {
-                st_global(owner + "[" + name + "]", C[j, 3])
-                continue
-            }
             if (regexm(name, "^note[0-9]+$")) {
                 if (name != "note0" & strtoreal(substr(name, 5, .)) <= n) {
                     notes[strtoreal(substr(name, 5, .))] = C[j, 3]
                 }
                 continue
             }
-            if (st_global(owner + "[" + name + "]") == "") {
+            if (isnew | st_global(owner + "[" + name + "]") == "") {
                 st_global(owner + "[" + name + "]", C[j, 3])
             }
         }
-        if (!isnew & n > 0) _cjoinby_notes_append(owner, notes)
+        if (n > 0) _cjoinby_notes_append(owner, notes)
         i = j
     }
     if (update) {
         K = asarray(A, "common")
         for (j = 1; j <= rows(K); j++) {
             if (K[j, 2] != "" & st_varlabel(K[j, 1]) == "") st_varlabel(K[j, 1], K[j, 2])
-            if (K[j, 3] != "" & st_varvaluelabel(K[j, 1]) == "") {
+            if (K[j, 3] == "" | !st_isnumvar(K[j, 1])) continue
+            if (st_varvaluelabel(K[j, 1]) == "") {
                 st_varvaluelabel(K[j, 1], K[j, 3])
             }
         }
@@ -570,8 +574,9 @@ program define cjoinby, rclass
     if c(stata_version) >= 16 local caller_frame `c(frame)'
     * Stata keeps e(sample) in a hidden column that joinby moves with each
     * master observation (0 on using-only ones) but the plugin cannot reach.
-    * When it is set, hold the estimates with e(sample) copied into a master
-    * variable, which the join carries, and unhold them afterwards.
+    * When it is set, hold the estimates, which turns the column into a master
+    * variable that the join carries, and unhold them afterwards. (Hold's copy
+    * option would rewrite the column twice; see csort.ado.)
     local esample : e(functions)
     local esample : list posof "sample" in esample
     if `esample' {
@@ -582,7 +587,7 @@ program define cjoinby, rclass
     nobreak {
         macro drop CTOOLS_cjoinby_plugin CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar CTOOLS_cjoinby_done
         if `esample' {
-            _estimates hold `eshold', copy varname(`esvar')
+            _estimates hold `eshold', restore varname(`esvar')
             global CTOOLS_cjoinby_esvar `esvar'
         }
         if `presnap' preserve
@@ -846,8 +851,8 @@ program define _cjoinby_impl, rclass
         * The other using variables. A variable the master also has is
         * shared: the master's values stand, unless update fills them in. A
         * shared variable that is a string in one dataset and a number in
-        * the other, or a frame alias in the master, is left alone, as merge
-        * leaves it.
+        * the other keeps its values but takes the using metadata; a frame
+        * alias in the master is left alone. Both as in merge.
         mata: _cjoinby_classify(tokens(st_local("keys")), tokens(st_local("mastervars")), ///
             tokens(st_local("mastertypes")), tokens(st_local("aliasvars")), `="`update'" != ""')
 
@@ -866,7 +871,7 @@ program define _cjoinby_impl, rclass
         local newlabels : list ulabels - masterlabels
         local commonvars `keys' `shared'
         mata: _cjoinby_meta_collect(tokens(st_local("newvars")), ///
-            tokens(st_local("commonvars")), tokens(st_local("newlabels")))
+            tokens(st_local("commonvars") + " " + st_local("mismatched")), tokens(st_local("newlabels")))
 
         * strL values the plugin cannot write: kept in Mata, found by the
         * using observation number the plugin gives each output row
@@ -953,7 +958,7 @@ program define _cjoinby_impl, rclass
     * Change the master: storage types, new variables and their metadata,
     * observations
     * =========================================================================
-    if `undo' mata: _cjoinby_undo_record(tokens(st_local("commonvars")))
+    if `undo' mata: _cjoinby_undo_record(tokens(st_local("commonvars") + " " + st_local("mismatched")))
     * Validation hook: fail as Break would before the first change
     if "$CTOOLS_cjoinby_fault" == "record" exit 1
 
@@ -1116,6 +1121,10 @@ program define _cjoinby_impl, rclass
         }
         * joinby marks the data changed; plugin stores do not
         mata: st_updata(1)
+        * As after joinby, the result has no file name: save without one would
+        * overwrite the master's file
+        global S_FN
+        global S_FNDATE
         if "$CTOOLS_cjoinby_fault" == "committed" error 1
     }
 
@@ -1328,7 +1337,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

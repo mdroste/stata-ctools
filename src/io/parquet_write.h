@@ -161,8 +161,7 @@ int pqw_close(pqw_writer *w, char *err, size_t errcap);
 void pqw_set_cancel(pqw_writer *w, int (*fn)(void));
 /* Frees the writer without writing a footer (the caller removes the file). */
 void pqw_abort(pqw_writer *w);
-/* Bytes written so far and row groups finished. */
-int64_t pqw_bytes(const pqw_writer *w);
+/* Row groups finished so far. */
 int pqw_rowgroups(const pqw_writer *w);
 /* Seconds spent encoding and writing (summed over calls). Pages are written
    by a helper thread while the caller goes on, so writing overlaps the

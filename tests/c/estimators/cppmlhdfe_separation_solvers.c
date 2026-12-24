@@ -54,6 +54,27 @@ static void init(HDFE_State *s, int n, int groups) {
  assert(!ctools_hdfe_alloc_buffers(s,0,4));
 }
 static void destroy(HDFE_State *s) {free(s->weights);ctools_hdfe_state_cleanup(s);}
+/* Two regressors and two effects: the rows the ReLU check drops are those of
+ * every certificate of separation (found in exact arithmetic), not all that
+ * the iteration's last fit leaves positive. */
+static void relu_drops(int n, const double *y, const double *x, const int *first, const int *second,
+                       const int *expected, int dropped) {
+ HDFE_State s;memset(&s,0,sizeof(s));s.N=n;s.G=2;s.num_threads=1;
+ s.tolerance=1e-8;s.maxiter=10000;s.has_weights=1;
+ s.weights=calloc(n,sizeof(double));s.factors=calloc(2,sizeof(FE_Factor));
+ for(int g=0;g<2;g++) {
+  const int *level=g?second:first;FE_Factor *f=&s.factors[g];
+  f->has_intercept=1;f->levels=calloc(n,sizeof(int));
+  for(int i=0;i<n;i++){f->levels[i]=level[i];if(level[i]>f->num_levels)f->num_levels=level[i];}
+  f->counts=calloc(f->num_levels,sizeof(double));f->weighted_counts=calloc(f->num_levels,sizeof(double));
+  for(int i=0;i<n;i++)f->counts[level[i]-1]++;
+ }
+ assert(!ctools_hdfe_alloc_buffers(&s,0,4));
+ int *sep=malloc(n*sizeof(int));double *z=malloc(n*sizeof(double));
+ assert(ppml_relu_ex(&ppml_options,&s,y,x,n,2,sep,1,z)==dropped);
+ for(int i=0;i<n;i++)assert(sep[i]==expected[i] && (z[i]>0)==expected[i]);
+ free(sep);free(z);destroy(&s);
+}
 int main(void) {
  mock.spouterr=message;mock.spoutsml=message;
  for(int run=0;run<30;run++) {
@@ -68,6 +89,24 @@ int main(void) {
   for(int i=0;i<60;i++){y[i]=(i%5)?1:0;x[60+i]=cos(i);}
   assert(ppml_relu(&ppml_options, &s,y,x,60,2,sep,1)==0);
   destroy(&s);
+ }
+ {
+  /* Six zeros keep a positive fit without a negative residual; none is separated */
+  const double y[]={4,1,2,0,0,1,1,0,0,0,0,1,1,0,0,2,0,1};
+  const double x[]={1.1,1,1.1,0.4,0.1,0.5,0.4,-0.9,-1.9,1.3,-0.9,-1.2,1.7,-0.4,-0.2,-1.1,-0.3,0.3,0,0,0,0,2.1,0,0,0,0,2.1,0,2.1,2.1,2.1,0,2.1,0,0};
+  const int first[]={1,2,3,4,5,5,6,1,3,4,6,2,7,7,4,6,6,4};
+  const int second[]={1,1,1,1,1,2,2,2,2,3,3,3,3,3,4,4,5,5};
+  const int separated[]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+  relu_drops(18,y,x,first,second,separated,0);
+ }
+ {
+  /* Four do; three are separated, and the fourth is not */
+  const double y[]={0,0,0,3,0,2,3,1,1,0,1,0};
+  const double x[]={-0.7,-0.4,-2,-0.2,-0.6,-1.6,0.7,0.1,0.1,1.7,-1,0.3,2.2,0,0,0,0,0,0,0,2.2,2.2,0,0};
+  const int first[]={1,2,3,4,5,5,2,5,1,2,3,4};
+  const int second[]={1,1,1,1,2,2,2,2,3,3,4,4};
+  const int separated[]={1,1,0,0,0,0,0,0,0,1,0,0};
+  relu_drops(12,y,x,first,second,separated,3);
  }
  HDFE_State s;init(&s,60,2);
  double y[60],x[60];int sep[60];

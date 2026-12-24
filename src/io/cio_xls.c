@@ -178,7 +178,7 @@ int cio_scan_xls(cio_dataset *dataset, const char *path)
     if (!w)
     {
         ctools_error("cimport", "%s", xls_getError(err));
-        return 603;
+        return err == LIBXLS_ERROR_MALLOC ? 909 : 603;
     }
     xlsWorkSheet *ws = NULL;
     int which = 0;
@@ -243,7 +243,7 @@ int cio_scan_xls(cio_dataset *dataset, const char *path)
     }
     if (err != LIBXLS_OK)
     {
-        rc = 610;
+        rc = err == LIBXLS_ERROR_MALLOC ? 909 : 610;
         goto done;
     }
     if (xls_results.count)

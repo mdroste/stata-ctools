@@ -44,5 +44,85 @@ global CTOOLS_cgenerate_route
 if `rc' test_fail "a failed store frees the kept values" "r(`rc')"
 else test_pass "a failed store frees the kept values"
 
+* A dataset with observations and no variables. Stata discards the
+* observations, the data label, notes and characteristics along with the last
+* variable, and cgenerate dropped the variable it had made whenever the plugin
+* refused a statement or failed: generate then ran on 0 observations and the
+* call returned 0.
+capture program drop _cg_novars
+program define _cg_novars
+    clear
+    quietly set obs 3000
+    label data `"label with "quotes""'
+    char _dta[one] "1"
+    char _dta[two] `"a "quoted" value"'
+    note: first note
+    note: second note
+end
+global CTOOLS_cgenerate_route c
+
+* The plugin refuses these after the variable exists: generate's result,
+* return code and random-number state
+foreach stmt in "double y = runiform() if runiform() < .5" "double y = _n if sum(_n) > 5" ///
+    "y = rnormal(sum(1), 1)" "double y = sum(sum(_n))" "y = runiform(1)" {
+    foreach cmd in generate cgenerate {
+        _cg_novars
+        set seed 7788
+        capture `cmd' `stmt'
+        local rc_`cmd' = _rc
+        local rng_`cmd' `"`c(rngstate)'"'
+        local chars_`cmd' : char _dta[]
+        _ctools_rb_state
+        local state_`cmd' `"`r(state)'"'
+    }
+    mata: st_local("same", strofreal(st_local("state_generate") == st_local("state_cgenerate")))
+    if `rc_generate' == `rc_cgenerate' & _N == 3000 & `same' & ///
+        "`chars_generate'" == "`chars_cgenerate'" & `"`rng_generate'"' == `"`rng_cgenerate'"' {
+        test_pass "no variables, refused: `stmt'"
+    }
+    else test_fail "no variables, refused: `stmt'" ///
+        "r(`rc_cgenerate') for r(`rc_generate'), _N = `=_N', same state: `same'"
+}
+
+* A failure after the variable exists leaves the dataset as it was
+foreach fault in write break {
+    foreach stmt in "y = _n * 2" "double y = rnormal()" `"y = "a" + "b""' {
+        _cg_novars
+        local chars : char _dta[]
+        _ctools_rb_state
+        local before `"`r(state)'"'
+        local rng `"`c(rngstate)'"'
+        global CTOOLS_cgenerate_fault `fault'
+        capture cgenerate `stmt'
+        local rc = _rc
+        global CTOOLS_cgenerate_fault
+        local chars_now : char _dta[]
+        _ctools_rb_state
+        local after `"`r(state)'"'
+        mata: st_local("same", strofreal(st_local("before") == st_local("after")))
+        if `rc' == cond("`fault'" == "write", 459, 1) & `same' & ///
+            "`chars'" == "`chars_now'" & `"`rng'"' == `"`c(rngstate)'"' {
+            test_pass "no variables, `fault': `stmt'"
+        }
+        else test_fail "no variables, `fault': `stmt'" "r(`rc'), _N = `=_N', same state: `same'"
+    }
+}
+
+* e(sample) can be all there is: posting it turns the only variable into a
+* hidden one, which is lost with the last variable too
+clear
+quietly set obs 3000
+generate byte touse = _n <= 1200
+ereturn post, esample(touse)
+capture noisily {
+    cgenerate double y = _n if sum(_n) > 5
+    assert _N == 3000 & y == _n if _n > 2
+    count if e(sample)
+    assert r(N) == 1200
+}
+if _rc test_fail "no variables but e(sample)" "r(`=_rc')"
+else test_pass "no variables but e(sample)"
+global CTOOLS_cgenerate_route
+
 print_summary "cgenerate rollback"
 global CTOOLS_TEST_COMPLETE "checks"

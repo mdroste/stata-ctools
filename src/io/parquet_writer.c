@@ -1725,11 +1725,6 @@ void pqw_abort(pqw_writer *w)
     writer_free(w);
 }
 
-int64_t pqw_bytes(const pqw_writer *w)
-{
-    return w ? w->offset : 0;
-}
-
 int pqw_rowgroups(const pqw_writer *w)
 {
     return w ? w->ngroups : 0;

@@ -1,4 +1,4 @@
-/* Regression contracts for SEP22_ASTRA_AUDIT.md. No network data required. */
+/* cdecode with quotes, missing codes and long text in the labels, and refusals before any change. */
 do tests/stata/lib/validate_setup.do
 capture noisily {
     clear

@@ -138,7 +138,11 @@ program define csample, byable(onecall)
         local nobs_sample = _N
     }
     else {
-        marksample touse, novarlist
+        if `"`if'"' != "" {
+            tempvar touse
+            _ctools_mark `touse' `macval(if)' `in'
+        }
+        else marksample touse, novarlist
         * The plugin counts the sample (emptyok below), which saves a pass
         * over the data; count here only where an empty sample must exit
         * before the by()/in error
@@ -172,8 +176,9 @@ program define csample, byable(onecall)
     * Generate seed from Stata's RNG (respects -set seed-). Pass two exact
     * 31-bit halves: a single ~62-bit value loses digits in a macro. An
     * empty selection, found by the plugin, puts the RNG state back: it
-    * draws nothing, as when the ado counted the sample first.
-    if !`whole' local rngstate = c(rngstate)
+    * draws nothing, as when the ado counted the sample first. So does a
+    * plugin error.
+    local rngstate = c(rngstate)
     local seed_hi = string(floor(runiform() * 2147483647), "%10.0f")
     local seed_lo = string(floor(runiform() * 2147483647), "%10.0f")
 
@@ -264,18 +269,21 @@ program define csample, byable(onecall)
     }
 
     capture scalar drop _csample_compacted
+    * The arguments go through a local: a long list of by() variables exceeds
+    * Stata's limit on the plugin argument
+    local __ctools_args "`threads_opt' `keep_idx' `nby' `by_indices' `opts'"
     * Call plugin with ALL variables (cencode pattern)
     * Pass keep_idx so C code knows which variable to write to
     if `__timing' quietly _ctools_clock __ct_call
     nobreak {
-    capture noisily plugin call ctools_plugin `allvars' `touse', ///
-        "csample `threads_opt' `keep_idx' `nby' `by_indices' `opts'"
+    capture noisily plugin call ctools_plugin `allvars' `touse', "csample argslocal"
     if _rc {
         local rc = _rc
         foreach field in nobs kept compacted dropped ngroups threads threads_max openmp_enabled ///
             time_load time_sort time_sample time_store time_total time_parse time_compact time_cleanup {
             capture scalar drop _csample_`field'
         }
+        set rngstate `rngstate'
         exit `rc'
     }
     if `__timing' quietly _ctools_clock __ct_post
@@ -441,7 +449,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -497,6 +505,91 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc {
+            * the plugin's first use; the command reports a load that fails
+            capture _ctools_load
+            if !_rc {
+                capture program ctools_plugin, plugin using("`__ctools_plugin'")
+                capture plugin call ctools_plugin, "mark scan"
+            }
+            if _rc local _ctm_ok
+        }
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" mark `touse' `macval(0)'
 end
 
 * _ctools_strlkey — numeric stand-ins for strL keys the plugin cannot read

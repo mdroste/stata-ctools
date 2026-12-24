@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from tests import ROOT
-from tests.harness.native import (build, build_and_run, compiler, darwin, harness, memory_build,
-                                  memory_run, run_cleanup, run_test, sanitizer, system)
+from tests.harness.native import (SRC, build, build_and_run, compiler, darwin, harness, memory_build,
+                                  memory_run, replace_once, run_cleanup, run_test, sanitizer, system)
 
 
 def test_harness_guards_native():
@@ -329,6 +329,22 @@ def test_arena_reset_native():
     """A failed allocation while the arena resets cleans up."""
     with tempfile.TemporaryDirectory(prefix="ctools-failure-cleanup-") as directory:
         run_cleanup(Path(directory), "arena_reset", harness("fault_alloc.c") + harness("arena_reset.c"))
+
+
+def test_dispatch_native():
+    """The dispatcher needs no allocation for a short command string, and keeps the state an
+    earlier call holds when it cannot copy a long one."""
+    plugin = replace_once((SRC / "ctools_plugin.c").read_text(encoding="utf-8"),
+                          '#include "ctools_commands.def"',
+                          'CTOOLS_COMMAND("csort", CTOOLS_CMD_CSORT, test_handler, test_cleanup)')
+    plugin = ("#define malloc test_malloc\n#undef strdup\n#define strdup test_strdup\n" + plugin
+              + "\n#undef malloc\n#undef strdup\n")
+    source = replace_once(harness("dispatch.c"), "/* DISPATCHER */", plugin)
+    with tempfile.TemporaryDirectory(prefix="ctools-dispatch-") as directory:
+        run_test(Path(directory), "dispatch", source,
+                 [name for name in ("stplugin.c", "ctools_runtime.c", "ctools_threads.c",
+                                    "ctools_parse.c", "ctools_release.c", "ctools_async.c",
+                                    "ctools_cancel.c") if (SRC / name).is_file()])
 
 
 def test_thread_pool_create_failure_native():

@@ -7,7 +7,7 @@
  * `use, clear`. This reaches what the SPI cannot write: strL values of any
  * length (binary included), every storage type, new variables, variable and
  * value labels, formats, characteristics and the data label. See
- * docs/development/DTA_WRITER.md for the format facts and measurements.
+ * docs/development/DTA_WRITER.md for the format facts.
  *
  * Indices: columns are 0-based positions in spec->cols, and the file numbers
  * variables from 1 in the same order. Rows are 0-based; the file numbers

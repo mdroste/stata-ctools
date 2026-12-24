@@ -63,5 +63,30 @@ capture noisily {
 }
 if _rc test_fail "group(wide x), missing threads(4) past the hash budget matches egen" "r(`=_rc')"
 else test_pass "group(wide x), missing threads(4) past the hash budget matches egen"
+* _all with a key only egen can read: the labels do not name the sample marker
+clear
+quietly set obs 4
+gen id = _n
+gen strL L = "k"
+quietly replace L = 3000*"x" in 2
+capture noisily {
+    egen e1 = group(_all) if id > 1, label
+    local text1 : label (e1) 3
+    local label1 : variable label e1
+    drop e1
+    label drop e1
+    egen e2 = tag(_all) if id > 1
+    local label2 : variable label e2
+    drop e2
+    cegen e1 = group(_all) if id > 1, label
+    assert `"`: label (e1) 3'"' == `"`text1'"'
+    assert `"`: variable label e1'"' == `"`label1'"'
+    drop e1
+    label drop e1
+    cegen e2 = tag(_all) if id > 1
+    assert `"`: variable label e2'"' == `"`label2'"'
+}
+if _rc test_fail "group(_all) and tag(_all) if, with a long strL key, are labeled as egen labels them" "r(`=_rc')"
+else test_pass "group(_all) and tag(_all) if, with a long strL key, are labeled as egen labels them"
 print_summary "cegen group"
 global CTOOLS_TEST_COMPLETE "checks"

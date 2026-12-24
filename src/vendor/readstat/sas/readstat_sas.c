@@ -426,6 +426,8 @@ cleanup:
 
 sas_header_info_t *sas_header_info_init(readstat_writer_t *writer, int is_64bit) {
     sas_header_info_t *hinfo = calloc(1, sizeof(sas_header_info_t));
+    if (hinfo == NULL) /* ctools */
+        return NULL;
     hinfo->creation_time = writer->timestamp;
     hinfo->modification_time = writer->timestamp;
     hinfo->page_size = SAS_DEFAULT_PAGE_SIZE;

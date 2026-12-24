@@ -9,7 +9,9 @@
 * new variable and the comparison (type, format and values: exact, or in
 * fast mode within 4e-15 of generate's, which covers the cases' sums of
 * function values) are not timed. Both commands of a pair start from one RNG state, so random draws
-* compare too. Prints the median of each case and writes every timing to the
+* compare too. Case esample repeats the arithmetic case after a regression and
+* a variable created since, which Stata keeps behind its hidden e(sample)
+* variable. Prints the median of each case and writes every timing to the
 * CSV.
 args output sizes reps workers builddir cases route mode
 if `"`output'"' == "" local output "temp/cgenerate/timings.csv"
@@ -17,7 +19,7 @@ if `"`sizes'"' == "" local sizes "100000 1000000"
 if "`reps'" == "" local reps 7
 if "`workers'" == "" local workers 0
 if `"`builddir'"' == "" local builddir "build"
-if `"`cases'"' == "" local cases "arithmetic if float function byte integer in lag sum by_n by_N by_lag by_sum string string_fn string_test string_var string_num sin exp atan atan2 invlogit math5 runiform rnormal rnormal_ms runiformint"
+if `"`cases'"' == "" local cases "arithmetic if float function byte integer in lag sum by_n by_N by_lag by_sum string string_fn string_test string_var string_num sin exp atan atan2 invlogit math5 runiform rnormal rnormal_ms runiformint esample"
 capture mkdir "temp"
 capture mkdir "temp/cgenerate"
 adopath ++ "src/ado"
@@ -104,6 +106,10 @@ foreach n of local sizes {
         forvalues rep = 1/`reps' {
             local order = cond(mod(`rep', 2), "g c", "c g")
             local rngstate `c(rngstate)'
+            if "`case'" == "esample" {
+                quietly regress x1 x2
+                quietly generate byte later = 1
+            }
             foreach m of local order {
                 local cmd = cond("`m'" == "g", "generate", "cgenerate")
                 quietly set rngstate `rngstate'
@@ -114,7 +120,9 @@ foreach n of local sizes {
                 local s_`m' = `t1' - `t0'
                 if "`m'" == "`: word 1 of `order''" rename r reference
                 else {
-                    capture assert r == reference | ("`mode'" != "exact" & ///
+                    capture confirm string variable r
+                    if !_rc capture assert r == reference
+                    else capture assert r == reference | ("`mode'" != "exact" & ///
                         r < . & reference < . & abs(r - reference) <= 4e-15 * abs(reference))
                     local ok = !_rc
                     capture assert "`: type r'" == "`: type reference'" & ///
@@ -127,6 +135,10 @@ foreach n of local sizes {
                 }
             }
             file write `results' "`n',`case',`rep',`s_g',`s_c'" _n
+            if "`case'" == "esample" {
+                drop later
+                ereturn clear
+            }
         }
         mata: st_local("mg", strofreal(_cgb_median(st_local("tg"))))
         mata: st_local("mc", strofreal(_cgb_median(st_local("tc"))))

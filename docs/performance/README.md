@@ -25,7 +25,8 @@ another shape of data (for example `reghdfe_cluster`, `import_excel`,
 `reshape_long`). A ctools command with several Stata counterparts has
 comparisons for each, and each times the ctools command again. The README
 chart draws one bar per Stata command, from the smallest to the largest
-speedup over all its cases and sizes.
+speedup over all its cases and sizes (two for `summarize`: with and without
+`detail`).
 
 | ctools command | Comparisons |
 |---|---|
@@ -38,6 +39,7 @@ speedup over all its cases and sizes.
 | `ccollapse` | `collapse_mean`, `collapse_stats`, `collapse_str`, `collapse_w`, and the same for `gcollapse` and `fcollapse` |
 | `cstatsby` | `statsby` (`regress` by 100 groups), `statsby_sum` (`summarize`), `statsby_many` (`regress` by firm), `statsby_generic` (`ci means`, run in Stata for each group) |
 | `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, and the same for `gegen` |
+| `csummarize` | `summarize` (five variables, one of each numeric storage type) and `summarize_detail` (the same with `detail`); ten and three identical calls |
 | `cdistinct` | `distinct`, `gdistinct` |
 | `creplace` | `replace`, `replace_if`, `replace_float`, `replace_int`, `replace_str` (ten identical statements each) |
 | `cgenerate` | `generate`, `generate_if`, `generate_float`, `generate_fn`, `generate_lag`, `generate_str`, `generate_random` (ten statements each) |
@@ -55,6 +57,10 @@ speedup over all its cases and sizes.
 | `cregress` | `regress`, `regress_robust`, `regress_cluster` (clusters of 200 rows), `regress_fe` (`i.category i.group`, 104 levels), and with `absorb(firm)` `areg` and `areg_cluster` |
 | `clogistic` | `logit`, `logit_robust`, `logit_cluster` (clusters of 200 rows), `logit_fe` (`i.category i.group`, 104 levels) |
 | `cprobit` | `probit`, `probit_cluster` |
+
+The commands not listed have one comparison for each command they replace, named
+by it: `ipolate` and `cipolate` for `cinterpolate`, `geonear` and `geodist` for
+`cgeonear`, `encode` for `cencode`.
 
 The commands of every comparison are in the `profile_readme` block of
 `benchmarks/profiles.do`, which also writes `pairs.csv` (each
@@ -104,9 +110,7 @@ An older ctools release installed its own linear `cipolate.ado`. The profiler
 stops if `cipolate` is that copy, and `readme_benchmarks.do` skips the
 comparison. Delete the old file and run `ssc install cipolate`.
 
-## Run from a terminal
-
-Run the following commands in a terminal from the ctools folder.
+Run the commands of the following sections in a terminal, from the ctools folder.
 
 ## Start with a small dataset
 
@@ -134,8 +138,8 @@ Open `temp/timings-full/results.md` to read the results.
 ## Refresh some commands
 
 To time only some comparisons again and update their entries in the published
-results and chart, keeping every other entry as it is, build the plugin, set
-`CTOOLS_STATA_EXECUTABLE`, and name the commands:
+results and chart, keeping every other entry as it is, build the plugin and name the commands (on Windows, set
+`CTOOLS_STATA_EXECUTABLE` first):
 
 ```sh
 python3 benchmarks/bench.py refresh-profile creghdfe csort distinct
@@ -156,23 +160,22 @@ The README comparison runs `distinct firm group region sector` against
 `cdistinct` on the same 20-variable datasets at 1M, 10M, and 25M rows. It
 counts each column separately: firm identifiers, numeric groups, regions,
 and string sector codes. Every column's count and the original row order are
-checked outside the timed region. The comparison uses one timed call per
-command and size, as in the other README profiles.
+checked outside the timed region.
 
-To run only this pair, with four Stata/MP processors and the default ctools
-thread setting:
+To time only this comparison, without publishing it:
 
 ```sh
-python3 benchmarks/bench.py do profile_readme --output temp/timings-distinct temp/timings-distinct "1000000 10000000 25000000" 4 distinct
-python3 benchmarks/bench.py summarize-profile temp/timings-distinct --pairs distinct --publish
+python3 benchmarks/bench.py do profile_readme --output temp/timings-distinct temp/timings-distinct "1000000 10000000" 4 distinct
+python3 benchmarks/bench.py summarize-profile temp/timings-distinct --pairs distinct --sizes 1000000 10000000
 ```
 
-`--pairs` limits the summary and publication to the selected comparisons.
-The summarizer requires every size a comparison runs at (all three, or 1M and
-10M for `qreg`, `ppmlhdfe` and `geonear`) before publishing. `--publish`
-replaces the timings of the selected comparisons in
-`docs/benchmarks/readme_profile/timings.csv`, keeps the others, rewrites
-`results.md` and redraws `speedups.svg`, the chart at the top of the README.
+The last arguments of the first command are the sizes, the Stata/MP processors
+and the comparisons. To publish new times, use
+[`refresh-profile`](#refresh-some-commands), here
+`python3 benchmarks/bench.py refresh-profile distinct`. (`summarize-profile
+--publish` rewrites the timings, `results.md` and the chart but not
+`manifest.json`, which would then describe an older build.)
+
 The chart also shows the comparisons timed on their own workloads (`reclink`,
 `matchit`, `strgroup`), from `docs/benchmarks/readme_profile/other_workloads.csv`; update that file
 when a command page's performance table changes. The layout of the chart, the
@@ -206,6 +209,24 @@ panels late) or out of one time series, `tsset` the data outside the timed
 region, and fill the gaps. After both, every variable is checked against the
 Stata command's result.
 
+## Compare summary statistics
+
+The README comparisons `summarize` and `summarize_detail` time ten calls, and
+three with `detail`, on five variables: a byte, an int, a long, a float and a double. The
+chart draws `summarize, detail` as a bar of its own, because its speedup is much
+larger. Outside the timed region, the profile checks that both commands leave
+the same bits in `r()` and the data unchanged.
+
+`benchmarks/csummarize.do` times `summarize` and `csummarize` on 20 variables
+at 1,000 to 1M observations: one or several variables, `if`, weights, `detail`,
+by-groups, and with the table displayed. It checks that both leave the same
+bits in `r()`. Run it in Stata from the ctools folder (its first lines list
+the arguments):
+
+```stata
+do benchmarks/csummarize.do
+```
+
 ## Compare inequality measures
 
 The `ineqdeco` comparison runs `ineqdeco income [aw=w]` against
@@ -218,10 +239,8 @@ the timed region, so the other comparisons keep the 20 variables. The checks
 outside the timed region are the observation count, `r(N)` (every income
 used) and a Gini index that agrees between the two commands to 1e-8.
 
-```sh
-python3 benchmarks/bench.py do profile_readme --output temp/timings-ineq temp/timings-ineq "1000000 10000000 25000000" 4 "ineqdeco ineqdec0"
-python3 benchmarks/bench.py summarize-profile temp/timings-ineq --pairs ineqdeco ineqdec0 --publish
-```
+To time and publish them again, run
+`python3 benchmarks/bench.py refresh-profile ineqdeco ineqdec0`.
 
 ## Compare pairwise joins
 
@@ -233,12 +252,8 @@ result has as many observations as the master and three more variables. The
 observation count, the 23 variables and the pairing of every observation with
 an event of its firm are checked outside the timed region.
 
-To run only this pair:
-
-```sh
-python3 benchmarks/bench.py do profile_readme --output temp/timings-joinby temp/timings-joinby "1000000 10000000 25000000" 4 joinby
-python3 benchmarks/bench.py summarize-profile temp/timings-joinby --pairs joinby --publish
-```
+To time and publish it again, run
+`python3 benchmarks/bench.py refresh-profile joinby`.
 
 ## Compare nearest neighbors and distances
 
@@ -246,17 +261,15 @@ The `geonear` comparison finds, for every observation of the 20-variable
 datasets, the nearest of `N`/200 places: the base coordinates are the
 profile's normal variables `z` and `noise` (degrees, within a few of 0), and
 the places are one per firm, at the coordinates of its first observation. It
-runs at 1M and 10M rows (`geonear` takes several minutes at 10M). The
+runs at 1M and 10M rows (`geonear` takes minutes at 10M). The
 `geodist` comparison computes one ellipsoid distance per observation,
 `geodist z noise x2 x3, gen(result)` against `cgeonear`'s distance form with
 the same arguments, at all three sizes. The checks outside
 the timed region are the observation count, the 22 (or 21) variables and a
 nonmissing neighbor and distance (or distance) in every observation.
 
-```sh
-python3 benchmarks/bench.py do profile_readme --output temp/timings-geo temp/timings-geo "1000000 10000000 25000000" 4 "geonear geodist"
-python3 benchmarks/bench.py summarize-profile temp/timings-geo --pairs geonear geodist --publish
-```
+To time and publish them again, run
+`python3 benchmarks/bench.py refresh-profile geonear geodist`.
 
 ## Compare fuzzy joins
 
@@ -365,14 +378,15 @@ on`/`off` and `profiler report` identify ado helper costs; temporary
 
 ## View published results
 
-Published timings describe the builds and settings recorded with each run.
 The README profile
 measures linear `cinterpolate` against `ipolate`, `cinterpolate, cubic`
 against SSC `cipolate`, and `chdfe` against SSC `hdfe`. The published profile
 uses 1 million, 10 million and 25 million observations, subject to each
 workload's size limit.
-The manifest records the machine, thread counts and, for each comparison, the
-measured build and the number of passes (the smallest time is kept).
+The manifest records the machine and thread counts and, for each comparison, the
+date, release, protocol, source commit and plugin checksum it was measured with
+and the number of passes (the smallest time is kept). It also lists comparisons
+without published times.
 `csort` and `cmerge` do best on data with many
 observations relative to variables; their speedups shrink as the number of
 variables grows.
@@ -388,18 +402,11 @@ and preserves comparisons that were not rerun. Use `--dry-run` to check the
 selection, and `--build` to point at a frozen build when other work may change
 `build/`. Do not splice rows into published files or edit generated results.
 
-On Windows, build from PowerShell so the plugin includes OpenMP:
-
-```powershell
-$env:MSYSTEM='MINGW64'
-& C:\msys64\usr\bin\bash.exe -lc "cd /g/GitHub/stata-ctools && make windows"
-```
-
 After a refresh, run the documentation and performance checks:
 
 ```sh
-python -m tests.repo.checks docs
-python -c "from tests.repo.check_runner import test_performance; test_performance()"
+python3 -m tests.repo.checks docs
+python3 -c "from tests.repo.check_runner import test_performance; test_performance()"
 ```
 
 Keep logs, driver do-files, generated data, and exploratory results under

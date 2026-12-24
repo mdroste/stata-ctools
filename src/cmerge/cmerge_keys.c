@@ -26,47 +26,6 @@ static inline double cmerge_get_missval(void)
 
 #define CMERGE_IS_MISSING(val) ((val) >= cmerge_get_missval())
 
-/* Check if all keys are numeric (for fast path selection) */
-int cmerge_all_keys_numeric(stata_data *data, int nkeys)
-{
-    for (int k = 0; k < nkeys; k++) {
-        if (data->vars[k].type != STATA_TYPE_DOUBLE) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-/* Fast path: compare all-numeric keys without type checking in loop */
-int cmerge_compare_keys_numeric(stata_data *data_a, size_t row_a,
-                                 stata_data *data_b, size_t row_b,
-                                 int nkeys)
-{
-    for (int k = 0; k < nkeys; k++) {
-        double val_a = data_a->vars[k].data.dbl[row_a];
-        double val_b = data_b->vars[k].data.dbl[row_b];
-
-        /* Missing value handling - must distinguish extended missing (.a, .b, etc.) */
-        int miss_a = CMERGE_IS_MISSING(val_a);
-        int miss_b = CMERGE_IS_MISSING(val_b);
-
-        if (miss_a | miss_b) {
-            if (miss_a && miss_b) {
-                /* Both missing - compare actual values to distinguish .a, .b, .z, etc. */
-                if (val_a < val_b) return -1;
-                if (val_a > val_b) return 1;
-                continue;  /* Same missing type */
-            }
-            return miss_a ? 1 : -1;
-        }
-
-        /* Use subtraction for branchless comparison when possible */
-        if (val_a < val_b) return -1;
-        if (val_a > val_b) return 1;
-    }
-    return 0;
-}
-
 /* Fast path: compare same-dataset numeric keys */
 int cmerge_compare_keys_numeric_same(stata_data *data, size_t row_a,
                                       size_t row_b, int nkeys)

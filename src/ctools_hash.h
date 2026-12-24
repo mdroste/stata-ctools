@@ -16,7 +16,6 @@
 #include "ctools_arena.h"
 
 /* Default configuration */
-#define CTOOLS_HASH_LOAD_FACTOR  0.75
 
 /* ============================================================================
  * String -> Integer Hash Table (for cencode)

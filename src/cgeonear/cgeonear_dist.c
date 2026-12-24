@@ -202,7 +202,9 @@ static ST_retcode geodist_vars(const char *args)
     rc = ctools_stata_rc(ctools_data_load(&fd, vars, (size_t)nv, 0, 0, flags));
     if (rc)
         goto done;
-    for (int j = 0; j < nv; j++)
+    const size_t n = fd.data.nobs;
+    /* A dataset without observations loads no columns (fd.data.vars is NULL) */
+    for (int j = 0; j < nv && n; j++)
         if (fd.data.vars[j].type != STATA_TYPE_DOUBLE)
         {
             rc = 109;
@@ -210,10 +212,9 @@ static ST_retcode geodist_vars(const char *args)
         }
     if (timing)
         geodist_lap(tphase, &nphase, &tlap);
-    const size_t n = fd.data.nobs;
     const double *colv[4] = {NULL, NULL, NULL, NULL};
     for (int j = 0; j < 4; j++)
-        if (col[j] >= 0)
+        if (n && col[j] >= 0)
             colv[j] = fd.data.vars[col[j]].data.dbl;
     /* geodist's checks: coordinate j's range on the observations whose
      * variables up to j are all nonmissing */

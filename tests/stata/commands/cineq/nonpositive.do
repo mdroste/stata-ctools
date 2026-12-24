@@ -105,5 +105,26 @@ if !missing(`ref', `r0', `r1', `se') & reldif(`c1', `ref') < 1e-12 & ///
     reldif(r(wgini_1), `r1') < 1e-12 ///
     test_pass "wgini with a negative mean as ineqdec0"
 else test_fail "wgini with a negative mean as ineqdec0" "cineq `c1' `c2' ref `ref'"
+
+* an all-zero variable or subgroup: Sen's index is 0, as ineqdec0's
+clear
+set obs 6
+gen double z = 0
+gen double y = cond(_n<=3, 0, _n)
+gen byte g = _n > 3
+capture noisily {
+    quietly ineqdec0 z
+    assert r(wgini) == 0
+    quietly cineq z, compat(ineqdec0)
+    assert r(gini) == 0 & r(wgini) == 0
+    quietly ineqdec0 y, bygroup(g) welfare
+    assert r(wgini_0) == 0
+    quietly cineq y, compat(ineqdec0) bygroup(g) welfare
+    assert r(wgini_0) == 0
+    quietly cineq z, nonpositive stats(gini wgini) reps(5) seed(1) noprint
+    assert r(se_gini) == 0 & r(se_wgini) == 0
+}
+if _rc test_fail "wgini of an all-zero variable and subgroup" "r(`=_rc')"
+else test_pass "wgini of an all-zero variable and subgroup"
 print_summary "cineq nonpositive"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -1,6 +1,6 @@
 #include "formats/excel_address.h"
 /*
- * cimport_xlsx_xml.c
+ * xlsx_xml.c
  * Lightweight SAX-style XML parser for XLSX files
  */
 

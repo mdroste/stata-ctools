@@ -10,8 +10,9 @@ in their original order. It records the sort order unless you specify
 
 Only `in` ranges are supported; `if` is not allowed. An `in` range or a dataset
 containing `strL` variables runs `sort, stable` by default. This also
-applies above 2,147,483,647 observations. Use `compat(sort) unstable`
-for native tie order with the original sort seed.
+applies above 2,147,483,647 observations, and when `e(sample)` is set and the
+dataset has no room for another variable (see `c(maxvar)`). Use
+`compat(sort) unstable` for native tie order with the original sort seed.
 
 Break takes effect after sorting finishes. If a read, write, or allocation
 fails during reordering, `csort` restores the original row order. Reload the
@@ -26,7 +27,7 @@ no observations. `nosortedby` never empties the dataset.
 
 ## Syntax
 
-```stata
+```text
 csort varlist [in] [, compat(sort) unstable options]
 ```
 
@@ -36,9 +37,9 @@ csort varlist [in] [, compat(sort) unstable options]
 |--------|-------------|
 | `algorithm(string)` | Sort algorithm: `auto` (default), `lsd`, `msd`, `timsort`, `sample`, `counting`, `merge`, or `ips4o` |
 | `stream(#)` | Stream 1–16 variables at a time |
-| `nostream` | Disable automatic streaming, which `csort` uses when its copy of the data would take more than half of the available memory |
+| `nostream` | Disable automatic streaming, which `csort` uses when its copy of the data would take more than half of the available memory. Overrides `stream()` |
 | `nosortedby` | Skip the final step that records the data as sorted (the sort marker) |
-| `compat(sort)` | Keep the caller's `r()` results. The default posts sorting diagnostics. |
+| `compat(sort)` | Keep the caller's `r()` results, also after an error. The default posts sorting diagnostics. |
 | `unstable` | With `compat(sort)`, call native `sort` for its seed-dependent tie order. Use only native sort options. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
@@ -55,7 +56,7 @@ csort price, compat(sort)
 display r(N)
 ```
 
-The displayed count is 22. Without `compat(sort)`, `r(N)` is 74, the number of rows sorted.
+The displayed count is 22. Without `compat(sort)`, `r(N)` is 74, the number of observations in the dataset.
 
 ```stata
 sysuse auto, clear
@@ -75,7 +76,7 @@ available algorithms.
 
 - Numeric variables (all Stata numeric types)
 - Fixed-width string variables
-- strL variables, as keys or not: datasets with strL variables are sorted by `sort, stable`; `nosortedby` then clears the sort marker, and the timing results are missing
+- strL variables, as keys or not: datasets with strL variables are sorted by `sort, stable`; `nosortedby` then clears the sort marker
 - Multiple sort keys (sorts by first variable, then second, etc.)
 
 ## Stored results
@@ -84,15 +85,20 @@ available algorithms.
 
 | Result | Description |
 |--------|-------------|
-| `r(N)` | Observations in the sorted dataset |
-| `r(time_load)`, `r(time_sort)`, `r(time_permute)` | Loading, ordering, and permutation times in seconds |
-| `r(time_store)`, `r(time_stream)`, `r(time_cleanup)` | Storage, streaming, and cleanup times in seconds |
+| `r(N)` | Observations in the dataset |
+| `r(time_load)`, `r(time_sort)` | Seconds loading the data and finding the order |
+| `r(time_store)` | Seconds reordering the observations and writing them back |
+| `r(time_permute)`, `r(time_stream)` | Streaming mode: seconds reordering the sort variables and streaming the others; otherwise 0 |
+| `r(time_cleanup)` | Seconds freeing memory; usually 0 |
 | `r(time_total)` | Total C plugin time in seconds |
 | `r(stream)` | Whether streaming was used |
 | `r(threads_max)`, `r(openmp_enabled)` | Thread limit and OpenMP availability |
 | `r(algorithm)`, `r(sortvars)`, `r(cmd)` | Algorithm, sort keys, and command name |
 
-A timing result is missing when the selected method does not measure that stage.
+Without `in`, data already marked as sorted by exactly the varlist are left
+alone, and all times are 0. When `sort, stable` does the work (see
+[Overview](#overview)), all times are missing. In both cases, `r(stream)` is 0,
+and `r(threads_max)` and `r(openmp_enabled)` are missing.
 
 Native `sort` leaves the caller's `r()` results alone. By default, `csort` replaces them with the results above.
 
@@ -115,8 +121,3 @@ again even though the observations are already ordered.
 
 - [ctools Overview](../../README.md)
 - [cmerge](cmerge.md) - Merge datasets
-
-## Explicit reference behavior
-
-`compat(sort)` preserves incoming `r()` scalars, macros and matrices,
-including on errors. Without it, csort continues to post diagnostics.

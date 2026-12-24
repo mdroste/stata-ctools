@@ -35,6 +35,26 @@ capture noisily {
 }
 if _rc test_fail "S08 bootstrap draw counts" "r(`=_rc')"
 else test_pass "S08 bootstrap draw counts"
+
+* weight() marks the data changed, as bsample does, also when the plugin
+* stores the counts in the variable itself; a refused draw does not
+capture noisily {
+    clear
+    set obs 40
+    gen byte st = mod(_n, 2)
+    gen byte w = 0
+    foreach how in "cbsample, weight(w)" "cbsample 5, weight(w)" "cbsample 5, strata(st) weight(w)" {
+        mata: st_updata(0)
+        `how'
+        assert c(changed) == 1
+    }
+    mata: st_updata(0)
+    capture cbsample 41, weight(w)
+    assert _rc == 498
+    assert c(changed) == 0
+}
+if _rc test_fail "cbsample, weight() marks the data changed" "r(`=_rc')"
+else test_pass "cbsample, weight() marks the data changed"
 print_summary "draw_counts"
 
 * Reached only after the complete component script.

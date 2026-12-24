@@ -6,6 +6,7 @@
  */
 
 #include "creghdfe_hdfe.h"
+#include "hdfe/hdfe_fe_recover.h"
 #include "hdfe/hdfe_remap.h"
 #include "../ctools_hdfe_utils.h"
 #include "../ctools_config.h"
@@ -60,7 +61,7 @@ void cleanup_state_later(void)
 }
 
 /* ============================================================================
- * Cleanup function for ctools_cleanup system
+ * Lifecycle cleanup (ctools_runtime.c)
  * ============================================================================ */
 
 void creghdfe_cleanup_state(void)
@@ -254,6 +255,61 @@ static inline ST_double effect_x(const HDFE_State *S, const creghdfe_effect *f, 
     return S->factors[f->slopes[j]].slope[i] / f->sd[j] - f->xbar[(size_t)l * f->k + j];
 }
 
+/* The effects of a model with slopes and the scratch of their sweeps */
+typedef struct {
+    const HDFE_State *S;
+    const creghdfe_effect *eff;
+    ST_int E;
+    ST_double *rsum, *xr, *coef;
+} slopes_sweep;
+
+/* proj less effect e's fit on all its coefficients within each level, which
+ * are added to update */
+static void project_slopes(const slopes_sweep *c, ST_int e, ST_double *proj, ST_double **update)
+{
+    const HDFE_State *S = c->S;
+    const creghdfe_effect *f = &c->eff[e];
+    const ST_double *wt = S->weights;
+    const ST_int N = S->N;
+    ST_double *rsum = c->rsum, *xr = c->xr, *coef = c->coef;
+    const ST_int L = f->L, k = f->k;
+    memset(rsum, 0, (size_t)L * sizeof(*rsum));
+    if (k) memset(xr, 0, (size_t)L * k * sizeof(*xr));
+    for (ST_int i = 0; i < N; i++) {
+        ST_int l = f->levels[i] - 1;
+        ST_double wr = (wt ? wt[i] : 1.0) * proj[i];
+        rsum[l] += wr;
+        for (ST_int j = 0; j < k; j++) xr[(size_t)l * k + j] += wr * effect_x(S, f, j, i, l);
+    }
+    for (ST_int l = 0; l < L; l++) {
+        ST_double mean = f->intercept >= 0 && f->wsum[l] > 0 ? rsum[l] / f->wsum[l] : 0.0;
+        ST_double a = mean;
+        for (ST_int j = 0; j < k; j++) {
+            ST_double b = 0.0;
+            for (ST_int m = 0; m < k; m++)
+                b += f->inv[((size_t)l * k + j) * k + m] * xr[(size_t)l * k + m];
+            coef[(size_t)l * k + j] = b;
+            a -= (f->xbar[(size_t)l * k + j]) * b;
+            update[f->slopes[j]][l] += b / f->sd[j];
+        }
+        if (f->intercept >= 0) update[f->intercept][l] += a;
+        rsum[l] = mean;
+    }
+    for (ST_int i = 0; i < N; i++) {
+        ST_int l = f->levels[i] - 1;
+        ST_double fitted = rsum[l];
+        for (ST_int j = 0; j < k; j++) fitted += coef[(size_t)l * k + j] * effect_x(S, f, j, i, l);
+        proj[i] -= fitted;
+    }
+}
+
+static void sweep_slopes(void *ctx, ST_double *proj, ST_double **update)
+{
+    const slopes_sweep *c = ctx;
+    for (ST_int e = 0; e < c->E; e++) project_slopes(c, e, proj, update);
+    for (ST_int e = c->E - 2; e >= 0; e--) project_slopes(c, e, proj, update);
+}
+
 ST_retcode creghdfe_fe_recover_slopes(const HDFE_State *S, const creghdfe_input *in,
                                       ST_double *error, ST_double **alpha)
 {
@@ -346,41 +402,17 @@ ST_retcode creghdfe_fe_recover_slopes(const HDFE_State *S, const creghdfe_input 
         sum_w += wt ? wt[i] : 1.0;
     }
     ST_int converged = 0;
-    for (ST_int iteration = 0; iteration < S->maxiter; iteration++) {
+    slopes_sweep sweep = {S, eff, E, rsum, xr, coef};
+    const ST_int first =
+        S->maxiter < HDFE_FE_RECOVER_SWITCH(E) ? S->maxiter : HDFE_FE_RECOVER_SWITCH(E);
+    for (ST_int iteration = 0; iteration < first; iteration++) {
         /* One forward sweep over the effects, as hdfe_fe_recover(), each
          * effect fitted on all its coefficients within each level */
         memcpy(proj, error, (size_t)N * sizeof(*proj));
+        for (ST_int g = 0; g < G; g++)
+            memset(update[g], 0, (size_t)S->factors[g].num_levels * sizeof(**update));
         for (ST_int e = 0; e < E; e++) {
-            creghdfe_effect *f = &eff[e];
-            const ST_int L = f->L, k = f->k;
-            memset(rsum, 0, (size_t)L * sizeof(*rsum));
-            if (k) memset(xr, 0, (size_t)L * k * sizeof(*xr));
-            for (ST_int i = 0; i < N; i++) {
-                ST_int l = f->levels[i] - 1;
-                ST_double wr = (wt ? wt[i] : 1.0) * proj[i];
-                rsum[l] += wr;
-                for (ST_int j = 0; j < k; j++) xr[(size_t)l * k + j] += wr * effect_x(S, f, j, i, l);
-            }
-            for (ST_int l = 0; l < L; l++) {
-                ST_double mean = f->intercept >= 0 && f->wsum[l] > 0 ? rsum[l] / f->wsum[l] : 0.0;
-                ST_double a = mean;
-                for (ST_int j = 0; j < k; j++) {
-                    ST_double b = 0.0;
-                    for (ST_int m = 0; m < k; m++)
-                        b += f->inv[((size_t)l * k + j) * k + m] * xr[(size_t)l * k + m];
-                    coef[(size_t)l * k + j] = b;
-                    a -= (f->xbar[(size_t)l * k + j]) * b;
-                    update[f->slopes[j]][l] = b / f->sd[j];
-                }
-                if (f->intercept >= 0) update[f->intercept][l] = a;
-                rsum[l] = mean;
-            }
-            for (ST_int i = 0; i < N; i++) {
-                ST_int l = f->levels[i] - 1;
-                ST_double fitted = rsum[l];
-                for (ST_int j = 0; j < k; j++) fitted += coef[(size_t)l * k + j] * effect_x(S, f, j, i, l);
-                proj[i] -= fitted;
-            }
+            project_slopes(&sweep, e, proj, update);
         }
         ST_double num = 0.0, den = 0.0, change = 0.0;
         for (ST_int i = 0; i < N; i++) {
@@ -402,7 +434,10 @@ ST_retcode creghdfe_fe_recover_slopes(const HDFE_State *S, const creghdfe_input 
             for (ST_int l = 0; l < S->factors[g].num_levels; l++)
                 alpha[g][l] += t * update[g][l];
     }
-    if (!converged) rc = 430;
+    if (!converged)
+        rc = S->maxiter > first ? hdfe_fe_recover_cg(S, sweep_slopes, &sweep, scale, sum_w, first,
+                                                     error, alpha)
+                                : 430;
 cleanup:
     for (ST_int e = 0; e < E; e++) {
         free(eff[e].wsum); free(eff[e].xbar); free(eff[e].inv);
@@ -410,4 +445,12 @@ cleanup:
     for (ST_int g = 0; update && g < G; g++) free(update[g]);
     free(update); free(proj); free(rsum); free(xr); free(coef);
     return rc;
+}
+
+creghdfe_cons_place creghdfe_fe_cons_place(const creghdfe_input *in, ST_int G)
+{
+    if (!in->savefe_cons) return CREGHDFE_CONS_OUT;
+    for (ST_int g = 0; g < G; g++)
+        if (!in->slope_idx[g]) return g == 0 ? CREGHDFE_CONS_FIRST : CREGHDFE_CONS_SWEEP;
+    return CREGHDFE_CONS_OUT;
 }

@@ -367,9 +367,9 @@ program define cappend
         }
         _cappend_drop
         if "`mode'" == "snapshot" restore, not
+        * append leaves the r() of describe using for the last file
+        capture _return restore `rhold'
     }
-    * append leaves the r() of describe using for the last file
-    capture _return restore `rhold'
 end
 
 * The mode requested in cappend's options: local mode in the caller is
@@ -553,6 +553,7 @@ program define _cappend_impl
     local c_fill 0
     local c_read 0
     local nplugin 0
+    local appended 0
     local nnative 0
     local nsame 0
     local ncells 0
@@ -742,6 +743,7 @@ program define _cappend_impl
                     di as txt "(label `l' already defined)"
                 }
             }
+            local appended 1
             local ++pend
             local pendf`pend' `"`filename'"'
             local pend_total = `pend_total' + `nu'
@@ -829,6 +831,7 @@ program define _cappend_impl
             continue
         }
         if `arc' exit `arc'
+        local appended 1
         if "`route'" == "plugin" {
             if `timing' {
                 quietly _ctools_clock __ct_1
@@ -880,8 +883,9 @@ program define _cappend_impl
         }
         if `hasgen' label define `value_label' `i' "Appended dataset `i'", add
     }
-    * append leaves no sort marker and c(changed) set
-    if "`: sortedby'" != "" _ctools_undo_unsort
+    * append leaves no sort marker, unless no file was appended (generate()
+    * after an error), and c(changed) set
+    if `appended' & "`: sortedby'" != "" _ctools_undo_unsort
     mata: st_updata(1)
     if "$CTOOLS_cappend_fault" == "post" exit 1
     if `timing' {
@@ -982,7 +986,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

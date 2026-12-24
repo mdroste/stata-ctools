@@ -97,7 +97,8 @@ instead of the default exact undo. It cannot be combined with {opt fast}.
 {pstd}{opt fast} skips recovery: an error or interruption can leave the data
 partly appended. It cannot be combined with {opt snapshot}.
 
-{pstd}{opt compat(append)} runs {cmd:append} with the other arguments.
+{pstd}{opt compat(append)} runs {cmd:append} itself. Use only {cmd:append}'s own
+options with it.
 
 {marker remarks}{...}
 
@@ -113,8 +114,8 @@ small file (fewer than 80,000 values, observations times variables) that
 {cmd:append} appends faster than the plugin's fixed steps: one that needs
 its description appended without widening a variable, and one of fewer than
 20,000 values appended to fewer than 10,000 observations; the
-first file appended to an empty dataset; and every file when the data in
-memory would exceed 2,147,483,647 observations. Files of one command can
+first file appended to an empty dataset; and a file that would bring the
+total above 2,147,483,647 observations. Files of one command can
 take either route; the result is the same.
 
 {pstd}{bf:Widened variables.} When a file widens storage types of variables

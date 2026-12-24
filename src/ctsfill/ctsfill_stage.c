@@ -31,6 +31,8 @@
 #define CTSF_STAGE_TILE_BYTES ((size_t)64 * 1024)
 #define CTSF_STAGE_TILE_MAX_ROWS 256
 #define CTSF_STAGE_TILE_MIN_ROWS 16
+/* Tiles a worker takes at a time as it finishes (cores differ in speed) */
+#define CTSF_CHUNK_TILES 16
 #define CTSF_STAGE_CELLS_PER_THREAD 65536
 
 #define CTSF_MISS_D 0x7fe0000000000000ULL /* . as a double */
@@ -258,13 +260,6 @@ static int ctsf_io_threads(size_t nobs, size_t nvars)
 #endif
 }
 
-static void ctsf_io_share(size_t n, size_t team, size_t tid, size_t *start, size_t *end)
-{
-    size_t base = n / team, extra = n % team;
-    *start = tid * base + (tid < extra ? tid : extra);
-    *end = *start + base + (tid < extra);
-}
-
 stata_retcode ctsf_stage_load(ctsf_stage *st, const int *type, const int *width, size_t nvars,
                               size_t nobs)
 {
@@ -329,17 +324,15 @@ stata_retcode ctsf_stage_load(ctsf_stage *st, const int *type, const int *width,
     (void)threads;
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
-        size_t team = 1, tid = 0, start, end;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        ctsf_io_share(nobs, team, tid, &start, &end);
-        /* a direct string read may run into the guard only at the very end */
-        const char *safe_end = st->rows + end * stride + (end == nobs ? IO_SLOT_GUARD : 0);
-        for (size_t tile = start; tile < end && !atomic_load(&error); tile += tile_rows)
+#pragma omp for schedule(dynamic, CTSF_CHUNK_TILES)
+        for (size_t tile = 0; tile < nobs; tile += tile_rows)
         {
-            const size_t count = end - tile < tile_rows ? end - tile : tile_rows;
+            if (atomic_load(&error))
+                continue;
+            const size_t count = nobs - tile < tile_rows ? nobs - tile : tile_rows;
+            /* a direct string read may run into the guard only at the very end */
+            const size_t end = tile + count;
+            const char *safe_end = st->rows + end * stride + (end == nobs ? IO_SLOT_GUARD : 0);
             const ST_int obs = (ST_int)(1 + tile);
             for (size_t j = 0; j < nvars; j++)
             {
@@ -428,28 +421,24 @@ stata_retcode ctsf_store_layout(const ctsf_stage *st, const ctsf_plan *plan, int
     (void)threads;
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
-        size_t team = 1, tid = 0, start, end;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        ctsf_io_share(n_out, team, tid, &start, &end);
         /* The restore writes the staged rows in place and allocates nothing,
          * so that it still works when memory has run out */
         char *buf = plan ? (char *)ctools_safe_malloc2(tile_rows, stride) : NULL;
         size_t *fillk = plan ? (size_t *)malloc(tile_rows * sizeof(size_t)) : NULL;
         if (plan && (!buf || !fillk))
             ctools_io_record_io_error(&error, STATA_ERR_MEMORY);
-        for (size_t tile = start; (!plan || (buf && fillk)) && tile < end && !atomic_load(&error);
-             tile += tile_rows)
+#pragma omp for schedule(dynamic, CTSF_CHUNK_TILES)
+        for (size_t tile = 0; tile < n_out; tile += tile_rows)
         {
-            const size_t count = end - tile < tile_rows ? end - tile : tile_rows;
+            if ((plan && (!buf || !fillk)) || atomic_load(&error))
+                continue;
+            const size_t count = n_out - tile < tile_rows ? n_out - tile : tile_rows;
             const char *base = plan ? buf : st->rows + tile * stride;
             for (size_t i = 0; plan && i < count; i++)
             {
                 const uint32_t s = src[tile + i];
 #if defined(__GNUC__) || defined(__clang__)
-                if (tile + i + 8 < end)
+                if (tile + i + 8 < n_out)
                 {
                     const uint32_t ahead = src[tile + i + 8];
                     if (!(ahead & CTSF_FILL_BIT))

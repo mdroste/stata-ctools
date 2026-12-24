@@ -147,5 +147,116 @@ capture noisily {
 }
 if _rc test_fail "characteristics named note* other than note slots are copied" "r(`=_rc')"
 else test_pass "characteristics named note* other than note slots are copied"
+/* Notes deleted in the using data leave gaps in their numbers. merge skips
+   them, numbers the others on from the master's and counts what is there. */
+capture mata: mata drop _cm_notes()
+mata:
+string scalar _cm_notes(string scalar v)
+{
+    string colvector names
+    string scalar s
+    real scalar i
+
+    names = sort(st_dir("char", v, "note*"), 1)
+    s = ""
+    for (i = 1; i <= rows(names); i++) s = s + names[i] + "=" + st_global(v + "[" + names[i] + "]") + ";"
+    return(s)
+}
+end
+clear
+quietly set obs 3
+gen byte id = _n
+gen byte x = _n
+tempfile bare
+quietly save `bare'
+local wrong
+foreach dropped in 1 2 3 1/3 {
+    quietly use `bare', clear
+    foreach text in one two three {
+        notes x: `text'
+    }
+    quietly notes drop x in `dropped'
+    quietly save `usingdata', replace
+    foreach own in "" "own" "own one" {
+        foreach cmd in merge cmerge {
+            quietly use `bare', clear
+            foreach text of local own {
+                notes x: `text'
+            }
+            quietly `cmd' 1:1 id using `usingdata', nogenerate noreport
+            mata: st_local("`cmd'", _cm_notes("x"))
+        }
+        if "`merge'" != "`cmerge'" local wrong "`wrong' `dropped' (`own'): `cmerge' not `merge'"
+    }
+}
+if "`wrong'" != "" test_fail "notes deleted in the using data are skipped, as in merge" "`wrong'"
+else test_pass "notes deleted in the using data are skipped, as in merge"
+* force: a shared variable that is a string in one file and a number in the
+* other still takes the using notes and characteristics (and, under update,
+* the variable label), as in merge
+tempfile force_u force_m
+foreach using_type in str3 byte {
+    clear
+    quietly set obs 3
+    gen byte id = _n
+    if "`using_type'" == "str3" gen str3 x = "a"
+    else gen byte x = _n
+    char x[source] "using shared characteristic"
+    char x[other] "second"
+    notes x: using shared note
+    label variable x "using variable label"
+    quietly save `force_u', replace
+    drop x
+    if "`using_type'" == "str3" gen double x = _n
+    else gen str5 x = "m"
+    quietly save `force_m', replace
+    foreach opts in "force" "force update" {
+        foreach noframes in 0 1 {
+            foreach cmd in merge cmerge {
+                use `force_m', clear
+                if "`cmd'" == "cmerge" global CTOOLS_cmerge_noframes `noframes'
+                capture `cmd' 1:1 id using `force_u', `opts' nogenerate
+                local seen_`cmd' = _rc
+                global CTOOLS_cmerge_noframes
+                local names : char x[]
+                local seen_`cmd' `"`seen_`cmd'' `: type x' [`: variable label x']"'
+                foreach name of local names {
+                    local seen_`cmd' `"`seen_`cmd'' `name'=[`: char x[`name']']"'
+                }
+            }
+            local case "`opts', using `using_type', noframes=`noframes'"
+            if `"`seen_merge'"' == `"`seen_cmerge'"' & strpos(`"`seen_merge'"', "using shared note") {
+                test_pass "metadata of a mismatched variable: `case'"
+            }
+            else test_fail "metadata of a mismatched variable: `case'" `"`seen_cmerge'"'
+        }
+    }
+}
+
+* Labels of shared variables with quotes that would end a quoted string
+forvalues k = 1/2 {
+    clear
+    quietly set obs 3
+    gen byte id = _n
+    gen byte x = _n
+    if `k' == 1 mata: st_varlabel("x", "The " + char(34) + "firm" + char(34) + char(39) + "s " + char(36) + "size")
+    else mata: st_varlabel("x", "open " + char(96) + char(34) + " quote")
+    mata: quoted_label = st_varlabel("x")
+    quietly save `force_u', replace
+    foreach opts in "" "update" "tempdta" {
+        foreach noframes in 0 1 {
+            use `force_u', clear
+            global CTOOLS_cmerge_noframes `noframes'
+            capture noisily {
+                cmerge 1:1 id using `force_u', `opts' nogenerate
+                mata: assert(st_varlabel("x") == quoted_label)
+            }
+            local rc = _rc
+            global CTOOLS_cmerge_noframes
+            if `rc' test_fail "label `k' with quotes, options `opts', noframes=`noframes'" "r(`rc')"
+            else test_pass "label `k' with quotes, options `opts', noframes=`noframes'"
+        }
+    }
+}
 print_summary "cmerge update metadata and fallback"
 global CTOOLS_TEST_COMPLETE "checks"

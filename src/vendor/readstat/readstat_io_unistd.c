@@ -127,6 +127,8 @@ readstat_error_t unistd_io_init(readstat_parser_t *parser) {
         return retval;
 
     io_ctx = calloc(1, sizeof(unistd_io_ctx_t));
+    if (io_ctx == NULL) /* ctools */
+        return READSTAT_ERROR_MALLOC;
     io_ctx->fd = -1;
 
     retval = readstat_set_io_ctx(parser, (void*) io_ctx);

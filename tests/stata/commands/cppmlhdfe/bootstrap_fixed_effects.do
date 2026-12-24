@@ -158,6 +158,27 @@ foreach bad in "absorb(id) fevce(bootstrap, seed(1))" ///
     else test_fail "refuses: `bad'" "rc=`=_rc'"
 }
 
+* HDF-04: a resampling variable with missing values in the sample is an
+* error, not another sample for the fit; rows outside the sample do not count
+clear
+set obs 400
+set seed 9
+gen id = 1 + mod(_n, 10)
+gen z = rnormal()
+gen x = z + rnormal()
+gen y = rpoisson(exp(0.3*x))
+gen hd_g = ceil(_n/8)
+quietly replace hd_g = . in 1/2
+foreach spec in "fevce(bootstrap, reps(5) seed(1) cluster(hd_g) nodots)" "fevce(bootstrap, reps(5) seed(1) strata(hd_g) nodots)" {
+    capture drop __hdfe* __fe*
+    capture cppmlhdfe y x, absorb(id, savefe) vce(robust) `spec'
+    local rc_in = _rc
+    capture drop __hdfe* __fe*
+    capture cppmlhdfe y x if _n > 2, absorb(id, savefe) vce(robust) `spec'
+    if `rc_in' == 459 & _rc == 0 test_pass "missing resampling values: `spec'"
+    else test_fail "missing resampling values: `spec'" "rc `rc_in' and `=_rc'"
+}
+
 noi print_summary "cppmlhdfe_fe_bootstrap"
 }
 

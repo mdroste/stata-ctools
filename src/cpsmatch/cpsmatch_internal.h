@@ -1,7 +1,7 @@
 #ifndef CPSMATCH_INTERNAL_H
 #define CPSMATCH_INTERNAL_H
 /*
- * cpsmatch_impl.c
+ * cpsmatch_internal.h
  *
  * C-accelerated propensity score matching for Stata
  * Part of the ctools suite
@@ -42,7 +42,6 @@
  * Configuration
  * ============================================================================ */
 
-#define CPSMATCH_MAX_NEIGHBORS 100
 #define CPSMATCH_DEFAULT_CALIPER 0.25 /* Default: 0.25 * SD of pscore */
 
 /* Matching methods */

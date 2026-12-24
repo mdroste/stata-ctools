@@ -45,7 +45,8 @@
 {synoptline}
 {p 4 6 2}
 {opt by(varlist)} and the {cmd:by} prefix are allowed with the functions marked
-(by) below. {opt by()} does not require sorted data; the {cmd:by} prefix does.
+(by) below. {opt by()} does not require sorted data; the {cmd:by} prefix does,
+and it may not be combined with {cmd:in}.
 
 
 {marker description}{...}
@@ -101,15 +102,19 @@ missing with {opt missing}{p_end}
 {phang2}{opt min(exp)} [{cmd:,} {opt miss:ing}] and {opt max(exp)} [{cmd:,} {opt miss:ing}]
 minimum and maximum; with {opt missing}, missing values are compared like
 other values, above every number{p_end}
-{phang2}{opt median(exp)} median{p_end}
-{phang2}{opt pctile(exp)} [{cmd:,} {opt p(#)} {opt alt:def} {opt w:eights(exp)}] #th percentile, 0 < # < 100; the
+{phang2}{opt median(exp)} [{cmd:,} {opt autotype}] median{p_end}
+{phang2}{opt pctile(exp)} [{cmd:,} {opt p(#)} {opt autotype} {opt alt:def}|{opt w:eights(exp)}] #th percentile, 0 < # < 100; the
 default is {cmd:p(50)}. With {opt altdef} or {opt weights()} (analytic
 weights), the percentile is {cmd:_pctile}'s with that option, within each
 group (additions in ctools){p_end}
-{phang2}{opt iqr(exp)} interquartile range{p_end}
+{phang2}{opt iqr(exp)} [{cmd:,} {opt autotype}] interquartile range{p_end}
 {phang2}{opt mad(exp)} median absolute deviation from the median{p_end}
 {phang2}{opt mdev(exp)} mean absolute deviation from the mean{p_end}
 {phang2}{opt skew(exp)} and {opt kurt(exp)} skewness and kurtosis{p_end}
+
+{pstd}
+{opt autotype} stores the result in the smallest numeric type that holds it
+exactly, which can be {cmd:float}; {cmd:egen} then uses {cmd:double}.
 
 {pstd}
 These give each observation its own value:
@@ -121,7 +126,8 @@ or as a proportion with {opt prop}{p_end}
 {phang2}{opt rank(exp)} [{cmd:,} {opt f:ield}|{opt t:rack}|{opt u:nique}] rank,
 ties sharing their mean rank. {opt field} ranks the highest value 1 and gives
 ties the lowest rank of the tie; {opt track} does the same from the lowest
-value; {opt unique} gives ties distinct ranks, in observation order{p_end}
+value; {opt unique} gives ties distinct ranks, in observation order for
+{cmd:float} and {cmd:double} results{p_end}
 {phang2}{opt mode(varname)} [{cmd:,} {opt minmode}|{opt maxmode}|{opt n:ummode(#)} {opt miss:ing}]
 most frequent value of a numeric or string variable, missing when several
 values tie. {opt minmode} and {opt maxmode} pick the lowest and highest of
@@ -146,8 +152,8 @@ values of {it:exp}; an observation is in category 1 when {it:exp} is at most
 the first cut point, and in category k+1 when it is above the kth. Repeated
 cut points skip the numbers between them, as in Stata's {cmd:xtile}.
 
-{phang2}{opt nquantiles(#)} makes # groups of about equal size, at most
-16,777,216 (the largest count a {cmd:float} holds exactly); the default is 2
+{phang2}{opt nquantiles(#)} makes # groups of about equal size, at least 2 and
+at most 16,777,216 (the largest count a {cmd:float} holds exactly); the default is 2
 (the median).{p_end}
 {phang2}{opt percentiles(numlist)} cuts at these percentiles, in ascending
 order and strictly between 0 and 100. They are the values {cmd:_pctile}
@@ -166,8 +172,8 @@ throughout; a negative weight is an error.{p_end}
 percentiles; not with {opt weights()}.{p_end}
 
 {pstd}
-The variable has the type given before {newvar} ({cmd:float} by default),
-widened as {cmd:replace} widens an integer type that cannot hold the
+The variable has the type given before {newvar} (by default, the
+{helpb generate:set type} setting, normally {cmd:float}), widened as {cmd:replace} widens an integer type that cannot hold the
 categories. Beyond {cmd:egenmore}, {cmd:cegen} takes an expression as well
 as a variable name, {opt cutpoints()}, and {opt nquantiles()} above 1,601
 (and more than 1,601 percentiles), where {cmd:egenmore} stops with r(123) or
@@ -221,7 +227,9 @@ codes{p_end}
 {phang2}{opt fill(numlist)} continues the pattern of {it:numlist} down the
 dataset; {cmd:if}, {cmd:in}, and {cmd:by} are not allowed{p_end}
 {phang2}{opt ma(exp)} [{cmd:,} {opt t(#)} {opt nom:iss}] centered moving average of
-{cmd:t()} observations (odd, default 3); {cmd:if} is not allowed{p_end}
+{cmd:t()} observations (odd, default 3), missing at the ends, where
+{opt nomiss} averages the observations there are. {cmd:if} is not allowed, and
+a missing value of {it:exp} in the sample is an error (r(412)){p_end}
 
 {dlgtab:Strings}
 
@@ -309,7 +317,8 @@ create a string as wide as its longest value.
 {pstd}
 {bf:Ties in rank(), unique.} {cmd:egen} breaks ties in the order its sort
 leaves them, which varies between runs. {cmd:cegen} breaks them in observation
-order.
+order, except with a {cmd:byte}, {cmd:int} or {cmd:long} type, where {cmd:egen}
+does the work.
 
 {pstd}
 {bf:seq() with by and if.} {cmd:egen} numbers the observations of a by-group
@@ -352,13 +361,13 @@ Other accelerated qualifiers are materialized before computing the result.
 {pstd}
 {bf:What egen still does.} {cmd:cegen} runs {cmd:egen} itself, with the same
 arguments, in these cases: {cmd:mtr()}; functions that do not ship with
-Stata; {cmd:rowfirst()} and {cmd:rowlast()} of string variables; a result or
-key that needs a {cmd:strL} longer than 2,045 bytes; a word before {newvar}
+Stata; {cmd:rank()} with a {cmd:byte}, {cmd:int} or {cmd:long} type; {cmd:rowfirst()} and {cmd:rowlast()} of string variables; a result or
+{cmd:group()} or {cmd:tag()} key that needs a {cmd:strL} longer than 2,045 bytes; a word before {newvar}
 that is not a storage type; a function given no arguments (other than
 {cmd:seq()} and {cmd:group()}). Expressions or qualifiers that read {cmd:r()} also run through {cmd:egen},
 which preserves its helper evaluation sequence. The undocumented
 {cmd:rank(), suffix(text)} option is supported with {opt field}, {opt track},
-or {opt unique}; tied ranks receive value labels, as in {cmd:egen}.
+or {opt unique}, but not with {cmd:by}; tied ranks receive value labels, as in {cmd:egen}.
 
 {pstd}
 {bf:Expressions.} An expression that is not a variable name costs one
@@ -475,7 +484,7 @@ egen in the Stata manuals also credit David Clayton and Michael Hills with
 {cmd:cut()} and Nicholas J. Cox with many of the other functions.
 
 {pstd}
-{cmd:cegen} passes {cmd:mtr()} and other functions that ship outside Stata,
+{cmd:cegen} passes {cmd:mtr()}, and functions that do not ship with Stata,
 such as the other functions of {cmd:egenmore}, to {cmd:egen}.
 
 {pstd}

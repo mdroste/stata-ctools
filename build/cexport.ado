@@ -69,6 +69,10 @@ program define cexport, rclass
     syntax [anything] [using/] [if] [in], [Delimiter(string) NOVARnames Quote ///
         NOQUOTEif REPLACE DATAfmt DATEString(string) NOLabel Verbose ///
         MMAP NOFSYNC DIRECT PREFAULT CRLF NOPARALLEL THReads(integer 0)]
+    if `threads' < 0 | `threads' > 256 {
+        di as error "threads() must be an integer from 1 through 256"
+        exit 198
+    }
     if `: length local datestring' {
         if !regexm(`"`macval(datestring)'"', "^%-?(t[cdwmyqhCb]|d)") {
             di as error "datestring() requires a Stata date or time display format"
@@ -85,7 +89,7 @@ program define cexport, rclass
     local iftouse ""
     if `"`if'"' != "" {
         tempvar iftouse
-        mark `iftouse' `if' `in'
+        _ctools_mark `iftouse' `macval(if)' `in'
         local if "if `iftouse'"
     }
 
@@ -575,6 +579,8 @@ program define cexport, rclass
             di as text "{hline 55}"
         }
     }
+    capture scalar drop _cexport_time_load _cexport_time_format _cexport_time_write _cexport_time_total
+    capture scalar drop _cexport_threads_max _cexport_openmp_enabled
 
     * Return results
     return scalar N = `nobs'
@@ -642,6 +648,10 @@ program define cexport_excel, rclass
         REPLACE DATAfmt DATEstring(string) NOLabel Verbose ///
         CELL(string) MISSing(string) KEEPCELLfmt THReads(integer 0) ///
         SHEETMODify SHEETREPlace LOCALE(string) COMPAT(string)]
+    if `threads' < 0 | `threads' > 256 {
+        di as error "threads() must be an integer from 1 through 256"
+        exit 198
+    }
     if "`compat'" != "" {
         if "`compat'" != "export" error 198
         * An apparently successful native edit can leave an unreadable
@@ -686,6 +696,7 @@ program define cexport_excel, rclass
             exit 198
         }
     }
+    mata: st_local("missing_date", regexm(st_local("missing"), "[dDxX]") | strtoreal(st_local("missing")) >= . ? "" : st_local("missing"))
     * As export excel does, missing() holds at most 16 bytes
     if strlen(`"`macval(missing)'"') > 16 {
         di as error "invalid string in option {bf:missing()}"
@@ -697,7 +708,7 @@ program define cexport_excel, rclass
     local iftouse ""
     if `"`if'"' != "" {
         tempvar iftouse
-        mark `iftouse' `if' `in'
+        _ctools_mark `iftouse' `macval(if)' `in'
         local if "if `iftouse'"
     }
 
@@ -946,6 +957,12 @@ program define cexport_excel, rclass
                 }
                 else {
                     qui gen double `xldate_`export_idx'' = `origvar' + 21916 if !missing(`origvar')
+                }
+
+                * A missing() number is a date value in this column, as in
+                * export excel. The plugin reads 1d3 as text.
+                if "`missing_date'" != "" {
+                    qui replace `xldate_`export_idx'' = real("`missing_date'")`=cond(inlist("`datetype'", "c", "C"), "/86400000", "")' + 21916 if missing(`origvar')
                 }
 
                 * Excel inserts a nonexistent 29feb1900 at serial 60.
@@ -1451,6 +1468,26 @@ program define _cio_export, rclass
         }
         exit cond(inlist("`kind'","spss","sasxport8","dbase"),602,608)
     }
+    * The label file beside the data exists (the data file was checked above)
+    if _rc == 602 {
+        foreach side in xpfoutput sascode {
+            if `"`macval(__cio_`side')'"' == "" continue
+            capture confirm new file `"`macval(__cio_`side')'"'
+            if _rc di as error `"file `macval(__cio_`side')' already exists"'
+        }
+        exit 602
+    }
+    if _rc == 120 & "`kind'" == "dbase" {
+        foreach v of local varlist {
+            local fmt : format `v'
+            if substr("`fmt'",1,2) == "%t" & substr("`fmt'",1,3) != "%td" {
+                di as error "invalid %format"
+                di as error "variable `v': `fmt' is not a valid dBase date format."
+                exit 120
+            }
+        }
+        exit 120
+    }
     if _rc exit _rc
     if "`kind'"=="sasxport5" & `__cio_N' == 0 {
         if "`compat'" == "export" error 2000
@@ -1551,6 +1588,7 @@ program define _cio_shp_export, rclass
     syntax [anything] [using/] [, REPLACE SHX ID(varname numeric)]
     if `"`macval(using)'"'=="" gettoken using extra : anything
     if `"`macval(using)'"'=="" exit 198
+    _ctools_home using `"`macval(using)'"'
     mata: st_local("base",pathbasename(st_local("using")))
     if !strpos(`"`base'"',".") local using `"`macval(using)'.shp"'
     if "`id'"=="" local id _ID
@@ -1862,7 +1900,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1918,6 +1956,91 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc {
+            * the plugin's first use; the command reports a load that fails
+            capture _ctools_load
+            if !_rc {
+                capture program ctools_plugin, plugin using("`__ctools_plugin'")
+                capture plugin call ctools_plugin, "mark scan"
+            }
+            if _rc local _ctm_ok
+        }
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" mark `touse' `macval(0)'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

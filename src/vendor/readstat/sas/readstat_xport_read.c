@@ -281,6 +281,8 @@ static readstat_error_t xport_read_obs_header_record(xport_ctx_t *ctx) {
 static readstat_error_t xport_construct_format(char *dst, size_t dst_len,
         const char *src, size_t src_len, int width, int decimals) {
     char *format = malloc(4 * src_len + 1);
+    if (format == NULL) /* ctools */
+        return READSTAT_ERROR_MALLOC;
     readstat_error_t retval = readstat_convert(format, 4 * src_len + 1, src, src_len, NULL);
 
     if (retval != READSTAT_OK) {
@@ -302,6 +304,15 @@ static readstat_error_t xport_construct_format(char *dst, size_t dst_len,
 
     free(format);
     return retval;
+}
+
+/* ctools: grows *text to size bytes; 0, with *text kept, when out of memory */
+static int xport_grow(char **text, size_t size) {
+    char *grown = realloc(*text, size);
+    if (grown == NULL)
+        return 0;
+    *text = grown;
+    return 1;
 }
 
 static readstat_error_t xport_read_labels_v8(xport_ctx_t *ctx, int label_count) {
@@ -332,8 +343,15 @@ static readstat_error_t xport_read_labels_v8(xport_ctx_t *ctx, int label_count) 
             goto cleanup;
         }
 
-        name = realloc(name, name_len + 1);
-        label = realloc(label, label_len + 1);
+        /* ctools */
+        if (!xport_grow(&name, name_len + 1)) {
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
+        if (!xport_grow(&label, label_len + 1)) {
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
         readstat_variable_t *variable = ctx->variables[index-1];
 
         if (read_bytes(ctx, name, name_len) != name_len ||
@@ -402,10 +420,23 @@ static readstat_error_t xport_read_labels_v9(xport_ctx_t *ctx, int label_count) 
             goto cleanup;
         }
 
-        name = realloc(name, name_len + 1);
-        label = realloc(label, label_len + 1);
-        format = realloc(format, format_len + 1);
-        informat = realloc(informat, informat_len + 1);
+        /* ctools */
+        if (!xport_grow(&name, name_len + 1)) {
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
+        if (!xport_grow(&label, label_len + 1)) {
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
+        if (!xport_grow(&format, format_len + 1)) {
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
+        if (!xport_grow(&informat, informat_len + 1)) {
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
 
         readstat_variable_t *variable = ctx->variables[index-1];
 
@@ -462,6 +493,11 @@ static readstat_error_t xport_read_variables(xport_ctx_t *ctx) {
         xport_namestr_bswap(&namestr);
 
         readstat_variable_t *variable = calloc(1, sizeof(readstat_variable_t));
+        if (variable == NULL) { /* ctools */
+            retval = READSTAT_ERROR_MALLOC;
+            goto cleanup;
+        }
+        ctx->variables[i] = variable;
 
         variable->index = i;
         variable->type = namestr.ntype == SAS_COLUMN_TYPE_CHR ? READSTAT_TYPE_STRING : READSTAT_TYPE_DOUBLE;
@@ -490,8 +526,6 @@ static readstat_error_t xport_read_variables(xport_ctx_t *ctx) {
                 variable->display_width, variable->decimals);
         if (retval != READSTAT_OK)
             goto cleanup;
-
-        ctx->variables[i] = variable;
     }
 
     retval = xport_skip_rest_of_record(ctx);
@@ -665,6 +699,7 @@ static readstat_error_t xport_read_data(xport_ctx_t *ctx) {
     char *blank_row = readstat_malloc(ctx->row_length);
     char *string = readstat_malloc(xport_string_scratch(ctx));
     int num_blank_rows = 0;
+    size_t data_bytes = 0;
 
     if (row == NULL || blank_row == NULL || string == NULL) {
         retval = READSTAT_ERROR_MALLOC;
@@ -677,7 +712,9 @@ static readstat_error_t xport_read_data(xport_ctx_t *ctx) {
         if (bytes_read == -1) {
             retval = READSTAT_ERROR_READ;
             goto cleanup;
-        } else if (bytes_read < ctx->row_length) {
+        }
+        data_bytes += bytes_read;
+        if (bytes_read < ctx->row_length) {
             break;
         }
 
@@ -720,6 +757,18 @@ static readstat_error_t xport_read_data(xport_ctx_t *ctx) {
             break;
     }
 
+    /* ctools: as in Stata, only trailing blank rows of a version 5 file that
+     * start in its last 80 bytes are padding; earlier ones are observations */
+    if (ctx->version == 5 && !ctx->row_offset && ctx->row_limit <= 0 && data_bytes > LINE_LEN) {
+        size_t keep = (data_bytes - LINE_LEN + ctx->row_length - 1) / ctx->row_length;
+        while (num_blank_rows && (size_t)ctx->parsed_row_count < keep) {
+            retval = xport_process_row(ctx, blank_row, string);
+            if (retval != READSTAT_OK)
+                goto cleanup;
+            num_blank_rows--;
+        }
+    }
+
 cleanup:
     if (row)
         free(row);
@@ -734,6 +783,8 @@ readstat_error_t readstat_parse_xport(readstat_parser_t *parser, const char *pat
     readstat_io_t *io = parser->io;
 
     xport_ctx_t *ctx = xport_ctx_init();
+    if (ctx == NULL) /* ctools */
+        return READSTAT_ERROR_MALLOC;
     ctx->handle = parser->handlers;
     ctx->input_encoding = parser->input_encoding;
     ctx->output_encoding = parser->output_encoding;

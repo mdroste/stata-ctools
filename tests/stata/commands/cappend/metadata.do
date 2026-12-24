@@ -264,5 +264,29 @@ quietly {
 }
 _cappend_parity, files(`u') master(`m') testname("a label of 715 entries")
 
+* generate() and a file that fails: the sort marker stays only when no file
+* was appended before it
+quietly {
+    clear
+    set obs 4
+    gen z = _n
+    gen w = 1
+    save `m', replace
+    rename w q
+    save `u', replace
+}
+foreach case in "`u'|nope" "`m'|z w" "`m' `u'|w" {
+    gettoken files keep : case, parse("|")
+    gettoken bar keep : keep, parse("|")
+    foreach cmd in append cappend {
+        use `m', clear
+        sort z
+        capture `cmd' using `files', generate(src) keep(`keep')
+        local seen_`cmd' "`=_rc' `=_N' `=c(k)' [`: sortedby']"
+    }
+    if "`seen_append'" == "`seen_cappend'" test_pass "sort marker after generate() keep(`keep')"
+    else test_fail "sort marker after generate() keep(`keep')" "`seen_cappend' instead of `seen_append'"
+}
+
 print_summary "cappend metadata"
 global CTOOLS_TEST_COMPLETE "checks"

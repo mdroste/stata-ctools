@@ -42,10 +42,30 @@ program define crangejoin
     * join as observation numbers (mobs, uobs) and are copied in afterwards.
     * Break is recognized only inside _crangejoin_impl.
     tempvar mobs uobs
+    * rangejoin replaces the dataset, which empties e(sample) and keeps the
+    * other estimation results. The plugin writes the rows in place, so the
+    * hidden e(sample) column would mark unrelated observations: take it out
+    * and keep its values for a join that fails. (Out before the join: the
+    * bounds and using variables would be added behind it, and order then
+    * rearranges every observation for each of them, 4 ms per variable and
+    * million observations; benchmarks/sorting.do csort_esample.)
+    local esample : e(functions)
+    local esample : list posof "sample" in esample
+    if `esample' {
+        tempname eshold esbitmap
+        tempvar esvar
+    }
     nobreak {
-        macro drop CTOOLS_crangejoin_meta_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars
+        macro drop CTOOLS_crj_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars
         global CTOOLS_crangejoin_obs `mobs' `uobs'
         if "`mode'" == "" _ctools_undo record CTOOLS_u_crangejoin_
+        if `esample' {
+            local changed = c(changed)
+            _estimates hold `eshold', restore varname(`esvar')
+            mata: `esbitmap' = st_data(., st_local("esvar"))
+            drop `esvar'
+            mata: st_updata(`changed')
+        }
         capture noisily break _crangejoin_impl `macval(0)'
         local rc = _rc
         if `rc' {
@@ -80,8 +100,19 @@ program define crangejoin
                 }
                 _ctools_undo rollback CTOOLS_u_crangejoin_
             }
-            macro drop CTOOLS_crangejoin_meta_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
+            macro drop CTOOLS_crj_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
             capture mata: mata drop __crangejoin_U
+            if `esample' {
+                * (option fast may leave more observations than there were)
+                local changed = c(changed)
+                quietly generate byte `esvar' = 0
+                local n = _N
+                mata: st_local("n", strofreal(min((`n', rows(`esbitmap'))), "%21.0f"))
+                if `n' mata: st_store((1, `n'), st_local("esvar"), `esbitmap'[|1 \ `n'|])
+                _estimates unhold `eshold'
+                mata: st_updata(`changed')
+                mata: mata drop `esbitmap'
+            }
             exit `rc'
         }
         * Free the master copy the plugin kept
@@ -90,18 +121,11 @@ program define crangejoin
             capture plugin call ctools_plugin, "crangejoin clear"
         }
         if "`mode'" == "" _ctools_undo clear CTOOLS_u_crangejoin_
-        macro drop CTOOLS_crangejoin_meta_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
+        macro drop CTOOLS_crj_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
         capture mata: mata drop __crangejoin_U
-        * rangejoin replaces the dataset, which empties e(sample) and keeps
-        * the other estimation results; the plugin rewrote the rows in place,
-        * so the hidden e(sample) column would mark unrelated observations.
-        local esample : e(functions)
-        if `: list posof "sample" in esample' {
-            tempname eshold
-            tempvar esvar
-            _estimates hold `eshold', copy varname(`esvar')
-            drop `esvar'
+        if `esample' {
             _estimates unhold `eshold'
+            mata: mata drop `esbitmap'
         }
     }
     if `__timing' _crangejoin_timing `__ct_start' `__crj_timing'
@@ -289,7 +313,7 @@ program define _crangejoin_using
     * require loading by filename first, then selecting the columns.
     local literal = strpos(`"`macval(using)'"', char(36)) | strpos(`"`macval(using)'"', char(96))
     if `"`keepusing'"' != "" & !`literal' {
-        quietly use `keepusing' `by' `key' using `"`macval(using)'"', clear
+        _ctools_use `"`macval(using)'"' "`by' `key'" `"`keepusing'"'
     }
     else {
         quietly use `"`macval(using)'"', clear
@@ -321,7 +345,11 @@ program define _crangejoin_using
         local dest `v'
         if "`all'" != "" | `: list v in mastervars' {
             local dest `prefix'`v'`suffix'
-            confirm name `dest'
+            capture confirm name `dest'
+            if _rc {
+                di as error "`dest' invalid name"
+                exit 198
+            }
             if `: list dest in mastervars' {
                 di as error "variable `dest' already defined in the master data"
                 exit 110
@@ -555,13 +583,15 @@ end
 
 
 mata:
+/* (the globals' names are short: 32 characters hold the variable's and the
+   note's number) */
 void _crangejoin_keymeta_save(string rowvector vars)
 {
     real scalar i, j
     string colvector names
     string scalar p
     for (i=1;i<=cols(vars);i++) {
-        p="CTOOLS_crangejoin_meta_"+strofreal(i)+"_"
+        p="CTOOLS_crj_"+strofreal(i)+"_"
         names=st_dir("char",vars[i],"*")
         st_global(p+"names",invtokens(names'))
         for (j=1;j<=rows(names);j++) {
@@ -578,7 +608,7 @@ void _crangejoin_keymeta_apply(string rowvector vars)
     string colvector have
     string scalar p, owner, value
     for (i=1;i<=cols(vars);i++) {
-        p="CTOOLS_crangejoin_meta_"+strofreal(i)+"_"
+        p="CTOOLS_crj_"+strofreal(i)+"_"
         owner=vars[i]
         names=tokens(st_global(p+"names"))
         for (j=1;j<=cols(names);j++) {
@@ -595,7 +625,8 @@ void _crangejoin_keymeta_apply(string rowvector vars)
         k=n0
         for (j=1;j<=n;j++) {
             value=st_global(p+"n"+strofreal(j))
-            if (anyof(have,value)) continue
+            /* (empty: a note that notes drop deleted) */
+            if (value=="" | anyof(have,value)) continue
             k++
             st_global(owner+"[note"+strofreal(k)+"]",value)
         }
@@ -680,7 +711,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1005,5 +1036,41 @@ program define _ctools_undo_unsort
         mata: st_sstore(1, "`v'", __ctools_undo_hold)
     }
     mata: mata drop __ctools_undo_hold
+end
+
+* _ctools_use — load key and keepusing() variables of a file, each named once
+* 
+* Usage:  _ctools_use `"filename"' "keys" `"keepusing"'
+* 
+* Replaces the data in memory by variables keys (full names) and keepusing (a
+* varlist: abbreviations, wildcards and ranges of the file's variables).
+* The names go to -use varlist using- without repeats: it sizes its list for
+* the variables of the file, and a longer list, as two keys and
+* keepusing(_all) make, ends in r(103) after a write past the end of the list
+* that can crash Stata later.
+program define _ctools_use
+    version 14.1
+    args using keys keepusing
+    quietly describe using `"`using'"', varlist
+    local names `"`r(varlist)'"'
+    * -use- would take a missing key for the abbreviation of another variable,
+    * which the list may then name again
+    local absent : list keys - names
+    if `"`absent'"' != "" {
+        gettoken absent : absent
+        di as error "variable {bf:`absent'} not found in using data"
+        exit 111
+    }
+    local other : list keepusing - names
+    if `"`other'"' != "" {
+        * Expand the list on an empty dataset with the file's variables. A file
+        * with more variables than Stata can hold is left to -use-.
+        drop _all
+        mata: st_local("added", strofreal(_st_addvar("byte", tokens(st_local("names")), 1)[1]))
+        if `added' > 0 unab keepusing : `keepusing'
+    }
+    local load `keys' `keepusing'
+    local load : list uniq load
+    quietly use `load' using `"`using'"', clear
 end
 * ctools-helpers:end

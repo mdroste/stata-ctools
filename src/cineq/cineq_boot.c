@@ -678,7 +678,7 @@ static stata_retcode ci_brepair(const ci_brep *rep, size_t ndecomp, double nrep,
         }
     }
     ci_decomp_input in = {.K = K, .mom = mom, .sub = sub, .whole = vals, .total = total};
-    ci_decomp_compute(plan, &in, vals + ns);
+    rc = ci_decomp_compute(plan, &in, vals + ns);
 done:
     free(x);
     free(w);
@@ -1134,10 +1134,10 @@ static stata_retcode ci_brep_values(const ci_plan *plan, size_t ndecomp, const c
     in.sub = sub;
     in.whole = vals;
     in.total = (ci_moments){.W = W, .T = T, .n = nrep, .xunit = 1.0, .wunit = 1.0};
-    ci_decomp_compute(plan, &in, vals + plan->nstats);
+    const stata_retcode rc = ci_decomp_compute(plan, &in, vals + plan->nstats);
     free(mom);
     free(sub);
-    return STATA_OK;
+    return rc;
 repair_subgroups:
     free(mom);
     free(sub);

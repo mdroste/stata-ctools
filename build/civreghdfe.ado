@@ -3,7 +3,22 @@
 *! original: ivreg2 4.1.12 (August 14, 2024) by Christopher F Baum, Mark E Schaffer, and Steven Stillman
 *! original: see help civreghdfe for details
 
-program define civreghdfe, eclass byable(recall)
+* An error or a Break leaves no internal scalars, matrices or retained
+* bootstrap data behind
+program define civreghdfe, eclass byable(onecall)
+    version 14.1
+    local __by
+    if _by() local __by by `_byvars' `_byrc0':
+    capture noisily `__by' _civreghdfe_impl `macval(0)'
+    local rc = _rc
+    if `rc' {
+        capture _civreghdfe_bs_release
+        capture _ctools_cleanup civreghdfe
+        exit `rc'
+    }
+end
+
+program define _civreghdfe_impl, eclass byable(recall)
     version 14.1
 
     * Replay: civreghdfe without a variable list redisplays the results,
@@ -200,6 +215,10 @@ program define civreghdfe, eclass byable(recall)
         di as error "This is a limitation of Stata's plugin API"
         exit 920
     }
+    if !inrange(`threads', 0, 256) {
+        di as error "civreghdfe: threads() must be between 0 and 256"
+        exit 198
+    }
 
     * Do not silently change the implementation of an existing call.
     if "`fastregress'" != "" {
@@ -358,8 +377,8 @@ program define civreghdfe, eclass byable(recall)
     * a GMM estimator, and gmm2s and cue are different GMM estimators; the
     * k-class parameter cannot be negative, nor the Fuller parameter with
     * liml. As in ivreg2, fuller() and kclass() take precedence over gmm2s,
-    * kclass() over liml (k is the kclass() value) and a negative fuller()
-    * is LIML. fuller() with kclass() (ivreg2 fails with r(3200)), and fuller()
+    * fuller() and kclass() over liml (k is the kclass() value) and a
+    * negative fuller() is LIML. fuller() with kclass() (ivreg2 fails with r(3200)), and fuller()
     * or kclass() with cue (ivreg2 then runs CUE and labels it LIML or
     * k-class), are refused.
     if "`liml'" != "" & "`gmm2s'`cue'" != "" {
@@ -534,7 +553,9 @@ program define civreghdfe, eclass byable(recall)
     capture confirm numeric variable `depvar', exact
     if !_rc local depvar_var `depvar'
     else {
-        tsrevar `depvar'
+        capture noisily tsrevar `depvar'
+        * a factor-variable outcome: r(198), as ivreg2
+        if _rc exit `=cond(_rc == 101, 198, _rc)'
         local depvar_var `r(varlist)'
     }
     confirm numeric variable `depvar_var'
@@ -861,7 +882,7 @@ program define civreghdfe, eclass byable(recall)
     }
     local __bsrun = (`__bs' | `__fe')
     * wildbootstrap(): the wild restricted efficient (WRE) bootstrap of
-    * Davidson and MacKinnon, with boottest's conventions (plan 4.7, 5.9, 9.4)
+    * Davidson and MacKinnon, with boottest's conventions
     if `__wild' {
         if `__bs' {
             di as error "civreghdfe: wildbootstrap() and vce(bootstrap) are two bootstraps of the coefficients; choose one"
@@ -1009,20 +1030,37 @@ program define civreghdfe, eclass byable(recall)
     local bs_stratavar
     local bs_cluster_name
     local bs_s_units = 0
+    * The resampling variables may not narrow the sample of the fit: they are
+    * marked out in a copy of the marker, compared once touse is final
+    local rs_vars
+    if `__bsrun' | `__wild' {
+        tempvar rs_ok
+        quietly generate byte `rs_ok' = `touse'
+    }
     if `__bsrun' {
+        if "`bs_strata'" != "" & `__bs' & `"`endogvars'`exogvars'`instruments'"' != "" {
+            fvrevar `endogvars' `exogvars' `instruments', list
+            local rs_model `r(varlist)'
+        }
         if `"`bs_cluster'"' != "" {
-            _ctools_hdfe_vce, spec(`"cluster `bs_cluster'"') touse(`touse') cmd(civreghdfe)
+            _ctools_hdfe_vce, spec(`"cluster `bs_cluster'"') touse(`rs_ok') cmd(civreghdfe)
             local bs_cluster_name `r(name_1)'
+            local rs_vars `r(name_1)'
             tempvar bs_unit
-            if r(group_1) quietly _ctools_group `r(vars_1)' if `touse', generate(`bs_unit')
+            if r(group_1) quietly _ctools_group `r(vars_1)' if `rs_ok', generate(`bs_unit')
             else quietly generate double `bs_unit' = `r(vars_1)' if `touse'
             local bs_unitvar `bs_unit'
             local bs_s_units = (`vce_type' == 2 & "`cluster_var'" == "`bs_cluster_name'")
         }
         if "`bs_strata'" != "" {
-            markout `touse' `bs_strata', strok
+            * vce(bootstrap) leaves rows without a stratum out of the fit too
+            if `__bs' _ctools_hdfe_boot strata, touse(`touse') strata(`bs_strata') cmd(civreghdfe) model(`rs_model')
+            else {
+                markout `rs_ok' `bs_strata', strok
+                local rs_vars `rs_vars' `bs_strata'
+            }
             tempvar bs_str
-            quietly _ctools_group `bs_strata' if `touse', generate(`bs_str')
+            quietly _ctools_group `bs_strata' if `touse'`=cond(`__bs', "", " & `rs_ok'")', generate(`bs_str')
             local bs_stratavar `bs_str'
         }
         if `__fe' & !`__bs' & inlist(`vce_type', 2, 3) & `"`bs_cluster'"' == "" {
@@ -1047,14 +1085,15 @@ program define civreghdfe, eclass byable(recall)
             local wb_bootname `cluster_var'
         }
         if `"`wb_bootcluster'"' != "" {
-            _ctools_hdfe_vce, spec(`"cluster `wb_bootcluster'"') touse(`touse') cmd(civreghdfe)
+            _ctools_hdfe_vce, spec(`"cluster `wb_bootcluster'"') touse(`rs_ok') cmd(civreghdfe)
             if r(ndims) != 1 {
                 di as error "civreghdfe: wildbootstrap(bootcluster()) takes one variable"
                 exit 198
             }
             local wb_bootname `r(name_1)'
+            local rs_vars `rs_vars' `r(name_1)'
             tempvar wb_boot
-            quietly _ctools_group `r(vars_1)' if `touse', generate(`wb_boot')
+            quietly _ctools_group `r(vars_1)' if `rs_ok', generate(`wb_boot')
             local wb_bootvar `wb_boot'
         }
         if `vce_type' != 2 & "`wb_bootvar'" == "" & "`weight'" == "fweight" {
@@ -1572,6 +1611,10 @@ program define civreghdfe, eclass byable(recall)
     }
     if `ts_mode' == 2 markout `touse' `ts_ivar' `ts_tvar'
     else if `ts_mode' == 1 markout `touse' `ts_tvar'
+    if "`rs_vars'" != "" {
+        local rs_vars : list uniq rs_vars
+        _ctools_hdfe_boot complete, touse(`touse') complete(`rs_ok') vars(`rs_vars') cmd(civreghdfe)
+    }
     * The plugin reports the final row count and removed singletons, which
     * recover N_full without another full-data pass (with fweights from
     * its count of rows; its N is then their total). A weight expression or
@@ -1629,12 +1672,13 @@ program define civreghdfe, eclass byable(recall)
         local est_method = 3
         local kclass_val = `kclass'
     }
-    else if "`liml'" != "" | `fuller' < 0 {
-        local est_method = 1
-    }
-    else if `fuller' != 0 {
+    * liml with fuller(): Fuller's modified LIML (ivreg2)
+    else if `fuller' > 0 {
         local est_method = 2
         local fuller_val = `fuller'
+    }
+    else if "`liml'" != "" | `fuller' < 0 {
+        local est_method = 1
     }
     else if `kclass' != 0 {
         local est_method = 3
@@ -1647,7 +1691,7 @@ program define civreghdfe, eclass byable(recall)
         local est_method = 5
     }
 
-    * The bootstrap's restrictions (plan 4.6)
+    * The bootstrap's restrictions
     if `__bsrun' {
         local __what = cond(`__bs', "vce(bootstrap)", "fevce(bootstrap)")
         if "`b0'" != "" {
@@ -2027,7 +2071,7 @@ program define civreghdfe, eclass byable(recall)
     * Create output matrices (partialled-out regressors are not in e(b))
     local K_total = `K_endog' + `K_exog' - `n_partial'
     if `K_total' < 1 {
-        di as error "partial(): no regressors left to estimate"
+        di as error cond(`n_partial' > 0, "partial(): ", "") + "no regressors left to estimate"
         exit 198
     }
     tempname b_temp V_temp
@@ -2149,15 +2193,13 @@ program define civreghdfe, eclass byable(recall)
         "civreghdfe `threads_code' iv_regression`=cond(`__bsrun' | `__wild', " retain", "")'"
     if _rc {
         local __rc = _rc
-        * A variable named in orthog()/endogtest()/redundant() was dropped
+        * a tested variable the plugin dropped, in a model it could not fit
+        * without that variable
         capture confirm scalar __civreghdfe_dropped_opt
-        if _rc == 0 {
-            local __o = scalar(__civreghdfe_dropped_opt)
-            local __opt : word `__o' of orthog endogtest redundant orthog
-            local __zexogl : list __znames - instruments_coef
-            local __lst : word `__o' of instruments_coef endogvars_coef instruments_coef __zexogl
-            local __v : word `=scalar(__civreghdfe_dropped_col)' of ``__lst''
-            di as error "`__opt'(): `__v' was dropped (collinear, or absorbed by the fixed effects) and cannot be tested"
+        if _rc == 0 & `__rc' == 481 {
+            _civreghdfe_dropped_test, orthog(`instruments_coef') endogtest(`endogvars_coef') ///
+                redundant(`instruments_coef') orthogx(`: list __znames - instruments_coef')
+            local __rc 198
         }
         _ctools_cleanup civreghdfe
         exit `__rc'
@@ -2228,8 +2270,28 @@ program define civreghdfe, eclass byable(recall)
         _civreghdfe_collin, touse(`__civ_sample') endo(`endogvars_coef') endovars(`endogvars_expanded') ///
             inexog(`__cx_exogn') inexogvars(`__cx_exog') exexog(`instruments_coef') ///
             exexogvars(`instruments_expanded') wvar(`weight_var') wtype(`weight') `noconstant'
-        if r(changed) {
-            local __civ_collin `r(collin)'
+        * a term that ivreg2 drops cannot be tested
+        local __civ_collin `r(collin)'
+        foreach __opt in orthog endogtest redundant {
+            local __v : list __`__opt'_terms & __civ_collin
+            if "`__v'" != "" {
+                gettoken __v : __v
+                _civreghdfe_dropped_test, option(`__opt') term(`__v')
+                if `__bsrun' | `__wild' capture _civreghdfe_bs_release
+                _ctools_cleanup civreghdfe
+                exit 198
+            }
+        }
+        local __civ_changed = r(changed)
+        * every regressor is constant or collinear and dropped: the second
+        * pass would have nothing to estimate, and the first one, whose
+        * coefficients are all omitted, stands (as ivreghdfe)
+        if `__civ_changed' & `G' > 0 & `n_partial' == 0 {
+            local __left `endogvars_coef' `__cx_exogn'
+            local __left : list __left - __civ_collin
+            if "`__left'" == "" local __civ_changed 0
+        }
+        if `__civ_changed' {
             local __civ_ecollin `r(ecollin)'
             foreach __g in endo inexog exexog {
                 local __mata_`__g' `r(`__g')'
@@ -2279,6 +2341,8 @@ program define civreghdfe, eclass byable(recall)
             if `is_iv_model' local __rerun_spec `__rerun_spec' (`__rerun_endo' = `__rerun_exexog')
             local __first_singletons = scalar(__civreghdfe_num_singletons)
             local __first_rows = scalar(__civreghdfe_N_rows)
+            * (fweights: e(N_full) counts observations, not rows)
+            if "`weight'" == "fweight" local __first_rows = scalar(__civreghdfe_N)
             _ctools_cleanup civreghdfe
             if `"`__civ_opts'"' == "" local __civ_opts ","
             civreghdfe `__rerun_spec' if `__civ_sample' `__wgt' `__civ_opts' civrerun ///
@@ -2294,6 +2358,16 @@ program define civreghdfe, eclass byable(recall)
             }
             exit
         }
+    }
+    * The final fit dropped a variable that was to be tested (absorbed by the
+    * fixed effects, or collinear with nocollin)
+    capture confirm scalar __civreghdfe_dropped_opt
+    if !_rc {
+        _civreghdfe_dropped_test, orthog(`instruments_coef') endogtest(`endogvars_coef') ///
+            redundant(`instruments_coef') orthogx(`: list __znames - instruments_coef')
+        if `__bsrun' | `__wild' capture _civreghdfe_bs_release
+        _ctools_cleanup civreghdfe
+        exit 198
     }
     local __collin `civcollin'
     local __ecollin `civecollin'
@@ -2664,7 +2738,7 @@ program define civreghdfe, eclass byable(recall)
 
     * vce(bootstrap): e(V) is the bootstrap covariance in e(b)'s layout, the
     * base VCE's goes to e(V_modelbased), and the Wald test of the slopes
-    * is chi2 (plan 4.4)
+    * is chi2
     local bs_chi2 = .
     if `__bs' {
         tempname V_mb V_bs __bx __bd __D __Vb
@@ -2902,6 +2976,12 @@ program define civreghdfe, eclass byable(recall)
     if `psd_code' local __vce "`__vce' `=cond(`psd_code' == 1, "psd0", "psda")'"
     local __vce : list clean __vce
     local __vce = lower("`__vce'")
+    * the stored first-stage, reduced-form and system equations have the same
+    * text without psd0 or psda (ivreg2)
+    local __eqvce : subinstr local __vce "psd0" "", word
+    local __eqvce : subinstr local __eqvce "psda" "", word
+    local __eqvce : list clean __eqvce
+    if `conley' local __eqvce conley
     if `conley' local __vce conley
     if "`__vce'" != "" ereturn local vce "`__vce'"
     * vce(conley): e(vcetype) Conley and the e(conley_*) results (the counts
@@ -2964,6 +3044,7 @@ program define civreghdfe, eclass byable(recall)
         }
         if !`__has_abs_intercept' local __yyc = scalar(__civreghdfe_tss_centered)
     }
+    else if `n_partial' > 0 & "`noconstant'" != "" local __yyc = scalar(__civreghdfe_tss_centered)
     ereturn scalar yy = `__yy'
     ereturn scalar yyc = `__yyc'
     ereturn scalar r2u = 1 - `rss' / `__yy'
@@ -3044,13 +3125,17 @@ program define civreghdfe, eclass byable(recall)
     capture ereturn scalar rankzz = scalar(__civreghdfe_rankzz)
     capture ereturn scalar rankS = scalar(__civreghdfe_rankS)
     tempname __Vd
+    * (matrix functions in expressions here take copies: under a caller's
+    * version below 16 Stata refuses them for e() matrices, r(509))
     matrix `__Vd' = syminv(e(V))
-    local __rankV = colsof(e(V)) - diag0cnt(`__Vd')
+    local __rankV = colsof(`__Vd') - diag0cnt(`__Vd')
     ereturn scalar rankV = `__rankV'
     ereturn scalar ll = -0.5 * (`N_used' * ln(2 * _pi) + `N_used' * ln(`rss' / `N_used') + `N_used')
     capture ereturn scalar num_singletons = scalar(__civreghdfe_num_singletons)
     if e(num_singletons) > 0 & e(num_singletons) < . di as text "(dropped `=e(num_singletons)' singleton observations)"
-    ereturn scalar N_full = `N'
+    * (fweights: observations, not rows; a dropped singleton has weight 1)
+    if "`weight'" == "fweight" ereturn scalar N_full = e(N) + e(num_singletons)
+    else ereturn scalar N_full = `N'
 
     * Number of absorbed fixed effect dimensions (matches reghdfe/ivreghdfe):
     * the effects, and their intercepts and slopes (e(extended_absvars))
@@ -3145,7 +3230,7 @@ program define civreghdfe, eclass byable(recall)
         matrix `__fe_b' = e(b)
         quietly matrix score double `__fe_xb' = `__fe_b' if `__fe_smp'
         quietly gen double `__fe_y' = `depvar_var' - `__fe_xb' if `__fe_smp'
-        if colnumb(e(b), "_cons") < . quietly replace `__fe_y' = `__fe_y' + _b[_cons] if `__fe_smp'
+        if colnumb(`__fe_b', "_cons") < . quietly replace `__fe_y' = `__fe_y' + _b[_cons] if `__fe_smp'
         local __fe_wgt
         if "`weight'" != "" local __fe_wgt [`weight'=`weight_var']
         _estimates hold `__fe_hold', restore
@@ -3173,7 +3258,7 @@ program define civreghdfe, eclass byable(recall)
         * effects), the constant goes into the first effect, so that the
         * effects sum to y - Xb - e
         * (the first effect with an intercept: a slope has no constant)
-        if colnumb(e(b), "_cons") == . {
+        if colnumb(`__fe_b', "_cons") == . {
             forvalues __g = 1/`n_absorb' {
                 if `absorb_int_`__g'' {
                     quietly replace __hdfe`__g'__ = __hdfe`__g'__ + `__fe_cons'
@@ -3520,7 +3605,8 @@ program define civreghdfe, eclass byable(recall)
         if (`__robust' | `kernel_type' > 0) & !missing(e(kp_f)) ereturn scalar rkf = e(kp_f)
     }
     if `liml_kclass' | inlist(`est_method', 1, 2) {
-        local __arn = e(N) - `__user_dofminus'
+        * (iweights: with their unrounded sum, as ivreg2)
+        local __arn = cond("`weight'" == "iweight", scalar(__civreghdfe_N), e(N)) - `__user_dofminus'
         ereturn scalar arubin = `__arn' * ln(e(lambda))
         ereturn scalar arubin_lin = `__arn' * (e(lambda) - 1)
         if e(j) != 0 & !missing(e(j)) {
@@ -3804,7 +3890,7 @@ program define civreghdfe, eclass byable(recall)
                 znames(`__znames') zxct(`__zx_ct') depvar(`depvar') sample(`save_sample') ///
                 cluster(`__sfcl') nclust(`__sfnc') dofminus(`__user_dofminus') ///
                 sdofminus(`__sfsdof') name(`__sfname') hacv(`"`__eqhacV'"') hacv2(`"`__hacV2'"') ///
-                clean(`__bvclean')
+                clean(`__bvclean') vce(`__eqvce')
 
         }
         tempname save_hold
@@ -3822,8 +3908,18 @@ program define civreghdfe, eclass byable(recall)
                 ("`save_stage'" == "rf" & "`saverf'" == "") local __aux_out nooutput
             capture quietly _civreghdfe_aux `save_y' `instruments' `exogvars' `aux_wt' ///
                 if `save_sample', `aux_opts' `__aux_out'
-            if _rc {
-                di as error "`save_stage' regression of `save_dep' failed (rc=`=_rc'); not stored"
+            local __auxrc = _rc
+            * Break stops the command: the equations stored so far go, and
+            * the main results held above come back as the program ends
+            if `__auxrc' == 1 {
+                foreach __eq in `__firsteqs' `__rfeq' {
+                    capture estimates drop `__eq'
+                }
+                _ctools_cleanup civreghdfe
+                exit 1
+            }
+            if `__auxrc' {
+                di as error "`save_stage' regression of `save_dep' failed (rc=`__auxrc'); not stored"
                 continue
             }
             * ivreg2 stores the residual dof N - rankxx - dofminus -
@@ -3833,8 +3929,8 @@ program define civreghdfe, eclass byable(recall)
             * absorbed regressors; e(rankxx) leaves out base levels
             if !missing(e(N_clust)) | `dkraay' > 0 {
                 ereturn scalar df_r = e(N) - e(rankxx) - e(dofminus) - e(sdofminus)
-                if !missing(e(N_clust)) & "`e(clustvar)'" != "" ereturn local vce "robust cluster"
             }
+            ereturn local vce "`__eqvce'"
             ereturn local depvar "`save_dep'"
             ereturn local model "`save_stage'"
             if "`weight'" != "" ereturn local wexp `"`__weight_typed'"'
@@ -3863,14 +3959,22 @@ program define civreghdfe, eclass byable(recall)
             if "`save_stage'" == "first" {
                 ereturn local estimates_title "First-stage regression: `save_dep'"
                 local save_name = strtoname("`save_prefix'`save_dep'")
-                local __firsteqs `__firsteqs' `save_name'
             }
             else {
                 ereturn local estimates_title "Reduced-form regression: `save_dep'"
                 local save_name = strtoname("`save_rfprefix'`save_dep'")
-                local __rfeq `save_name'
             }
-            estimates store `save_name', title(`e(estimates_title)')
+            * a name too long for estimates store, or no room for more
+            * results: the equation is left out, as in ivreg2
+            capture estimates store `save_name', title(`e(estimates_title)')
+            if _rc {
+                local __what = cond("`save_stage'" == "first", "first-stage", "reduced form")
+                di
+                di as result "Unable to store `__what' regression of `save_dep'."
+                di
+            }
+            else if "`save_stage'" == "first" local __firsteqs `__firsteqs' `save_name'
+            else local __rfeq `save_name'
         }
         _estimates unhold `save_hold'
     }
@@ -4019,7 +4123,7 @@ end
 * retained, in chunks of about 50 (dots and Break between chunks; a multiple
 * of the replicates the plugin runs at once, __civreghdfe_bs_par), then
 * summarize them into the __civreghdfe_bs_* matrices. Returns r(rngstate),
-* the random-number state before the first draw (plan 5.8).
+* the random-number state before the first draw.
 program define _civreghdfe_bootstrap, rclass
     version 14.1
     syntax, REPS(integer) DRAWS(name) DOTS(integer) LEVEL(real) MSE(integer) KB(integer) ///
@@ -4065,7 +4169,8 @@ program define _civreghdfe_bootstrap_post, eclass
     matrix colnames `vmb' = `names'
     matrix rownames `vmb' = `names'
     tempname reps counts
-    matrix `reps' = J(1, colsof(e(b)), scalar(__civreghdfe_bs_N_reps))
+    local ncoef : colsof e(b)
+    matrix `reps' = J(1, `ncoef', scalar(__civreghdfe_bs_N_reps))
     matrix colnames `reps' = `names'
     matrix rownames `reps' = y1
     matrix `counts' = __civreghdfe_bs_counts
@@ -4085,7 +4190,7 @@ program define _civreghdfe_bootstrap_post, eclass
     ereturn scalar level = `level'
     ereturn scalar bs_version = 3
     ereturn scalar k_exp = 0
-    ereturn scalar k_eexp = colsof(e(b))
+    ereturn scalar k_eexp = `ncoef'
     ereturn scalar k_extra = 0
     ereturn scalar k_eq = 1
     local i 0
@@ -4106,7 +4211,7 @@ program define _civreghdfe_bootstrap_post, eclass
     if `mse' ereturn local mse mse
 end
 
-* fevce(bootstrap): e() for the fixed effects' bootstrap (plan 4.4)
+* fevce(bootstrap): e() for the fixed effects' bootstrap
 program define _civreghdfe_fe_post, eclass
     version 14.1
     syntax, ABSVARS(string) NABSORB(integer) [SEVARS(string) NREPVARS(string) DSE(string) ///
@@ -4136,7 +4241,7 @@ program define _civreghdfe_fe_post, eclass
 end
 
 * With two or more absorbed effects, the caveat on per-level fixed-effect
-* standard errors (plan 4.8)
+* standard errors
 program define _civreghdfe_fe_warning
     version 14.1
     local G : word count `e(absorb)'
@@ -4453,7 +4558,7 @@ program define _civreghdfe_wild, rclass
     return scalar path = `path'
 end
 
-* wildbootstrap(): its e() results (plan 4.7), with the prefix wb_
+* wildbootstrap(): its e() results, with the prefix wb_
 program define _civreghdfe_wild_post, eclass
     version 14.1
     syntax, TEST(numlist) NAMES(string) METHOD(name) TYPE(name) PTYPE(name) REPS(integer) ///
@@ -4533,7 +4638,10 @@ program define _civreghdfe_aux, eclass
             }
         }
     }
-    capture noisily civreghdfe `0'
+    capture noisily {
+        if "$CTOOLS_civreghdfe_fault" == "aux_break" exit 1
+        civreghdfe `0'
+    }
     local rc = _rc
     _ctools_cleanup civreghdfe
     forvalues i = 1/`n' {
@@ -4702,7 +4810,7 @@ program define _civreghdfe_sfirst, eclass
     version 14.1
     syntax, k1(integer) l(integer) endo1(string) znames(string) zxct(integer) ///
         depvar(string) sample(varname) cluster(integer) nclust(real) ///
-        dofminus(integer) sdofminus(real) name(string) clean(integer) [hacv(string) hacv2(string)]
+        dofminus(integer) sdofminus(real) name(string) clean(integer) [hacv(string) hacv2(string) vce(string)]
     c_local __sfirsteq ""
     * the instruments kept, in the plugin's order (included, then excluded)
     local zx
@@ -4802,6 +4910,7 @@ program define _civreghdfe_sfirst, eclass
     if `"`hacv'"' != "" ereturn local hacsubtitleV `"`hacv'"'
     if `"`hacv2'"' != "" ereturn local hacsubtitleV2 `"`hacv2'"'
     if "`m_vcetype'" != "" ereturn local vcetype "Robust"
+    if "`vce'" != "" ereturn local vce "`vce'"
     foreach m in clustvar clustvar1 clustvar2 kernel tvar ivar {
         if `"`m_`m''"' != "" ereturn local `m' `"`m_`m''"'
     }
@@ -5016,9 +5125,10 @@ program define _civreghdfe_disp, eclass
 
     * first: each stored first stage and its F tests (ivreg2's DispFirst)
     if "`first'" != "" & `K_endog' > 0 {
+        * (matrix fm = e(first) sets a missing matrix when e(first) is absent)
         tempname fm
-        capture matrix `fm' = e(first)
-        if _rc {
+        local stored : e(matrices)
+        if !`: list posof "first" in stored' {
             di
             di as result "Unable to display first-stage estimates; macro e(first) is missing"
         }
@@ -5027,6 +5137,7 @@ program define _civreghdfe_disp, eclass
             di as text "First-stage regressions"
             di as text "{hline 23}"
             di
+            matrix `fm' = e(first)
             local endo1 : colnames `fm'
             local firsteqs `"`e(firsteqs)'"'
             if `: word count `firsteqs'' < `: word count `endo1'' {
@@ -5416,12 +5527,13 @@ end
 program define _civreghdfe_dispff
     version 14.1
     tempname fm
-    capture matrix `fm' = e(first)
-    if _rc {
+    local stored : e(matrices)
+    if !`: list posof "first" in stored' {
         di
         di as result "Unable to display summary of first-stage estimates; macro e(first) is missing"
         exit
     }
+    matrix `fm' = e(first)
     local endo : colnames `fm'
     local vce_type = e(_civ_vce)
     local kernel_on = ("`e(kernel)'" != "")
@@ -5599,6 +5711,23 @@ program define _civreghdfe_optflags, rclass
     if `n' > 0 return matrix flags = `F'
 end
 
+* The message for a variable of orthog(), endogtest() or redundant() that
+* was dropped: named by option() and term(), or by the plugin's
+* __civreghdfe_dropped_opt (1 orthog, 2 endogtest, 3 redundant, 4 orthog on
+* an included instrument) and __civreghdfe_dropped_col, its position in that
+* option's list of columns.
+program define _civreghdfe_dropped_test
+    version 14.1
+    syntax, [option(string) term(string) orthog(string) endogtest(string) ///
+        redundant(string) orthogx(string)]
+    if "`option'" == "" {
+        local list : word `=scalar(__civreghdfe_dropped_opt)' of orthog endogtest redundant orthogx
+        local term : word `=scalar(__civreghdfe_dropped_col)' of ``list''
+        local option = cond("`list'" == "orthogx", "orthog", "`list'")
+    }
+    di as error "`option'(): `term' was dropped (collinear, or absorbed by the fixed effects) and cannot be tested"
+end
+
 * Private helper for civreghdfe.
 program define _civreghdfe_fvstrip, rclass
     args s
@@ -5675,7 +5804,7 @@ real rowvector _civreghdfe_collin_pass(real matrix XX, real rowvector idx)
 void _civreghdfe_collin_rules()
 {
     string rowvector en, in, xn, vars, names, ecollin, collin
-    real rowvector ei, ii, xi, keep_e, om, idx
+    real rowvector ei, ii, xi, keep, keep_e, om, idx
     real matrix X, XX
     real colvector w
     real scalar ne, ni, nx, i, changed
@@ -5718,7 +5847,9 @@ void _civreghdfe_collin_rules()
         if (any(om[keep_e])) {
             idx = select(keep_e, om[keep_e])
             ecollin = names[idx]
-            ei = (cols(ei) ? select(ei, (rowsum(ei' :== idx) :== 0)') : ei)
+            keep = J(1, cols(ei), 1)
+            for (i = 1; i <= cols(ei); i++) keep[i] = !anyof(idx, ei[i])
+            ei = select(ei, keep)
             if (cols(ei) == 0) ei = J(1, 0, 0)
             ii = (idx, ii)
             keep_e = select(keep_e, !om[keep_e])
@@ -7426,10 +7557,10 @@ end
 *     (omitted and base levels). Floats unless double.
 *
 * _ctools_hdfe_boot level, cmd(name) bslevel(#) bsgiven(0|1) [diopts(string)
-*     cmdlevel(string)]
+*     cmdlevel(string) cmdopts(string)]
 *     The level of vce(bootstrap)'s results when the command's own level()
-*     can also be given (in diopts(), the display options, or as
-*     cmdlevel()), as Stata's bootstrap treats them: the command's level()
+*     can also be given (in cmdopts(), the options before _get_diopts saw
+*     them, or as cmdlevel()), as Stata's bootstrap treats them: the command's level()
 *     sets the bootstrap's unless vce(bootstrap, level()) gave another, an
 *     error (r(198)). Returns r(level) (bslevel when the command gave none)
 *     and r(diopts), diopts with level(r(level)), so that the table at
@@ -7461,6 +7592,19 @@ end
 *     the 2 * reps * units values; variables left by an earlier call are
 *     reused. Returns r(varlist), the variables of this call's values. The
 *     plugin applies bsample's mapping to them.
+*
+* _ctools_hdfe_boot strata, touse(varname) strata(varlist) cmd(name)
+*     [model(varlist)]
+*     vce(bootstrap, strata()): takes the rows with a missing stratum out of
+*     touse, so that fit and replicates use the same rows (the bootstrap
+*     prefix leaves them out of the replicates alone), and says how many
+*     there were, not counting those with a missing model() variable.
+*
+* _ctools_hdfe_boot complete, touse(varname) complete(varname) vars(names)
+*     cmd(name)
+*     r(459) when an observation of the final sample touse is not in
+*     complete, the rows with values of the resampling variables vars: the
+*     replicates would come from another sample than the fit.
 *
 * _ctools_hdfe_boot wildparse, spec(string)
 *     spec is the text of wildbootstrap() (its options, or empty). Returns
@@ -7505,11 +7649,40 @@ program define _ctools_hdfe_boot, rclass
     else if "`sub'" == "run" Run `0'
     else if "`sub'" == "savefinish" SaveFinish `0'
     else if "`sub'" == "level" BootLevel `0'
+    else if "`sub'" == "strata" BootStrata `0'
+    else if "`sub'" == "complete" BootComplete `0'
     else {
         di as error "_ctools_hdfe_boot: unknown subcommand `sub'"
         exit 198
     }
     return add
+end
+
+program define BootStrata
+    version 14.1
+    syntax, TOUSE(varname) STRATA(varlist) CMD(name) [MODEL(varlist)]
+    tempvar kept lost
+    quietly generate byte `kept' = `touse'
+    markout `kept' `strata', strok
+    quietly generate byte `lost' = `touse' & !`kept'
+    if "`model'" != "" markout `lost' `model'
+    quietly count if `lost'
+    if r(N) {
+        di as text "note: " as result r(N) as text " observation" cond(r(N) == 1, "", "s") ///
+            " with missing values in `strata' left out of the sample"
+    }
+    quietly replace `touse' = `kept'
+end
+
+program define BootComplete
+    version 14.1
+    syntax, TOUSE(varname) COMPLETE(varname) VARS(string) CMD(name)
+    capture assert `complete' if `touse', fast
+    if _rc == 9 {
+        di as error "`cmd': missing values in `vars' not allowed: the bootstrap would resample other observations than the fit uses"
+        exit 459
+    }
+    else if _rc exit _rc
 end
 
 program define Parse, rclass
@@ -7576,7 +7749,7 @@ program define Parse, rclass
         }
         local draws supplied
     }
-    * draws(stata), bsample's draws, by default (plan 14, question 2): the
+    * draws(stata), bsample's draws, by default: the
     * results reproduce bootstrap ...: cmd for the same seed
     if "`draws'" == "" local draws stata
     if !inlist("`draws'", "fast", "stata", "supplied") {
@@ -7810,7 +7983,13 @@ program define SaveFinish
 end
 
 program define BootLevel, rclass
-    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string)]
+    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string) CMDOPTS(string asis)]
+    if `"`cmdopts'"' != "" {
+        * _get_diopts drops a level() equal to c(level), so diopts lacks it
+        local 0 `", `cmdopts'"'
+        syntax [, Level(string) *]
+        local cmdlevel `"`level'"'
+    }
     local 0 `", `diopts'"'
     syntax [, Level(string) *]
     if `"`cmdlevel'"' == "" local cmdlevel `"`level'"'
@@ -8319,7 +8498,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -8737,11 +8916,11 @@ program define _ctools_wild_table
     if "`e(wb_fe_path)'" == "partialled" {
         di as text "{p 0 6 2}Note: absorbed effects not nested in the bootstrap clusters enter the bootstrap as partialled out (fedgp(partialled)).{p_end}"
     }
-    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of`open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
-    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of`disjoint' is not an interval; the bounds enclose it.{p_end}"
-    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of`empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
-    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for`trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
-    if "`failed'" != "" di as text "{p 0 6 2}Note: the fit under the null did not converge for`failed'; no bootstrap result.{p_end}"
+    if "`open'" != "" di as text "{p 0 6 2}Note: the confidence set of `open' is unbounded (missing bound) within 1000 standard errors.{p_end}"
+    if "`disjoint'" != "" di as text "{p 0 6 2}Note: the confidence set of `disjoint' is not an interval; the bounds enclose it.{p_end}"
+    if "`empty'" != "" di as text "{p 0 6 2}Note: no trial value of `empty' was accepted, or its interval could not be searched: no bounds.{p_end}"
+    if "`trialfail'" != "" di as text "{p 0 6 2}Note: the p-value could not be evaluated at some trial values for `trialfail'; they were treated as not rejected, so the interval may be wider than the confidence set.{p_end}"
+    if "`failed'" != "" di as text "{p 0 6 2}Note: the fit under the null did not converge for `failed'; no bootstrap result.{p_end}"
     if e(wb_misreps) > 0 & e(wb_misreps) < . {
         di as text "Note: " e(wb_misreps) " replicates had no defined statistic and were left out."
     }

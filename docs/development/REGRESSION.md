@@ -2,266 +2,533 @@
 
 [Developer guide](README.md) · [Style](STYLE.md)
 
-- [OLS and Regression Functions](#ols-and-regression-functions)
+This page explains the code behind the estimation commands. Running a fit
+while Stata posts `e(sample)`, threads and the data loader are in
+[Runtime and shared APIs](RUNTIME.md).
+
+- [Which command uses what](#which-command-uses-what)
+- [Shared numerical functions](#shared-numerical-functions)
+- [Reproducible sums](#reproducible-sums)
+- [Sandwich covariances](#sandwich-covariances)
+- [HDFE estimation sample](#hdfe-estimation-sample-hdfehdfe_sampleh)
+- [HDFE solvers](#hdfe-solvers)
+- [PPML: cppmlhdfe](#ppml-cppmlhdfe)
+- [Quantile regression: cqreg](#quantile-regression-cqreg)
+- [Linear regression: cregress](#linear-regression-cregress)
 - [Binary outcomes: clogistic and cprobit](#binary-outcomes-clogistic-and-cprobit)
 - [Bootstrap for the HDFE estimators](#bootstrap-for-the-hdfe-estimators)
 
-## OLS and Regression Functions
+## Which command uses what
 
-### Linear Algebra (`ctools_ols.h`)
+| Command | Source | Shared parts |
+|---------|--------|--------------|
+| `creghdfe` | `src/creghdfe/` | sample, solvers, compensated sums, sandwich covariances, bootstrap |
+| `civreghdfe` | `src/civreghdfe/` | the same; its moment covariances are in `civreghdfe_omega.c` |
+| `cppmlhdfe` | `src/cppmlhdfe/` | the same, with a solver plan kept over its iterations |
+| `chdfe`, `cbinscatter` | `src/chdfe/`, `src/cbinscatter/` | solvers; `chdfe` also builds its sample with the shared steps |
+| `cqreg` | `src/cqreg/` | collinearity screen; its solver is its own |
+| `cregress` | `src/cregress/` | the missing-value screen; it takes out one absorbed variable itself |
+| `clogistic`, `cprobit` | `src/binary/` | `cregress`'s column sums and indicators by level |
 
-```c
-// Cholesky decomposition: A = L * L' (in-place, returns L in lower triangle)
-ST_int ctools_cholesky(ST_double *A, ST_int n);
+In the three HDFE estimators, the `*_input` files read the ado's scalars into C
+structures on Stata's thread, and the `*_result` files write finished matrices
+back; they use the estimator's memory without freeing it or computing anything
+again. `cppmlhdfe` passes its options to its functions as a read-only argument.
 
-// Matrix inversion via Cholesky
-ST_int ctools_invert_from_cholesky(const ST_double *L, ST_int n, ST_double *inv);
+## Shared numerical functions
 
-// Solve Ax = b
-ST_int ctools_solve_cholesky(const ST_double *A, const ST_double *b, ST_int n, ST_double *x);
+The headers state each function's layout, scratch memory and return codes. This
+table says which one to use.
 
-// Compensated and fast double-precision dot products
-ST_double kahan_dot(const ST_double *x, const ST_double *y, ST_int N);
-ST_double fast_dot(const ST_double *x, const ST_double *y, ST_int N);
+| Task | Function | Reason |
+|------|----------|--------|
+| X'X and X'y of the regression | `ctools_kahan_cross()`, `compute_xtx_xty()` (`ctools_ols.h`) | Columns with fixed effects taken out lose digits to cancellation. Compensated sums with exact product errors match the precision of `reghdfe`'s `quadcross()`. |
+| Residual and total sums of squares | `dd_sum_sq()` and the other `dd_*` sums (`ctools_ols.h`) | Double-double accumulation, for the same reason |
+| Other cross products and products with a small matrix | `ctools_matmul_*()`, `ctools_matvec_add()` (`ctools_matrix.h`) | Ordinary double sums |
+| Collinear regressors | `detect_collinearity()`, `detect_collinearity_scaled()` (`ctools_ols.h`) | The first compares pivots with an absolute bound too, so its answer can depend on units; the second gives the matrix a unit diagonal first |
+| Generalized inverse as Stata's | `ctools_invsym()`, `ctools_invsym_ordered()` (`ctools_ols.h`) | The pivot order decides which collinear column is dropped: the largest remaining diagonal, as `invsym()`, or column order, as `_rmcoll` |
+| Eigenvalues of a symmetric matrix | `ctools_sym_eigen()` (`ctools_matrix.h`) | Errors are of the order of the rounding of the largest elements: refine small eigenvalues where they matter, as `creg_cluster_psd()` does |
+| Triangular solves | `ctools_linalg.h` | Only for callers whose substitutions are identical operation by operation |
+| Singletons, cluster ids, nesting, degrees of freedom | `ctools_hdfe_utils.h` | Levels are 1-based, dense cluster ids 0-based. `ctools_hdfe_redundant_intercepts()` counts redundant coefficients for every effect as `reghdfe` does; `ctools_compute_hdfe_dof()` looks at the first pair of effects |
 
-// Double-double accumulation of sums of squares
-ST_double dd_sum_sq(const ST_double *x, ST_int N);
-ST_double dd_sum_sq_weighted(const ST_double *x, const ST_double *w, ST_int N);
+When moving numerical code, keep the order of arithmetic, thresholds, precision
+and covariance formulas.
 
-// Compute X'X and X'y (Kahan-compensated)
-void compute_xtx_xty(const ST_double *data, ST_int N, ST_int K,
-                      ST_double *xtx, ST_double *xty);
-void compute_xtx_xty_weighted(const ST_double *data, const ST_double *weights,
-                               ST_int weight_type, ST_int N, ST_int K,
-                               ST_double *xtx, ST_double *xty);
+## Reproducible sums
 
-// Collinearity detection via modified Cholesky
-ST_int detect_collinearity(const ST_double *xx, ST_int K,
-                           ST_int *is_collinear, ST_int verbose);
-
-// The same screen on an equilibrated copy: variables flagged on entry are
-// excluded (zero rows/columns) and stay flagged
-ST_int detect_collinearity_scaled(ST_double *xx, ST_int K, ST_int *is_collinear, ST_int verbose);
-
-// (K+1)x(K+1) inverse of [X, 1]'W[X, 1] from that of the mean-centred X
-void ctools_inverse_add_constant(const ST_double *inv, ST_int K, const ST_double *means,
-                                 ST_double sum_w, ST_double *out);
-
-// Double-double sum((w[i] * x[i]) * y[i]); w == NULL means unit weights
-dd_real dd_dot_weighted(const ST_double *x, const ST_double *y, const ST_double *w, ST_int N);
-
-// The same sums for n right-hand vectors, four interleaved per pass
-void dd_dot_weighted_multi(const ST_double *x, const ST_double *const *ys, ST_int n,
-                           const ST_double *w, ST_int N, dd_real *out);
-```
-
-### Matrix Operations (`ctools_matrix.h`)
-
-```c
-// C = A' * B  (A: N x K1, B: N x K2, C: K1 x K2)
-void ctools_matmul_atb(const ST_double *A, const ST_double *B,
-                       ST_int N, ST_int K1, ST_int K2, ST_double *C);
-
-// C = A * B  (A: K1 x K2, B: K2 x K3, C: K1 x K3)
-void ctools_matmul_ab(const ST_double *A, const ST_double *B,
-                      ST_int K1, ST_int K2, ST_int K3, ST_double *C);
-
-// C = A' * A  (upper triangle computed in parallel, then mirrored; identical
-// to ctools_matmul_atb(A, A, ...))
-void ctools_matmul_ata(const ST_double *A, ST_int N, ST_int K, ST_double *C);
-
-// y += X * b and C = X * B for a tall N x K column-major X: every output
-// element accumulates over the K columns in order (plain double arithmetic),
-// as a per-row loop would; rows run in cache-sized blocks, in parallel
-void ctools_matvec_add(const ST_double *X, ST_int N, ST_int K, const ST_double *b, ST_double *y);
-void ctools_matmul_xb(const ST_double *X, ST_int N, ST_int K, const ST_double *B, ST_int M,
-                      ST_double *C);
-
-// C = A' * diag(w) * B  (weighted)
-void ctools_matmul_atdb(const ST_double *A, const ST_double *B, const ST_double *w,
-                        ST_int N, ST_int K1, ST_int K2, ST_double *C);
-
-// Eigenvalues and orthonormal eigenvectors (rows of U) of a symmetric matrix:
-// Householder reduction and implicit QL, parallel for large n, the same bits at
-// every thread count. Errors are of the order of the rounding of A's largest
-// elements: refine small eigenvalues where they matter (creg_cluster_psd())
-ST_retcode ctools_sym_eigen(const ST_double *A, ST_int n, ST_double *lambda, ST_double *U);
-```
-
-### Sandwich VCE (`ctools_matrix.h`)
-
-```c
-// Data bundle for VCE computation
-typedef struct {
-    const ST_double *X_eff;   // Effective regressors (X for OLS, P_Z*X for IV)
-    const ST_double *D;       // Bread: (X'X)^-1 or (XkX)^-1
-    const ST_double *resid;   // Residuals
-    const ST_double *weights; // NULL if unweighted
-    ST_int weight_type;       // 0=none, 1=aweight, 2=fweight, 3=pweight
-    ST_int N, K;
-    ST_int normalize_weights; // 1=normalize aw/pw (OLS), 0=raw (IV)
-} ctools_vce_data;
-
-ST_retcode ctools_vce_robust(const ctools_vce_data *d, ST_double dof_adj, ST_double *V);
-ST_retcode ctools_vce_cluster(const ctools_vce_data *d, const ST_int *cluster_ids,
-                        ST_int num_clusters, ST_double dof_adj, ST_double *V);
-```
-
-### HDFE Utilities (`ctools_hdfe_utils.h`)
-
-```c
-// FE factor and caller-owned HDFE state
-typedef struct { ST_int num_levels, max_level; ST_int *levels; ... } FE_Factor;
-typedef struct { ST_int G, N, K; FE_Factor *factors; ... } HDFE_State;
-
-// Singleton detection: peels to the fixed point (cascading chains included);
-// with fweights a level is a singleton only when its total fweight is 1
-ST_int ctools_remove_singletons(ST_int **fe_levels, ST_int G, ST_int N,
-                                 ST_int *mask, const ST_double *fweights, ST_int verbose);
-
-// Cluster/FE remapping to contiguous indices
-ST_int ctools_remap_cluster_ids(ST_int *cluster_ids, ST_int N, ST_int *num_clusters);
-
-// Dense 0-based ids in order of first appearance, for integer codes and for
-// (a[i], b[i]) pairs (multiway clustering). Uses a table over the code range
-// when it is narrow, a sort otherwise; O(N) memory.
-ST_int ctools_dense_cluster_ids(const ST_int *codes, ST_int N, ST_int *ids, ST_int *num_groups);
-// ... and numbered in ascending code order (egen group() minus one)
-ST_int ctools_dense_cluster_ids_sorted(const ST_int *codes, ST_int N, ST_int *ids,
-                                       ST_int *num_groups);
-ST_int ctools_intersect_cluster_ids(const ST_int *a, const ST_int *b, ST_int N,
-                                    ST_int *ids, ST_int *num_groups);
-// ... and numbered in ascending (a, b) order
-ST_int ctools_intersect_cluster_ids_sorted(const ST_int *a, const ST_int *b, ST_int N,
-                                           ST_int *ids, ST_int *num_groups);
-
-// Connected components (for mobility groups / DOF)
-ST_int ctools_count_connected_components(const ST_int *fe1_levels, const ST_int *fe2_levels,
-                                          ST_int N, ST_int num_levels1, ST_int num_levels2);
-
-// FE nesting check
-ST_int ctools_fe_nested_in_cluster(const ST_int *fe_levels, ST_int num_fe_levels,
-                                    const ST_int *cluster_ids, ST_int N);
-
-// DOF calculation from the first pair of effects
-// (dof_adjust_type: 0=all, 1=none, 2=firstpair, 3=pairwise)
-ST_int ctools_compute_hdfe_dof(const FE_Factor *factors, ST_int G, ST_int N,
-                                ST_int dof_adjust_type, ST_int *df_a, ST_int *mobility_groups);
-
-// Redundant intercept coefficients per effect, as reghdfe counts them
-ST_int ctools_hdfe_redundant_intercepts(const FE_Factor *factors, ST_int G, ST_int N,
-                                         const ST_int *nested, ST_int flags, ST_int *redundant);
-
-// Allocate CG solver buffers
-ST_int ctools_hdfe_alloc_buffers(HDFE_State *state, ST_int alloc_proj, ST_int max_columns);
-
-// Cleanup
-void ctools_hdfe_state_cleanup(HDFE_State *state);
-```
-
-### Parallel loops and reproducibility
-
-Parallel regression code assigns independent outputs to different threads and
-adds the terms of each sum in a fixed order. This applies to column cross
-products, the middle matrix of sandwich covariance estimators, double-double
-normal equations and PPML projection. Element-wise updates can divide rows
-into blocks. Keeping each sum on one thread makes the result independent of
-thread count and scheduling.
-
-Fixed-effect group sums, deviance and residual sums of squares stay on one
-thread when splitting them would change the order of addition. Preserve this
-rule in new code and compare `e()` results bit for bit before and after the change.
+A result must not depend on the number of threads. Split a sum only into blocks
+that depend on N and K, never on the thread count, and add the block sums in
+order. A sum that must reproduce a sequential reference bit for bit, such as the
+weighted level counts, stays on one thread, with one factor or column per
+thread. After changing a parallel loop, compare the `e()` results bit for bit
+with those of the previous build.
 
 Declare every index and accumulator of a parallel loop inside the loop. A
 variable declared at function scope is shared by all threads: an inner
 `for (k = ...)` over such a `k` races, and once the body calls a function the
 index can be reloaded from memory and run past the end of an array.
 
-`cbinscatter` and `cqreg` follow the same rule: `cbinscatter` demeans one
-variable per thread and builds its normal equations with
-`cbinscatter_normal_equations()` (`cbinscatter_resid.h`); `cqreg`'s `X'DX`
-functions preserve the sequential grouping of arithmetic operations and assign
-one row of the triangular matrix to each thread. `cqreg` solves its two auxiliary quantiles side by
-side only for small samples, because a `parallel sections` region turns the
-loops inside each solve serial.
+The cross-product kernels make one cache-blocked pass over the rows for all
+pairs of columns, so an element depends only on its two columns, the weights
+and N:
 
-On builds without the NEON kernels and Accelerate (Windows and Linux x86-64),
-the Frisch-Newton iteration runs as six fused passes over the rows (`fuse_*` in
-`cqreg_fn.c`); the QR retry and the NEON builds keep one loop per formula.
-After changing a pass, build with `CQREG_FUSE_ONE_CHUNK` (or use N below
-8,192) and compare the result bit for bit with the loop-by-loop code: with one
-chunk every sum is formed as the loops form it.
+- `ctools_matmul_ata()`, `ctools_matmul_atb()` and `ctools_matmul_atdb()` agree
+  bit for bit on the same columns, and a product of a matrix with itself is
+  exactly symmetric.
+- `ctools_kahan_cross()` and `ctools_kahan_cross_weighted()` give exactly
+  `kahan_dot()` of the two columns up to `CTOOLS_KAHAN_BLOCK` rows; beyond that
+  the blocks are summed that way and added in double-double. `creghdfe`'s X'X
+  and X'y, `civreghdfe`'s X'PzX and X'Pzy and the robust covariance use them.
 
-The solver is memory-bound. Each pass covers everything between two
-whole-sample results (the normal equations, a step length, the centering sum)
-for one cache-sized block of rows, and recomputes short-lived values (`r`,
-`ds`, `q*r`, `X*dy`, `1/x`, `1/s`) from the arrays it already reads. This cuts
-the N-vector reads and writes per iteration from about 150 to about 70 at
-K = 4. Rows are split into chunks that depend only on N and K; each chunk adds
-its terms in row order from zero and the chunk sums are added in chunk order,
-so the result does not depend on the thread count.
+These functions return nothing: when their scratch allocation fails they compute
+the same sums column by column without it.
 
-### HDFE Estimation Sample (`hdfe/hdfe_sample.h`)
+The error-free products (`kahan_dot()`, the `dd_*` sums, `ppml_quad_dot()`) are
+compiled twice on baseline x86-64, with Dekker's split product and for the FMA
+instruction, and choose at run time (`CTOOLS_FMA_VARIANTS` in `ctools_ols.h`).
+Both give the exact error of every product, so the choice changes no result.
+This relies on `-ffp-contract=off`, as the rest of the numerical code does.
 
-`creghdfe`, `civreghdfe` and `cppmlhdfe` build their `HDFE_State` factors
-through the same two functions; row selection (singletons, PPML separation)
-stays with each estimator.
+`tests/c/estimators/cross_products.c` compares the cross products, and the
+covariances built on them, with sequential references bit for bit.
 
-```c
-// Raw FE columns -> 1-based levels with counts, one factor per thread
-ST_retcode hdfe_load_factors(HDFE_LoadedFactor *factors, ST_int G,
-                             const ST_double *const *values, ST_int N);
+## Sandwich covariances
 
-// S->factors on the kept rows: surviving levels renumbered 1..num_levels in
-// order of first appearance, counts, and weighted counts in row order
-ST_retcode hdfe_build_factors(HDFE_State *S, ST_int G, ST_int *const *levels,
-                              const ST_int *level_max, ST_int N_in, const ST_int *keep,
-                              ST_int N, const ST_double *weights, ST_int weighted);
+`ctools_vce_robust()` and `ctools_vce_cluster()` (`ctools_matrix.h`) compute
+`V = D * meat * D * dof_adj` from a `ctools_vce_data`: effective regressors, the
+bread `D`, residuals and weights. `normalize_weights` is 1 for OLS (analytic and
+probability weights are scaled to sum to N), 2 when they already do, and 0 for
+IV, which uses them as given. The `_shifted` versions take regressors kept
+centered, with their shifts and a constant, instead of a stored matrix of the
+original values.
 
-// Copy the kept rows of K columns (column-major, row order preserved)
-void hdfe_compact_columns(const ST_double *src, ST_int N_in, ST_int K, const ST_int *keep,
-                          ST_double *dst, ST_int N);
-```
+Both return 920 when an allocation or the cluster sort fails and 498 for invalid
+settings. Unlike the cross products, they do not switch to another method.
+Return matrices to Stata only after success. Zero residual variance gives a
+valid covariance of zeros.
 
-**Missing-value screening.** In plain numeric, unweighted models the ado
-leaves missing-value screening to the plugin. OLS and PPML scan the loaded
-inputs before remapping the fixed effects, in 4,096-row blocks: an all-valid
-sample needs one flag per block and no compaction. Rows with a missing value
-(numeric or extended missing, or NaN) lose their private sample marker before
-singleton and separation decisions, and the columns and observation map are
-compacted in row order, in parallel across columns only (parallel in-place
-writes across row blocks could overwrite another worker's input). OLS reports
-this as `Missing screening` in its timing table. Large samples use the
-command's default thread budget even when the model has fewer variables than
-threads; `threads(1)` runs it serially. IV keeps its own parallel screening.
+The clustered meat sums each cluster's e'X in row order. It makes one pass over
+the rows per regressor when there are at most a quarter as many clusters as rows
+and the sums fit `CTOOLS_VCE_CLUSTER_SUMS`. Otherwise it works from the rows
+sorted by cluster. Both give the same result.
 
-Weighted and factor-variable models screen in an earlier native streaming pass,
-after Stata has evaluated and checked the weights and excluded zero or missing
-ones, so invalid-weight errors, weight expressions that use previous estimates,
-and the observations that choose factor levels and base categories do not
-change. That pass uses bounded per-thread buffers, updates only the private
-sample marker (no second copy of the data, no full row mask), also screens
-base and omitted factor inputs, and counts toward the Stata setup time. String,
-interacted and sloped absorbed effects and PPML offsets and exposures keep
-their own checks after it. IV keeps its original preparation and its explicit
-row count for weighted `e(N_full)`. Time-series terms, the bootstraps,
-`individual()`/`group()` models and IV options that need earlier sample
-preparation keep the ado's screening. Separate plugin capabilities keep older
-plugins working, including those that support only the scan after loading.
+One builder, `civ_omega_build()` in `civreghdfe_omega.c`, serves `civreghdfe`'s
+covariance, GMM weights, J and C statistics and Kleibergen-Paap statistics, so
+all of them use the same cluster and kernel structure. Two-way clusters are
+summed over the rows once, into the intersection clusters, whose sums give those
+of either variable. The robust first-stage F and the sandwich reuse the
+covariances the other statistics need, and go back to a pass over the rows when
+a block is rank deficient or the sandwich would cancel more than four digits
+(`tests/c/estimators/iv_moments.c`).
 
-The wrappers create constant byte outputs with `mark`, and selected
-missing-valued outputs with Mata's `st_addvar()`, whose missing fill must stay:
-skipping it would leave excluded rows undefined. Clock laps reuse the
-registered clock plugin; estimator loading still checks the plugin's identity
-and protocol.
+### Spatial covariance: `vce(conley)`
 
----
+`src/ctools_conley.{h,c}` computes the covariance for the three HDFE estimators.
+The header states its two conventions, `ols_spatial_HAC`'s and `acreg`'s: which
+pairs of observations count, how distance is measured and which triangle is kept.
+The uniform kernel can give an indefinite covariance; no eigenvalue is corrected.
+
+`tests/stata/commands/{creghdfe,civreghdfe,cppmlhdfe}/conley.do` compare `e(V)`
+with a computation in Mata over every pair of observations, for both conventions
+and kernels, serial lags and weights. They also check two identities:
+
+- A cutoff below every distance, with `notime nopanel`, gives the robust
+  covariance without its N/(N-1) correction. Frequency-weight copies share a
+  location, so with them it is the cluster-by-row covariance.
+- Clusters at one point each, further apart than the cutoff, give the one-way
+  clustered covariance without its G/(G-1) correction.
+
+The Mata reference agreed with `ols_spatial_HAC` 3 within 2e-13 and with `acreg`
+within 1e-12 (relative) for OLS, and with `acreg`'s 2SLS within 1e-14. The tests
+do not need those packages. Neither has a Poisson covariance to compare with.
+
+## HDFE estimation sample (`hdfe/hdfe_sample.h`)
+
+`creghdfe`, `civreghdfe`, `cppmlhdfe` and `chdfe` build the absorbed factors of
+an `HDFE_State` in three steps. Each step passes on what it learned, so that a
+sample that loses few rows is not numbered twice:
+
+1. **Load.** `hdfe_load_factors_ordered()` numbers each effect's values in order
+   of first appearance and notes the rows alone in their level
+   (`HDFE_FactorOrder`). `civreghdfe`, which first drops incomplete rows, calls
+   `hdfe_remap_levels_ordered()` for each effect instead.
+2. **Select.** `hdfe_drop_singletons()` removes singletons until none is left,
+   starting from those rows (`HDFE_Singletons`). With fweights a level is a
+   singleton only when its total weight is 1, as in `reghdfe`. `cppmlhdfe`
+   selects its own rows, because levels without a positive outcome drop out in
+   the same rounds, and passes the result on with `hdfe_singletons_from_keep()`.
+3. **Build.** `hdfe_build_factors_ordered()` makes the factors of the rows that
+   are left. It keeps the loaded levels when no row was dropped, shifts them
+   when few were, and otherwise works out the new numbers from the loaded order.
+
+`hdfe_build_factors()` renumbers from scratch with the same result. The
+bootstrap replicates, `cbinscatter` and `creghdfe`'s `individual()` models use
+it. `tests/c/hdfe/hdfe_sample_ordered.c` compares both ways with an independent
+reference.
+
+### Missing values
+
+`_ctools_load` tells the ado what the plugin can screen, and the ado chooses one
+of three routes:
+
+| Route | Models | Who drops incomplete rows |
+|-------|--------|---------------------------|
+| 1 | Numeric variable names, with no weight or one numeric weight variable | The plugin, after loading (`hdfe_screen_missing()`) |
+| 2 | Factor variables, weight expressions, `offset()` or `exposure()`, iweights in IV | The plugin, in a streaming pass over the marker before Stata expands factors and evaluates weights (`_ctools_hdfe_screen`, `hdfe_markout`) |
+| 3 | Time-series operators, the bootstraps, `group()` and `individual()` models, and IV with `partial()`, `orthog()`, `endogtest()`, `redundant()` or a kernel | `marksample`, `markout` |
+
+`chdfe`, `cregress`, `clogistic` and `cprobit` use `hdfe_screen_missing()` too.
+
+**Route 1** runs before the effects are numbered and before singleton and
+separation decisions. It skips a column the load found without missing values
+and reads the others in blocks of 4,096 rows, with one flag per block, so a
+complete sample costs neither a row mask nor a copy. A row with a missing value
+(numeric or extended missing, or NaN) loses its sample marker, and the columns
+and the observation map are compacted in row order. Compaction is parallel
+across columns only: with row blocks, one worker could overwrite another's input.
+
+**Route 2** comes after Stata has checked the weights and left out zero and
+missing ones, so error messages, weight expressions that use earlier results and
+the rows that decide factor levels and base categories stay Stata's. It writes
+only the sample marker. String, interacted and sloped absorbed effects and PPML
+offsets and exposures are checked after it.
+
+**The marker.** In a plain model without `if`, `in` or weights the marker is
+created unfilled (`st_addvar(..., 1)`), the load writes its 1s, and the screen
+clears the rows it drops. Create other outputs filled: leaving the fill out
+would leave excluded rows undefined.
+
+`tests/c/hdfe/hdfe_missing.c` checks the screen.
+
+## HDFE solvers
+
+`partial_out_columns()` (`hdfe_solver.h`) replaces columns with their residuals
+from the absorbed effects and returns a status, a convergence flag and an
+iteration count. Return a failed projection to Stata as an error. One effect is
+taken out exactly. With more, the function chooses among three solvers:
+
+| Solver | Used for | Method |
+|--------|----------|--------|
+| Coefficients (`hdfe_coef*.c`, `hdfe_coef.h`) | Two to eight categorical effects, no slopes | Eliminates the effect with the most levels, B, through its level means and solves `S b = Dk' W M_B x` for the coefficients of the others (dummies `Dk`, weights `W`, `M_B` the residual maker of B) |
+| Coefficients with slopes (`hdfe_coef_slope.inc`) | At least one slope and one categorical effect, up to 16 factors in all, 50,000 rows or more, and no kept plan | Eliminates the largest categorical effect together with a centered slope on its levels; conjugate gradients for the rest |
+| Rows (`hdfe_solver.c`) | Everything else | Conjugate gradients on the symmetric Kaczmarz sweep, `reghdfe`'s default |
+
+The first two also need
+
+- **an iteration limit of at least `HDFE_COEF_MIN_MAXITER` (1,000).**
+  `reghdfe`'s `iterate()` counts sweeps over the rows, and a direct solve has
+  none. Tests pin `iterate(1)` as r(430) and the result after
+  `iterate(2) abort(0)`.
+- **positive weights that span at most `HDFE_COEF_WEIGHT_SPAN` (1e8).** An
+  effect linked to the others only through far lighter rows has a pivot below
+  rounding, which a solve for coefficients cannot place.
+
+When a coefficient solver runs out of memory, or the slope solver's level sums
+would take too much of it, the row iteration takes over. What the first solver
+already subtracted lies in the span of the effects, so the projection is the
+same. If the state has no buffers for the row iteration, the error 920 stands.
+
+`technique()`, `transform()`, `acceleration()` and `preconditioner()` select the
+row iteration even at their default values: the ado sets `__creghdfe_map` or
+`__civreghdfe_map`, `chdfe` passes `rowspace`, and the plugin calls
+`partial_out_columns_options()`.
+
+`cbinscatter` projects one absorbed factor itself, in parallel over fixed blocks
+of rows, and two or more with `partial_out_columns()`.
+
+### How the coefficient system is solved
+
+`S` is factored (dense Cholesky) when the kept effects have at most 1,000 levels
+in all and the factor costs less than the iteration is expected to. Otherwise
+conjugate gradients solve for up to 16 columns at once, preconditioned by the
+diagonal of `S`.
+
+The diagonal is slow when the kept effects are poorly connected through the
+eliminated one, as when workers rarely change firm. The solver therefore predicts
+the iterations left from the rate of the last steps:
+
+- **Two effects:** after 20 and 60 iterations, then each time the iterations
+  since have doubled. When more than 60 are left, it continues with an
+  approximate Cholesky factor of the graph Laplacian.
+- **Three or more:** once, after 20 iterations. With at most 1,000 kept levels it
+  makes the dense factor of `S` if that costs less than what is left. Otherwise,
+  when more than 60 are left, each large kept effect's block of `S` gets such an
+  approximate factor (block Jacobi).
+
+A factor must cost less than the iterations it saves. An effect crossed at
+random fills in, so its factor is refused and the iteration goes on with the
+same arithmetic as without the check.
+
+A column that reaches the rounding of its own size before the tolerance is solved
+again from its residuals, at most three times.
+
+The constants, and the measurements behind them, are in the comments of
+`hdfe_coef.h`, `hdfe_coef.c` and `hdfe_coef_multi.c`, which also describe how
+the sweep over three or more effects stays in the cache.
+`benchmarks/benchmark_hdfe_coef.c` times every method on synthetic designs
+without Stata; run it before changing a threshold.
+
+### Splitting a projection
+
+Much of a solve reads only the levels and the weights, not the columns. Three
+variants use that, and their residuals must equal those of
+`partial_out_columns()` to the last bit:
+
+| Function | Use |
+|----------|-----|
+| `partial_out_prepare()`, then `partial_out_columns_prepared()` | The caller has the effects first and builds the columns meanwhile (`creghdfe`, `civreghdfe`) |
+| `partial_out_columns_lazy()` | As above, when the level counts are not summed yet: the caller's function sums them only if the row iteration runs |
+| `partial_out_columns_plan()` | The same effects again and again with new weights (`cppmlhdfe`) |
+
+`tests/c/hdfe/hdfe_coef.c` checks plans call by call, for every method, with
+changing weights and batches, failed allocations and Break. After changing the
+other two, compare builds bit for bit.
+
+### Rules for changes
+
+The coefficient solvers keep no static data and allocate only with `malloc`,
+`calloc` and `free`. Bootstrap replicates can therefore call them concurrently,
+and the native tests can fail each allocation (`tests/c/hdfe/hdfe_coef.c`,
+`tests/c/hdfe/hdfe_slopes.c`). All three solvers follow the rule for
+[reproducible sums](#reproducible-sums).
+
+## PPML: cppmlhdfe
+
+The IRLS weight of an observation is its fitted mean times the user's weight.
+For a zero outcome that mean can tend to zero without bound. The weights then
+pass the span the coefficient solver accepts, and those iterations run on the
+rows. The rules below follow from such rows. The low-mobility panels in
+`tests/stata/commands/cppmlhdfe/parity.do` test them.
+
+- **The refit of eta.** `ppml_refit_fixed_effects()` projects its residual a
+  second time when the weights span more than 1e4. One projection is accurate
+  relative to the whole column, so a row a million times lighter than the others
+  can be left several units off.
+- **Rows that `separation(mu)` flags** get weight zero for the rest of the pass,
+  not the 2^-46 that marks their mean. A projection can neither use nor certify a
+  positive weight that far below the others.
+- **The rounding floor.** The row iteration treats a residual at the rounding
+  floor as a breakdown, r(498), when the positive weights span more than
+  1/(128 eps), about 3.5e13, because rows that light can hide an unresolved
+  effect (`cg_breakdown_result()`; `tests/stata/lib/creghdfe_numerics.do`,
+  `tests/c/hdfe/hdfe_numerics.c`). Zero outcomes reach that span after enough
+  iterations, where `ppmlhdfe` accepts the floor. `cppmlhdfe` therefore sets
+  `HDFE_State.floor_any_weight_span`, unless the user's own weights span that
+  range (`hdfe_weight_span_too_wide()`). No other caller sets it.
+  `upstream_examples.do` has such a case ("upstream slopes4").
+
+### Separation checks
+
+The simplex and ReLU checks give the reference's answer only with the row
+iteration's residuals: on quasi-separated panels the answer depends on how
+inexact that iteration is on rows a million times lighter, and an exact solve
+flags one more observation. Each check therefore first asks the coefficient
+solver whether there is anything to do, and runs the row iteration
+(`ppml_reference_partial()`) only if there may be:
+
+- **Simplex.** `ppml_simplex_clear()` returns 1 when no regressor, on the rows
+  with a positive outcome, comes near the span of the effects and the regressors
+  before it. The projection is unique on those rows, so any solver can answer.
+- **ReLU.** `ppml_relu_screen()` takes the first step from one solve of the
+  regressors and the indicator and their weighted cross products. It ends the
+  check when every fitted value of the zero outcomes lies inside the band that
+  counts as zero, with the margin `PPML_RELU_SCREEN_MARGIN`. When the cross
+  products cannot tell which regressors count, the step is taken again with an
+  orthogonal basis. Later steps always use the row iteration.
+
+With few columns `ppml_reference_partial()` runs the loops over the rows in
+parallel instead of one column per thread, with the same sums in the same order.
+
+### The iteration loop
+
+From the collinearity check before the loop to the end of the fit the factors
+stay fixed and only the weights change, so all projections share one plan
+(`ppml_partial_kept()`, `hdfe_coef_plan`). Do not change the level arrays in
+place while the plan is kept. The first iteration reuses the regressors that the
+collinearity check projected with the same weights, and projects only the
+working variable (`x_partialled_tol`).
+
+Only the row iteration reads the factors' weighted level counts. They are summed
+when a projection on the rows is about to run or the loop ends
+(`ppml_projection.counts_stale`), not after every weight update.
+
+An update takes two passes over the rows: `ppml_irls_step_eta()` forms the
+linear predictor; `ppml_irls_step_means()` forms eta, the means, the largest
+change of eta, the deviance and the next weights. With `separation(mu)`, which
+can take rows out of the fit in between, and in the bootstrap replicates,
+`ppml_irls_step_weights()` forms the weights in a pass of its own. Each pass
+keeps the arithmetic and summation order of a separate loop per quantity. After
+changing them, compare `e(b)`, `e(V)`, `e(ll)` and the iteration counts with the
+previous build to 15 digits, not within a tolerance.
+
+`verbose` shows the plugin's time by step, from the scalars
+`_cppmlhdfe_time_*`.
+
+## Quantile regression: cqreg
+
+`cqreg_fn.c` solves with one Frisch-Newton interior-point method. The two
+auxiliary quantiles of the sparsity estimate are solved side by side with at most
+100,000 observations or two threads. In larger problems they run one after the
+other, because inside a `parallel sections` region the loops of each solve would
+run on one thread.
+
+The `X'DX` functions keep the sequential grouping of operations and give each
+thread rows of the triangle.
+
+On builds without the NEON kernels and Accelerate (Windows and Linux x86-64) an
+iteration runs as six fused passes over the rows (`fuse_*`). The solver is
+limited by memory bandwidth, so each pass covers everything between two
+whole-sample results for one cache-sized block of rows, and recomputes
+short-lived values from arrays it already reads. Rows are split into chunks that
+depend only on N and K, and the chunk sums are added in order. The restart, the
+QR retry and the NEON builds keep one loop per formula.
+
+A fit that does not converge is tried again with QR and then restarted from a
+point inside the feasible region with other steps (`cqreg_fn_solve` says why).
+The restart serves tail quantiles of heavy-tailed responses, where the plain
+iteration can need more than the 200 iterations of the default `maxiter()`. It
+runs last, so a fit that converges without it keeps its result bit for bit.
+
+After changing a pass, build with `CQREG_FUSE_ONE_CHUNK` (or use fewer than 8,192
+observations) and compare the result bit for bit with the loop-by-loop code: with
+one chunk every sum is formed as those loops form it.
+
+## Linear regression: cregress
+
+`cregress` reproduces `regress` and, with one absorbed variable, `areg`:
+results, omitted variables, notes and display. It has its own engine, which
+follows those commands' collinearity rules, degrees of freedom and treatment of
+weights.
+
+| File | Contents |
+|------|----------|
+| `build/cregress.ado` | Routes, sample, factor variables, `e()`, display. Its header documents the plugin's variable list, matrices and scalars. |
+| `build/cregress_p.ado` | `predict` and `estat`. `xb`, `stdp`, residuals and scores come from the stored results; other statistics refit the model with `regress` on `e(sample)` and put `cregress`'s results back. |
+| `src/cregress/cregress_impl.c` | The plugin calls, the load, the fit and its results |
+| `src/cregress/cregress_cross.{h,c}` | Compensated column sums and cross products |
+| `src/cregress/cregress_factor.{h,c}` | Designs whose `i.f` indicators are taken by level instead of formed as columns |
+| `src/cregress/cregress_cluster.{h,c}` | Group sums and the clustered middle matrix |
+
+### Requests that run another command
+
+| Request | Runs |
+|---------|------|
+| `compat(regress)`; `vce(hac ...)`; `vce(hc2 clustvar)` and `vce(hc3 clustvar)`, also with `dfadjust`; more than 8 cluster variables; `dfci`, `dfpvalues` or `clustertable` without several cluster variables; more than 2,147,483,647 observations | `regress`, or `areg` with `absorb()` |
+| `vce(hc2)` or `vce(hc3)` with one absorbed variable | `areg` |
+| `noconstant` without regressors | `regress` |
+| `absorb()` with several variables, interactions or suboptions | `creghdfe` |
+| `vce(bootstrap)`, `vce(jackknife)` | Stata's prefix, which runs `cregress` on each replicate |
+
+All but the last print a note. A fit by `regress` or `areg` keeps that command's
+`e(cmd)` and gets the hidden `e(cregress_route)`, which sends a replay to the
+same command.
+
+### Plugin calls
+
+| Call | Does | Afterwards |
+|------|------|------------|
+| `cregress check [fw]` | Says whether a noninteger fweight or an invalid factor value could still stop `regress` | nothing kept |
+| `cregress fit` | Fits the model and returns the results | nothing kept |
+| `cregress fitstart` | Loads the data, writes the sample marker and leaves the computation running on a thread | phase 1, or finished (`__cregress_started` is 0) |
+| `cregress fitfinish` | Waits for that thread and returns the results; needs phase 1 | freed |
+| `cregress fitdrop` | Drops a started fit, as any other plugin call does | freed |
+
+### Sample
+
+With numeric names the plugin drops incomplete rows as it loads them
+([Missing values](#missing-values), route 1). `__cregress_screen` says what the
+marker holds: the finished sample, only `if`, `in`, weights and the by-group, or
+nothing yet, in which case the load writes it and applies `mark`'s weight rules.
+
+`i.f` terms can take this route as well. The ado then finds the levels before
+incomplete rows are dropped, so the plugin checks that each level still has a row
+(`creg_levels_present()`). If one has none, `regress` would name other levels:
+the plugin sets `__cregress_levels_lost`, and the ado builds the terms again on
+the marker as it now stands.
+
+The previous results are released before the marker is made, because holding them
+costs a pass over the data. They stay when the qualifiers, weights or options may
+read them, or when `regress` could still refuse the model before it estimates,
+which keeps them. That is what `check` is for.
+
+### The fit
+
+1. **Means.** Compensated sums over fixed blocks of rows, or the group sums with
+   an absorbed variable.
+2. **Design.** Each column less its mean or its group's mean. A variable that no
+   other column reads is centered where it was loaded. From three indicators on
+   (`CREG_STRUCT_MIN`), a model without `absorb()` keeps them unformed: their
+   products are counts and sums by level, one pass per factor.
+3. **Cross products.** A fast arrangement first: plain sums over short runs,
+   added error-free. The products are formed again with every operation
+   error-free when a regressor is omitted or a variance inflation exceeds 1e6
+   (`CREG_FAST_VIF`), so that which regressors are omitted rests on precise sums.
+4. **Collinearity.** `ctools_invsym()`, which pivots on the largest remaining
+   diagonal; with factor variables `ctools_invsym_ordered()`, which omits the
+   later of two collinear terms. `regress` does the same.
+5. **Coefficients.** One step of iterative refinement when a variance inflation
+   exceeds 1e4 (`CREG_REFINE_VIF`). A residual sum of squares of at most 1e-14 of
+   the total is a perfect fit (`CREG_RSS_FLOOR`).
+6. **Covariance and tests.** OLS, HC1, HC2, HC3 or clusters.
+
+Analytic and probability weights are scaled to sum to N, and so are iweights with
+a robust or clustered covariance.
+
+### Clusters
+
+The middle matrix sums over every combination of the cluster variables (up to 8),
+with alternating signs and a factor G/(G − 1) for each. The residual degrees of
+freedom come from the combination with the fewest clusters. With several
+variables, negative eigenvalues of the covariance are set to zero, as `regress`
+does (`creg_cluster_psd()`), and the ado prints `regress`'s note.
+
+Clusters are numbered in order of first appearance at every thread count, because
+the sums add them in that order: use `creg_level_ids()`, not
+`hdfe_remap_levels()`. The header of `cregress_cluster.c` explains how the
+groups are summed when they are few, many or mostly single rows. When the clusters
+differ from the absorbed variable, `areg` switches to its projection method and
+stores other results; `__cregress_projection` selects them.
+
+### Results posted during the fit
+
+`fitstart` and `fitfinish` let the fit run while Stata posts `e(sample)`, which
+reads every observation. The ado posts zeros for `e(b)` and `e(V)` and replaces
+them with `ereturn repost`. It does so only when nothing the post needs depends on
+the fit: no factor variables, no `hascons`, and the previous results already
+released. Fits below `CREG_OVERLAP_MIN` loaded values finish in `fitstart`,
+because the second call would cost more than it hides.
+
+The started computation reads only its own memory and makes no Stata call, so it
+needs none of `ctools_async.h`. After an error or Break between the two calls the
+ado clears `e()` and calls `fitdrop`. `$CTOOLS_cregress_fault` (`between`,
+`finish`) tests this.
+
+### Factor variables and margins
+
+`margins` checks estimability with the matrix H that `ereturn post, buildfvinfo`
+computes from the whole sample, a pass of seconds on large data. The plugin
+instead chooses 2,000 spaced rows and the first two rows of every level
+(`creg_hrows()`). From Stata 16 on, `_cregress_post` posts on those rows in a
+frame and keeps the result only if H drops exactly the columns the fit dropped.
+Otherwise H comes from the whole sample, or is left out.
+
+### Tests
+
+`tests/stata/commands/cregress/` compares every stored result with `regress`
+(`parity.do`, `multiway.do`) and `areg` (`absorb.do`), the printed output line by
+line (`display.do`), refusals and the data and results left by an error
+(`errors.do`), prefixes and routes (`prefixes.do`), and `predict`, `estat` and
+`margins` (`postestimation.do`). `tests/c/estimators/cregress_cluster.c` checks the
+clustered middle matrix against its definition, at several thread counts and with
+failed allocations. The `regress` and `areg` comparisons of
+`benchmarks/profiles.do` time it.
 
 ## Binary outcomes: clogistic and cprobit
 
 `clogistic` and `cprobit` share one engine, `src/binary/binary_model.{h,c}`
 (no SPI; `tests/c/estimators/binary_engine.c` runs it alone), and one adapter,
-`src/binary/binary_impl.c`. The ado side is `src/ado/_ctools_binary.ado`,
+`src/binary/binary_impl.c`; the vector loops are in
+`src/binary/binary_kernels.{h,c,inc}`. The ado side is `src/ado/_ctools_binary.ado`,
 inlined into both wrappers; they post `e(cmd)` `logit` or `probit`, so
 Stata's own `logit_p`, `probit_p`, `logit_estat`, `probit_estat`, `lroc`,
 `lsens` and replay serve the results, and `e(ctools_cmd)` names the ctools
@@ -302,7 +569,40 @@ reference cases are in `tests/stata/commands/clogistic/` and
 `tests/stata/commands/cprobit/` (`parity`, `perfect_prediction`,
 `display`, which compares the printed output line by line).
 
----
+The engine leaves out work that cannot change that path. Each shortcut has a
+test in `binary_engine.c` that compares it with the plain computation:
+
+- **One pass per step.** Where the search will probably end at the full step
+  (judged on 8,192 evenly spaced observations when there are at least 131,072), the
+  likelihood, gradient and Hessian are evaluated there together. The log
+  likelihood is concave, so the gradient and Hessian bound what the next
+  eighth of a step can gain (`bin_no_rise()`); when the bound rules out a
+  rise, that evaluation is left out. Negative weights always take the full
+  search.
+- **The start.** At a constant linear predictor every observation of an
+  outcome has the same score and Hessian weight, so the first gradient and
+  Hessian come from the cross products of the collinearity check, taken by
+  outcome (`bin_start()`). An offset, and `cprobit` with indicators by level,
+  evaluate the start as usual.
+- **The screen.** A regressor whose values overlap strictly between the two
+  outcomes meets no perfect-prediction rule, whatever its other observations
+  hold, so its scan stops there (`bin_term_settles()`).
+- **Factorization.** Newton steps solve with one blocked Cholesky factor
+  (`bin_cholesky()`), which also gives the collinearity pivots, the rank and
+  the inverse for the covariance.
+
+The build does not let the compiler reorder floating-point sums, so plain
+loops over the observations would run one value at a time.
+`binary_kernels.inc` writes them for 2 lanes (NEON, SSE2) and 4 (AVX2, chosen
+at run time) with four fixed chains per sum and no fused multiply-add: every
+CPU gives the same bits, which the test pins with a hash. The logs of 8
+observations are one log of their product unless the product is within 5% of
+1, where the logs are taken one by one to keep their digits. With `i.` terms the
+ado finds the levels before the plugin drops the observations with missing
+values; the plugin checks that each level still has an observation
+(`creg_levels_present()`), and the ado builds the terms again if one does not.
+The `logit` and `probit` comparisons of `benchmarks/profiles.do` time both
+commands.
 
 ## Bootstrap for the HDFE estimators
 
@@ -323,7 +623,7 @@ coefficients (`vce(bootstrap)`) and of the saved fixed effects
 | `src/hdfe/hdfe_fe_recover.{h,c}` | Fixed-effect recovery without the SPI (creghdfe's `savefe` and the creghdfe and civreghdfe replicates) |
 | `src/<cmd>/<cmd>_boot.{h,c}` | Per command: the retained model, the replicate fit, the `boot_*` and `wild_*` subcommands |
 | `src/ctools_runtime.c` | Phase rules that keep the retained model between plugin calls |
-| `src/ado/_ctools_hdfe_boot.ado` | Shared ado helper: `parse`, `seed`, `uniforms`, `run`, `savefinish`, `wildparse`, `wilddraw`, `wildweights`, `wildclear` |
+| `src/ado/_ctools_hdfe_boot.ado` | Shared ado helper: `parse`, `level`, `seed`, `uniforms`, `run`, `savefinish`, `wildparse`, `wilddraw`, `wildweights`, `wildclear` |
 | `src/ado/_ctools_wild_table.ado` | The wild table of cppmlhdfe and civreghdfe, inlined into both (creghdfe keeps `_creghdfe_wild_table`) |
 
 `hdfe_boot.c`, `hdfe_wild.c` and `civreghdfe_wre.c` take arrays and callbacks
@@ -394,10 +694,10 @@ bootstrap takes no draw.
   `bsample`'s.
 - **`draws(stata)`** (default) reproduces `bsample` as the prefix calls it. Per chunk,
   `_ctools_hdfe_boot uniforms` draws in Mata, for each replicate, U uniforms
-  for the draws and then U for the tie-breaks, and packs them into double
-  variables `__ctools_bsu1, ...`. Value q is in variable `floor(q/_N)+1`,
-  observation `mod(q,_N)+1`. `boot_chunk ... stata` maps them in C
-  (`hdfe_boot_map_stata`).
+  for the draws and then U for the tie-breaks, and packs them into temporary
+  double variables, which later chunks use again. Value q is in variable
+  `floor(q/_N)+1`, observation `mod(q,_N)+1`. `boot_chunk ... stata` maps them
+  in C (`hdfe_boot_map_stata`).
   - Unit order: strata ascending. Within a stratum, units are rows in data
     order or clusters in ascending value, and a cluster that crosses strata is
     a unit in each. The cluster mapping and the observation mapping differ.
@@ -419,9 +719,9 @@ bootstrap takes no draw.
     2^-64, so the extras are always taken. The wrappers pass `strataobs` when
     `strata()` is given without `cluster()`.
   - A chunk holds at most about 1,000 variables and about 2^26 values
-    (512 MB) of uniforms, but always at least one replicate; when one
-    replicate needs more than 1,000 variables, the command stops with
-    r(900).
+    (512 MB) of uniforms, but always at least one replicate. When one
+    replicate needs more variables than 1,000, or than the dataset has room
+    for, the command stops with r(900).
 - **`_bsdraws(varlist)`** (hidden, for validation) takes one variable of
   multiplicities per replicate, constant within a unit. With fweighted rows, a
   row's value is the number of its observations drawn. `r(draws)` is then
@@ -452,8 +752,8 @@ A replicate:
    the count drawn.
 2. Applies the command's singleton rule, and for PPML the separation
    screening, to the drawn data. Each copy counts, as on expanded data (with
-   fweights, creghdfe counts copies × fw). cppmlhdfe refits after a separation
-   check removes rows, at most 10 passes.
+   fweights, creghdfe counts copies × fw). cppmlhdfe refits until no separation
+   check removes a row, as the full fit does.
 3. Builds factors on the full-sample level codes, so its effects map back to
    full-sample levels without renumbering. Heterogeneous slopes are set up on
    the drawn rows as the fit sets them up (`creghdfe_setup_slopes` under the
@@ -491,8 +791,9 @@ once:
   enabled for the run.
 - Results fold into the accumulator in replicate order on the Stata thread,
   so sums do not depend on the schedule.
-- Retain saves P as `__<cmd>_bs_par`. The helper sizes chunks as the multiple
-  of P nearest 50, at most 400, and at most `c(matsize)` with `saving()`.
+- Retain saves P as `__<cmd>_bs_par`. The helper sizes chunks as the smallest
+  multiple of P of at least 50, at most 400, and at most `c(matsize)` with
+  `saving()`.
 
 ### Outputs
 
@@ -551,8 +852,8 @@ once:
 - **Weights.** `wilddraw` draws in Mata exactly as boottest's
   `MakeWildWeights` does: one C × (reps + 1) matrix (two for Webb), first
   column dropped, unit variance. The draws stay in `_ctools_wild_v`.
-  `wildweights` packs 50 replicates per chunk into `__ctools_wbv#`, and
-  `wildclear` drops the draws.
+  `wildweights` packs the 50 replicates of a chunk into temporary double
+  variables, and `wildclear` drops the draws.
 - **Enumeration.** Rademacher weights with C ln 2 < ln(reps) + 1e-6 (unless
   `noenumerate`) are generated in the plugin in boottest's `count_binary`
   order. The ado draws nothing, so the RNG state is unchanged.
@@ -575,6 +876,7 @@ the same draws:
 | Test under `tests/stata/` | Reference |
 |------|-----------|
 | `shared/hdfe/bootstrap_conventions` | Stata only: the Mata `bsample` emulation and the prefix's conventions |
+| `shared/hdfe/bootstrap_user_variables` | user variables with names like the internal ones keep their values, labels and characteristics |
 | `shared/hdfe/bootstrap_helpers` | `_ctools_hdfe_boot` parsing, seeds, and uniforms that reproduce `bsample` and its final RNG state |
 | `commands/creghdfe/bootstrap`, `commands/cppmlhdfe/bootstrap` | `bootstrap _b:` around reghdfe or cppmlhdfe with `draws(stata)` and the same seed: summaries, N_reps, N_misreps, final RNG state |
 | `commands/civreghdfe/bootstrap` | ivreghdfe on each replicate's expanded data (ivreghdfe cannot run under the prefix), with copy ids for clustered GMM2S |
@@ -594,7 +896,8 @@ the same draws:
 To run one, use `pytest tests/stata/commands/creghdfe/bootstrap.do`. Without
 pytest, from the repository root in Stata, run
 `do "tests/stata/commands/creghdfe/bootstrap.do"`.
-`validate_setup.do` puts `build/` and `$CTOOLS_TEST_PLUGIN_DIR` on the adopath.
+`validate_setup.do` puts `build/`, `src/ado/` and the folder named by the
+environment variable `CTOOLS_TEST_PLUGIN_DIR` on the adopath.
 The references need reghdfe, ppmlhdfe, ivreghdfe, ivreg2 and boottest.
 
 Native tests in `tests/c/hdfe/boot_engine.c` and `wild_engine.c` run through

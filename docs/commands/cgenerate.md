@@ -16,7 +16,7 @@ cgenerate double ratio = price / weight if foreign == 1
 
 ## Syntax
 
-```stata
+```text
 cgenerate [type] newvar[:lblname] = exp [if] [in] [, before(varname) | after(varname)
     exact verbose threads(#) compat(generate)]
 ```
@@ -25,17 +25,14 @@ The `by:` prefix is allowed. `exact` computes every function with the C
 library functions Stata calls, for `generate`'s values bit for bit (see
 [Math functions](#math-functions); `ctools, exact(on)` makes it the session
 default and `ctools, exact(off)` restores the fast default). `verbose`
-displays a timing breakdown, `threads(#)` sets the maximum number of threads
+displays a [timing breakdown](#timing-breakdown), `threads(#)` sets the maximum number of threads
 (default: the `ctools, threads(#)` setting) and `compat(generate)` runs
 `generate`.
 
 ## What runs in C
 
 `cgenerate` runs a statement itself when the dataset is large enough for the
-plugin to save time (120,000 observations for plain arithmetic, 300,000 under
-`by:`, 50,000 with functions, 35,000 with an `if` condition, a subscript or
-`sum()`, 30,000 with `runiform()`, and 20,000 with strings or the other
-random-number functions) and the expression and `if` condition use only:
+plugin to save time and the expression and `if` condition use only:
 
 - variable names written in full, numbers, `.` and `.a`–`.z`, `_n`, `_N`,
   `_pi`, and quoted strings;
@@ -45,8 +42,9 @@ random-number functions) and the expression and `if` condition use only:
   strings;
 - `abs()`, `sqrt()`, `exp()`, `ln()`, `log()`, `log10()`, `floor()`,
   `ceil()`, `int()`, `round()`, `mod()`, `sign()`, `logit()`,
-  `invlogit()`, `min()`, `max()`, `missing()`, `inrange()`, `inlist()`,
-  `cond()` and `sum()`;
+  `invlogit()`, `min()`, `max()`, `missing()`, `inrange()`, `inlist()` and
+  `cond()`;
+- `sum()`, in the expression only and not inside another `sum()`;
 - `sin()`, `cos()`, `atan()`, `atan2()`, `sinh()`, `cosh()`, `ln1p()`
   (`log1p()`), `ln1m()` (`log1m()`), `expm1()` and `invcloglog()`;
 - `substr()`, `strlen()`, `length()`, `strpos()`, `upper()`, `lower()`,
@@ -54,7 +52,18 @@ random-number functions) and the expression and `if` condition use only:
 - the random-number functions `runiform()`, `runiform(a,b)`,
   `runiformint(a,b)`, `rnormal()`, `rnormal(m)`, `rnormal(m,s)`,
   `rexponential(b)`, `rlogistic()`, `rlogistic(s)` and `rlogistic(m,s)`,
-  with arguments that do not draw themselves.
+  whose arguments contain neither random-number functions nor `sum()`.
+
+The minimum size is the first of these that applies:
+
+| Statement | Observations |
+|---|---:|
+| Strings, or a random-number function other than `runiform()` | 20,000 |
+| `runiform()` | 30,000 |
+| `by:` | 300,000 |
+| An `if` condition, a subscript or `sum()` | 35,000 |
+| Functions or parentheses | 50,000 |
+| Other arithmetic | 120,000 |
 
 Every result follows `generate`'s definition: the sign of zero, each extended
 missing value, `exp()`'s limits at ±709 and `x^y`'s term-by-term products for
@@ -63,12 +72,17 @@ integer powers up to 64. Apart from the functions under
 `generate` stores, bit for bit. Decimal constants are converted by Stata. A
 string result gets the narrowest `str#` that holds it.
 
+There is one exception. A quotient below about -1.8e308, such as `-5/z` with `z`
+near 1e-320, is missing at once in `cgenerate`. `generate` carries it through the
+rest of the expression as minus infinity, so that `missing(-5/z + 1)` is 0 and
+`exp(-5/z)` is 0 there.
+
 Random-number functions continue Stata's own stream. After `set seed`,
 `cgenerate` draws the values `generate` draws, observation by observation in
 `generate`'s order, and leaves `c(rngstate)` where `generate` leaves it. This
 holds for Stata's default generator, the 64-bit Mersenne Twister (`set rng
-default` or `mt64`). With `kiss32` or `mt64s`, before the first random draw of
-a session, and when both the expression and the `if` condition draw,
+default` or `mt64`). With `kiss32` or `mt64s`, before the first `set seed` or
+random draw of a session, and when both the expression and the `if` condition draw,
 `cgenerate` runs `generate`.
 
 ### Math functions
@@ -79,8 +93,8 @@ By default (fast mode), `exp()`, `ln()`, `log()`, `log10()`, `logit()`,
 (`src/ctools_fastmath.c`). They have no data-dependent branches and work on 2
 observations at a time (4 with AVX2 on x86 CPUs that have it). The C library's
 versions branch on the argument's sign and size, which is slow on mixed-sign
-data. Each result is within 2 units in the last place of the exact value,
-about 4.4e-16 relative. Missing values, domains and signs of zero are
+data. Each result is within 2 units in the last place of `generate`'s, a
+relative difference of at most about 4.4e-16. Missing values, domains and signs of zero are
 `generate`'s, and every platform and lane width gives the same bits. Most
 results equal `generate`'s and the rest differ in the last digit or two. An
 expression can magnify such a difference relative to its result, as any
@@ -91,8 +105,9 @@ Stata).
 The C library functions Stata itself calls are used, bit for bit, for:
 
 - every function under `exact` (or `ctools, exact(on)`);
-- non-integer powers, which Stata computes as `exp(y*ln(x))`, so a last-bit
-  difference in `ln()` would grow by a factor of `|y ln x|`;
+- powers other than integers up to 64 in magnitude, which Stata computes as
+  `exp(y*ln(x))`, so a last-bit difference in `ln()` would grow by a factor of
+  `|y ln x|`;
 - `invcloglog()`, whose `1 - exp(-exp(x))` cancels for negative `x`;
 - the random-number functions, their arguments, and the `if` condition of a
   statement that draws. The same rows draw the same values in both modes.
@@ -108,23 +123,22 @@ definitions of `tan()`, `asin()`, `acos()`, `tanh()`, the inverse hyperbolic
 functions, `lngamma()` and `cloglog()` differ from the C library's, so those run
 `generate`.
 
-`benchmarks/cgenerate.do` times both modes: its last argument `exact`
-selects exact mode. At 1M observations of the 20-variable profile (route `c`,
-12 threads, Apple M4 Pro), fast mode takes 8% less time than exact mode for
-`exp()`, 3% for `sin()`, 18% for `atan()`, 32% for `atan2()`, 10% for
-`invlogit()` and 20% for the five-function case `math5`. Narrower data save
-more, because reading and storing the variables then takes a smaller share of
-the time.
+Fast mode takes 3% to 32% less time than exact mode for one function on 1M
+observations of 20 variables, and saves more on narrower data, where reading and
+storing the variables takes a smaller share of the time. `benchmarks/cgenerate.do`
+times both modes: its last argument `exact` selects exact mode.
 
 Anything else runs `generate` unchanged under the caller's version: other
-functions, abbreviated variable names, scalars, `r()` and `e()` results,
-time-series operators, `strL` variables or string results longer than 2,045
+functions, abbreviated variable names, names with letters outside a–z and A–Z,
+compound double quotes, scalars, `r()` and `e()` results, time-series operators, `strL` variables or string results longer than 2,045
 bytes, `by:` with `in`, and statements `generate` rejects (it then reports
 the error).
 
 ## Examples
 
-```stata
+Replace the variable names in these templates with your own.
+
+```stata template
 cgenerate double income_k = income / 1000
 cgenerate byte adult = age >= 18 if !missing(age)
 cgenerate state_county = state + "-" + string_county
@@ -152,16 +166,15 @@ times seven statements, each making ten new variables:
 `benchmarks/cgenerate.do` times these, by-group statements (`_n`, `_N`,
 lags and running sums within groups) and random draws (`runiform()`,
 `rnormal()`, `rnormal(2, 3)`, `runiformint(1, 6)`) at 100,000 and 1M
-observations. Arithmetic is bound by the memory traffic of writing a new
-column, which `generate` pays as well, so simple statements gain little;
-conditions, functions, by-groups and especially strings gain more. The first
+observations. Writing a new column takes a large part of the time of arithmetic
+and functions, and `generate` writes it too; conditions, lags, random draws and
+especially strings gain more. The first
 new numeric variables of a Stata session, and those made after a wide dataset
 has been in memory, take `generate` two to four times as long as later ones;
 the published timings leave this out (see the
 [benchmark notes](../performance/README.md#compare-replace-generate-and-tsfill)). `generate` draws random numbers one observation
 at a time; `cgenerate` draws them serially too, but faster, and writes them in
-parallel: 5 times `generate`'s speed for `runiform()` and 3.5 times for
-`rnormal()` at 1M observations, 2 and 2.4 times at 100,000.
+parallel.
 
 ## How it works
 
@@ -178,9 +191,43 @@ plugin, which continues the stream with Stata's own algorithms and returns
 the new state, set with `set rngstate` once the variable is in place. The
 expression engine is shared with [`creplace`](creplace.md).
 
-If a statement fails after the new variable exists, or Break is pressed
-while it is filled, the variable is dropped and the data and `c(changed)`
-are as they were.
+If a statement fails after the new variable exists, the variable is dropped
+and the data and `c(changed)` are as they were. Break is held while the
+variable is created and filled.
+
+## Timing breakdown
+
+`verbose` shows where the time went, first in the plugin, then in Stata. A
+step the statement does not have is not shown.
+
+| Row | What it covers |
+|---|---|
+| Setup and cleanup | Parsing the expression in C, allocating and freeing buffers |
+| Find by-groups | Reading the `by:` variables and finding where groups start |
+| Data load | Reading the variables that the expression and `if` name |
+| Random draws | The serial pass that draws the random numbers |
+| Running sums | Adding the terms of `sum()` |
+| Evaluate | Computing the expression and the `if` condition |
+| Data store | Writing the new variable |
+| Parse statement | The ado file's checks and its scan of the expression |
+| Create variable | Stata adding the new variable to the dataset |
+| Order variables | `before()` or `after()` |
+| Plugin call, message | Calling the plugin, the value label and the message |
+| Stata's generate | The whole statement, when `generate` runs it |
+
+The plugin loads, evaluates and stores 256 observations at a time in one
+parallel pass, so no single clock separates the three. Each thread times its
+own steps, and the elapsed time of the pass is divided in proportion to the
+threads' totals. The rows of a section add up to its total.
+
+*Create variable* can exceed all the work in the plugin, because Stata
+rewrites every observation of the dataset when the rows have no room left for
+another variable.
+
+After an estimation command, `e(sample)` is a hidden variable that Stata keeps
+behind the others, and adding a variable from Mata would rewrite the dataset to
+keep it there. `cgenerate` then has `generate` create the variable, which
+leaves `e(sample)` where it is, before the plugin fills it.
 
 ## Stored results
 

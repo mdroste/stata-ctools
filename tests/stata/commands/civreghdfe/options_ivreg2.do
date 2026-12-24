@@ -430,7 +430,7 @@ foreach v in "robust" "gmm2s robust" "cue robust" "liml robust" "fuller(1) robus
         scalars(`ivstats' center) testname("IV-04 center `v'")
 }
 foreach wt in "[aw=wt]" "[pw=wt]" "[fw=fw]" {
-    foreach v in "gmm2s robust" "gmm2s cluster(cl)" {
+    foreach v in "gmm2s robust" "gmm2s cluster(cl)" "robust" "cluster(cl)" {
         s2iv_cmp, ref(ivreg2 y w (x = z1 z2 z3) `wt', center `v' ffirst) ///
             ct(civreghdfe y w (x = z1 z2 z3) `wt', center `v' ffirst) ///
             scalars(`ivstats' `ffstats') mats(first) testname("IV-04 center `wt' `v'")
@@ -778,6 +778,8 @@ foreach v in "" "small" "liml" "partial(w)" {
 }
 s2iv_cmp, ref(ivreg2 y w (x x2 = z1 z2 z3 z4) [iw=s3iwr], small) ct(civreghdfe y w (x x2 = z1 z2 z3 z4) [iw=s3iwr], small) ///
     scalars(N df_r rss j) testname("IV-11 iweights non-integer")
+s2iv_cmp, ref(ivreg2 y w (x x2 = z1 z2 z3 z4) [iw=s3iwr], liml) ct(civreghdfe y w (x x2 = z1 z2 z3 z4) [iw=s3iwr], liml) ///
+    scalars(N lambda arubin arubin_lin) testname("IV-11 iweights non-integer liml")
 foreach v in "robust" "gmm2s" "bw(2)" {
     capture civreghdfe y w (x = z1 z2 z3) [iw=s3iw], `v'
     local rc1 = _rc
@@ -1008,6 +1010,170 @@ capture noisily {
 }
 if _rc test_fail "condition numbers with a year-like regressor match ivreg2" "r(`=_rc')"
 else test_pass "condition numbers with a year-like regressor match ivreg2"
+
+* IV-12: psd0 and psda with two-way clusters whose S has a negative eigenvalue:
+* V comes from the corrected S, as in ivreg2
+clear
+set seed 20261223
+set obs 60
+gen a = 1 + mod(_n, 5)
+gen b = 1 + floor(5 * runiform())
+gen g = 1 + mod(_n, 4)
+forvalues j = 1/2 {
+    gen z`j' = rnormal()
+}
+gen w = rnormal()
+gen u = rnormal()
+gen x = z1 + .5*z2 + u + rnormal()
+gen y = x + .5*w + u + rnormal()
+gen wt = .5 + runiform()
+foreach v in "" "small" "liml" "fuller(1)" "kclass(.5)" "liml coviv" "[aw=wt]" {
+    local wt
+    if substr("`v'", 1, 1) == "[" {
+        local wt `v'
+        local v
+    }
+    quietly civreghdfe y w (x = z1 z2) `wt', cluster(a b) `v'
+    matrix twV = e(V)
+    foreach p in psd0 psda {
+        s2iv_cmp, ref(ivreg2 y w (x = z1 z2) `wt', cluster(a b) `v' `p') ///
+            ct(civreghdfe y w (x = z1 z2) `wt', cluster(a b) `v' `p') ///
+            scalars(N F j idstat widstat rankS) mats(S) macros(vce) testname("IV-12 `p' two-way clusters `v' `wt'")
+        if mreldif(e(V), twV) > 1e-3 test_pass "IV-12 `p' two-way clusters `v' `wt' changes e(V)"
+        else test_fail "IV-12 `p' two-way clusters `v' `wt' changes e(V)" "mreldif `=mreldif(e(V), twV)'"
+    }
+}
+quietly civreghdfe y w (x = z1 z2), absorb(g) cluster(a b)
+matrix twV = e(V)
+foreach p in psd0 psda {
+    s2iv_cmp, ref(ivreghdfe y w (x = z1 z2), absorb(g) cluster(a b) `p') ///
+        ct(civreghdfe y w (x = z1 z2), absorb(g) cluster(a b) `p') ///
+        scalars(N F j idstat widstat rankS) mats(S) macros(vce) testname("IV-12 `p' two-way clusters absorb()")
+    if mreldif(e(V), twV) > 1e-3 test_pass "IV-12 `p' two-way clusters absorb() changes e(V)"
+    else test_fail "IV-12 `p' two-way clusters absorb() changes e(V)" "mreldif `=mreldif(e(V), twV)'"
+}
+foreach v in "" "liml" "absorb(g)" {
+    local ref = cond("`v'" == "absorb(g)", "ivreghdfe", "ivreg2")
+    s2iv_cmp, ref(`ref' y w (x = z1 z2), cluster(a b) psda endog(x) `v') ///
+        ct(civreghdfe y w (x = z1 z2), cluster(a b) psda endog(x) `v') ///
+        scalars(estat estatp j) testname("IV-12 psda endogtest() two-way clusters `v'")
+}
+* vce(conley) has its own V, which psd0 and psda leave alone
+quietly civreghdfe y w (x = z1 z2), vce(conley 300, latitude(z1) longitude(z2))
+matrix twV = e(V)
+foreach p in psd0 psda {
+    quietly civreghdfe y w (x = z1 z2), vce(conley 300, latitude(z1) longitude(z2)) `p'
+    if mreldif(e(V), twV) == 0 test_pass "IV-12 `p' leaves the vce(conley) variances alone"
+    else test_fail "IV-12 `p' leaves the vce(conley) variances alone" "mreldif `=mreldif(e(V), twV)'"
+}
+
+* IV-04: center with weights and two-way clusters: V is the 2SLS sandwich of
+* e(S). (ivreg2's centered S depends on the order of the two clusters, so it is
+* no reference here.)
+foreach p in "" "psda" {
+    quietly civreghdfe y w (x = z1 z2) [aw=wt], cluster(a b) center `p'
+    quietly matrix accum twM = z1 z2 w x [aw=wt]
+    matrix twZZ = (twM["z1".."w", "z1".."w"], twM["z1".."w", "_cons"] \ ///
+        twM["_cons", "z1".."w"], twM["_cons", "_cons"])
+    matrix twZX = (twM["z1".."w", "x"], twM["z1".."w", "w"], twM["z1".."w", "_cons"] \ ///
+        twM["_cons", "x"], twM["_cons", "w"], twM["_cons", "_cons"])
+    matrix twA = invsym(twZZ) * twZX
+    matrix twB = invsym(twZX' * twA)
+    matrix twH = twB * twA' * (e(N) * e(S)) * twA * twB
+    if mreldif(e(V), twH) < 1e-7 & "`: colnames e(S)'" == "z1 z2 w _cons" & "`: colnames e(b)'" == "x w _cons" ///
+        test_pass "IV-04 center two-way clusters [aw] `p': V from e(S)"
+    else test_fail "IV-04 center two-way clusters [aw] `p': V from e(S)" "mreldif `=mreldif(e(V), twH)'"
+}
+
+* orthog(), endogtest() and redundant() with a collinear variable: a variable
+* ivreg2 keeps is tested, one it drops is refused
+clear
+set seed 7788
+quietly set obs 300
+gen g = 1 + mod(_n, 6)
+forvalues j = 1/4 {
+    gen double z`j' = rnormal()
+}
+gen double w = rnormal()
+gen double u = rnormal()
+gen double x1 = z1 + .5*z2 + u + rnormal()
+gen double x2 = z3 - z2 + .5*u + rnormal()
+gen double y = x1 + x2 + .5*w + u + rnormal()
+gen double z1d = 2*z1
+gen double x1d = 3*x1
+gen double wd = -w
+gen double x1c = z1 + z2
+gen double x2c = z3 - z2
+gen double zg = g^2
+local s1 y w (x1 x2 = z1 z1d z2 z3 z4)
+local s2 y w (x1 x1d x2 = z1 z2 z3 z4)
+local s3 y w wd (x1 x2 = z1 z2 z3 z4)
+foreach c in "s1 orthog(z1)" "s1 redundant(z1)" "s1 orthog(z4)" "s2 endogtest(x1)" "s3 orthog(w)" ///
+    "s1 orthog(z1d)" "s1 redundant(z1d)" "s2 endogtest(x1d)" "s3 orthog(wd)" "s1 orthog(z1 z1d)" {
+    gettoken s o : c
+    foreach v in "" "robust" "absorb(g)" {
+        local ref = cond("`v'" == "absorb(g)", "ivreghdfe", "ivreg2")
+        capture quietly `ref' ``s'', `o' `v'
+        local rrc = _rc
+        foreach e in cstat estat redstat {
+            local r_`e' = cond(`rrc', ., e(`e'))
+        }
+        capture quietly civreghdfe ``s'', `o' `v'
+        local crc = _rc
+        local ok = (`crc' == `rrc')
+        if `ok' & !`rrc' {
+            foreach e in cstat estat redstat {
+                if reldif(e(`e'), `r_`e'') > 1e-7 local ok 0
+            }
+            if missing(`r_cstat') & missing(`r_estat') & missing(`r_redstat') local ok 0
+        }
+        if `ok' test_pass "test options with a collinear variable: `c' `v'"
+        else test_fail "test options with a collinear variable: `c' `v'" "rc `crc', reference `rrc'"
+    }
+}
+foreach c in "(x1 x2 = z1 z2 z3 zg), absorb(g) orthog(zg)" "(x1 x2 = z1 z1d z2 z3), nocollin orthog(z1 z1d)" {
+    capture quietly civreghdfe y w `c'
+    if _rc == 198 test_pass "dropped variable cannot be tested: `c'"
+    else test_fail "dropped variable cannot be tested: `c'" "rc=`=_rc'"
+}
+
+* Two endogenous regressors collinear with the instruments become exogenous
+foreach v in "" "robust" "absorb(g)" {
+    local ref = cond("`v'" == "absorb(g)", "ivreghdfe", "ivreg2")
+    s2iv_cmp, ref(`ref' y w (x1c x2c = z1 z2 z3 z4), `v') ct(civreghdfe y w (x1c x2c = z1 z2 z3 z4), `v') ///
+        macros(collin ecollin) testname("two endogenous regressors collinear with the instruments `v'")
+}
+
+* No more observations than instruments: r(2001) without absorb()
+foreach s in "x1 = z1 z2 z3" "x1 x2 = z1 z2 z3 z4" {
+    local L : word count `s'
+    local L = `L' - cond(strpos("`s'", "x2"), 2, 1)
+    forvalues n = `=`L'-1'/`=`L'+1' {
+        foreach v in "" "nocollin" "liml" {
+            * (ivreg2's LIML has no variances with one observation to spare)
+            if "`v'" == "liml" & `n' > `L' continue
+            capture quietly ivreg2 y (`s') in 1/`n', `v'
+            local rrc = _rc
+            capture quietly civreghdfe y (`s') in 1/`n', `v'
+            if _rc == `rrc' test_pass "few observations: (`s') N=`n' `v'"
+            else test_fail "few observations: (`s') N=`n' `v'" "rc `=_rc', reference `rrc'"
+        }
+    }
+}
+
+* An option error leaves no internal scalars or matrices behind
+s2iv_panel
+matrix s2bad = (1, 2 \ 3, 4)
+foreach o in "endogtest(w)" "orthog(x)" "redundant(w)" "partial(z1)" "smatrix(s2nomat)" "wmatrix(s2bad)" ///
+    "kclass(50)" {
+    capture quietly civreghdfe y w (x = z1 z2), `o'
+    local rc1 = _rc
+    local left : all scalars "__civreghdfe_*"
+    local leftm : all matrices "__civreghdfe_*"
+    if `rc1' & "`left'`leftm'" == "" test_pass "nothing left after the error of `o'"
+    else test_fail "nothing left after the error of `o'" "rc `rc1', left `left' `leftm'"
+}
+matrix drop s2bad
 
 print_summary s2_iv
     global CTOOLS_TEST_COMPLETE "checks"

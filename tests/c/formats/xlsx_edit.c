@@ -117,11 +117,12 @@ int main(void) {
     got=xedit_worksheet("<worksheet><sheetData><row r='1'><c r='A1' s='5'><v>1</v></c><c r='B1' s='6'><v>2</v></c></row></sheetData></worksheet>",
         "<worksheet><sheetData><row r='1'><c r='A1'><v>3</v></c><c r='B1' s='1'><v>4</v></c></row></sheetData></worksheet>",1,10);
     assert(got && strstr(got,"s=\"5\"><v>3</v>") && strstr(got,"s=\"11\"><v>4</v>"));free(got);
-    /* Without keepcellfmt every style code is relocated; with it, only %t
-     * codes (1-5) win over the old style */
+    /* Without keepcellfmt the style codes of numbers and dates are relocated,
+     * and text, here an empty string, keeps the old cell's style as in export
+     * excel; with it, only %t codes (1-5) win over the old style */
     got=xedit_worksheet("<worksheet><sheetData><row r='1'><c r='A1' s='5'><v>1</v></c><c r='B1' s='6'><v>2</v></c><c r='C1' s='7'><v>2</v></c></row></sheetData></worksheet>",
         "<worksheet><sheetData><row r='1'><c r='A1' s='6'><v>3</v></c><c r='B1' s='4'><v>4</v></c><c r='C1'/></row></sheetData></worksheet>",0,10);
-    assert(got && strstr(got,"s=\"16\"><v>3</v>") && strstr(got,"s=\"14\"><v>4</v>") && strstr(got,"<c r='C1' s=\"10\"/>"));free(got);
+    assert(got && strstr(got,"s=\"16\"><v>3</v>") && strstr(got,"s=\"14\"><v>4</v>") && strstr(got,"<c r='C1' s=\"7\"/>"));free(got);
     got=xedit_worksheet("<worksheet><sheetData><row r='1'><c r='A1' s='5'><v>1</v></c><c r='B1' s='6'><v>2</v></c><c r='C1' s='7'><v>2</v></c></row></sheetData></worksheet>",
         "<worksheet><sheetData><row r='1'><c r='A1' s='6'><v>3</v></c><c r='B1' s='4'><v>4</v></c><c r='C1' s='5'/></row></sheetData></worksheet>",1,10);
     assert(got && strstr(got,"s=\"5\"><v>3</v>") && strstr(got,"s=\"14\"><v>4</v>") && strstr(got,"<c r='C1' s=\"15\"/>"));free(got);

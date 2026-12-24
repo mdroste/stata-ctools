@@ -1,8 +1,9 @@
 /* csql's parts that need no DuckDB library: statement splitting and string
  * literals, COPY ... TO parsing, Stata names from column names, the JSON
  * reader and writer, Stata's date arithmetic and distribution functions,
- * and the Parquet metadata (parqit.* keys, as cexport parquet writes them)
- * read back as a source of labels and formats. */
+ * the Parquet metadata (parqit.* keys, as cexport parquet writes them)
+ * read back as a source of labels and formats, and the scan of a table
+ * after a Break, with the few library functions it calls replaced here. */
 #undef NDEBUG
 #include <assert.h>
 #include <math.h>
@@ -15,6 +16,7 @@
 #include "csql/csql_meta.c"
 #include "csql/csql_meta_parquet.c"
 #include "csql/csql_stata_fn.c"
+#include "csql/csql_scan.c"
 #include "ctools_utf8.h"
 
 /* the function table of the library (not loaded here) */
@@ -149,6 +151,18 @@ static void test_json(void)
     csql_buf_free(&b);
 }
 
+/* A failed append leaves no partial text, and the later ones fail too. */
+static void test_buffer_failure(void)
+{
+    csql_buf b = {0};
+    assert(csql_buf_str(&b, "SELECT ") == 0);
+    assert(csql_buf_add(&b, "x", SIZE_MAX) == 920 && !b.p);
+    assert(csql_buf_str(&b, "1") == 920 && !b.p && b.failed);
+    csql_buf_free(&b);
+    assert(csql_buf_str(&b, "1") == 0 && !strcmp(b.p, "1"));
+    csql_buf_free(&b);
+}
+
 static void test_dates(void)
 {
     /* Stata's days: mdy(1,1,1960) = 0, mdy(1,1,2000) = 14610 */
@@ -228,6 +242,100 @@ static void test_parquet_metadata(void)
     csql_source_free(s);
 }
 
+/* ------------------------------------------------ a scan and Break */
+
+/* the pool belongs to scans with several threads, strL reads to Stata */
+int ctools_persistent_pool_init(ctools_persistent_pool *p, size_t n) { (void)p; (void)n; abort(); }
+int ctools_persistent_pool_submit_batch(ctools_persistent_pool *p, ctools_thread_func f, void *a, size_t n, size_t s)
+{
+    (void)p; (void)f; (void)a; (void)n; (void)s;
+    abort();
+}
+int ctools_persistent_pool_wait(ctools_persistent_pool *p) { (void)p; abort(); }
+void ctools_persistent_pool_destroy(ctools_persistent_pool *p) { (void)p; }
+int csql_read_strls(csql_ctx *ctx, int var, int64_t row0, size_t n, duckdb_vector out)
+{
+    (void)ctx; (void)var; (void)row0; (void)n; (void)out;
+    abort();
+}
+
+static struct
+{
+    csql_scan_def def;
+    scan_global global;
+    scan_local local;
+    double chunk[2048];
+    long long size; /* rows of the chunk handed over; -1 before */
+    char error[64];
+} fake;
+
+static void *fake_bind(duckdb_function_info i) { (void)i; return &fake.def; }
+static void *fake_global(duckdb_function_info i) { (void)i; return &fake.global; }
+static void *fake_local(duckdb_function_info i) { (void)i; return &fake.local; }
+static idx_t fake_vector_size(void) { return 2048; }
+static void fake_set_size(duckdb_data_chunk c, idx_t n) { (void)c; fake.size = (long long)n; }
+static void fake_error(duckdb_function_info i, const char *e) { (void)i; snprintf(fake.error, sizeof(fake.error), "%s", e); }
+static duckdb_vector fake_vector(duckdb_data_chunk c, idx_t j) { (void)c; (void)j; return (duckdb_vector)fake.chunk; }
+static void *fake_data(duckdb_vector v) { return v; }
+
+static int fake_decode(void *bind, const idx_t *proj, size_t nproj, csql_pre *pre)
+{
+    (void)bind, (void)proj, (void)nproj;
+    for (size_t i = 0; i < pre->n; i++) {
+        ((double *)pre->data[0])[i] = (double)(pre->r0 + (int64_t)i);
+        csql_valid_set(pre->valid[0], i);
+    }
+    return 0;
+}
+
+static void fake_scan(void)
+{
+    fake.size = -1;
+    fake.error[0] = '\0';
+    csql_scan_function(NULL, NULL);
+}
+
+/* The scan ends with an empty chunk. After a Break it must report an error
+ * instead: DuckDB would take the empty chunk for the end of the table and
+ * complete the statement on the rows read so far. */
+static void test_scan_break(void)
+{
+    static const csql_map map[1] = {CSQL_MAP_DOUBLE};
+    static csql_ctx ctx;
+    static idx_t proj[1] = {0};
+    csql_db.duckdb_function_get_bind_data = fake_bind;
+    csql_db.duckdb_function_get_init_data = fake_global;
+    csql_db.duckdb_function_get_local_init_data = fake_local;
+    csql_db.duckdb_vector_size = fake_vector_size;
+    csql_db.duckdb_data_chunk_set_size = fake_set_size;
+    csql_db.duckdb_function_set_error = fake_error;
+    csql_db.duckdb_data_chunk_get_vector = fake_vector;
+    csql_db.duckdb_vector_get_data = fake_data;
+    ctx.threads = 1;
+    fake.def = (csql_scan_def){.ctx = &ctx, .nrows = 5000, .nsrc = 1, .map = map, .decode = fake_decode};
+    fake.global.nproj = 1;
+    fake.global.proj = proj;
+
+    static const long long sizes[] = {2048, 2048, 904, 0};
+    for (int i = 0; i < 4; i++) {
+        fake_scan();
+        assert(fake.size == sizes[i] && !fake.error[0]);
+        if (i < 3) assert(fake.chunk[0] == 2048.0 * i);
+    }
+    /* a Break in the middle, and one after the last row */
+    for (int last = 0; last < 2; last++) {
+        atomic_store(&ctx.cancelled, 0);
+        atomic_store(&fake.global.next, 0);
+        fake.def.nrows = last ? 2048 : 5000;
+        fake_scan();
+        assert(fake.size == 2048 && !fake.error[0]);
+        atomic_store(&ctx.cancelled, 1);
+        fake_scan();
+        assert(fake.size == -1 && !strcmp(fake.error, "cancelled"));
+    }
+    for (int i = 0; i < CSQL_BATCH; i++) pre_free(&fake.local.pre[i], 1);
+}
+
 #define STEP(f)                                                                                    \
     do                                                                                             \
     {                                                                                              \
@@ -242,10 +350,12 @@ int main(void)
     STEP(test_copy);
     STEP(test_names);
     STEP(test_json);
+    STEP(test_buffer_failure);
     STEP(test_dates);
     STEP(test_distributions);
     STEP(test_parquet_metadata);
     STEP(test_utf8_and_tail_bounds);
+    STEP(test_scan_break);
     puts("csql_paths: ok");
     return 0;
 }

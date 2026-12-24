@@ -222,7 +222,7 @@ profile_PAIRS = (
     "sample", "bsample", "encode", "decode", "destring", "replace", "replace_if", "replace_float", "replace_int", "replace_str",
     "generate", "generate_if", "generate_float", "generate_fn", "generate_lag", "generate_str",
     "generate_random",
-    "distinct", "gdistinct", "ineqdeco", "ineqdec0", "ipolate", "cipolate",
+    "summarize", "summarize_detail", "distinct", "gdistinct", "ineqdeco", "ineqdec0", "ipolate", "cipolate",
     "tsfill", "tsfill_full", "tsfill_ts", "split", "rangejoin", "rangejoin_wide", "geonear", "geodist", "winsor",
     "winsor2", "rangestat", "rangestat_stats", "rangestat_x", "binscatter", "binscatter_controls",
     "binscatter2", "binscatter2_controls", "binscatter2_absorb", "binscatter2_3fe", "binscatter2_4fe",
@@ -243,7 +243,8 @@ profile_PAIRS = (
 
 def profile_stata_name(pair):
     """The Stata command of a pair, as the README chart labels it."""
-    special = {"winsor": "gstats winsor", "export_pq": "pq save", "import_pq": "pq use"}
+    special = {"winsor": "gstats winsor", "export_pq": "pq save", "import_pq": "pq use",
+               "summarize_detail": "summarize, detail"}
     return special.get(pair, pair.split("_")[0])
 
 
@@ -414,6 +415,7 @@ profile_CHART = [
     (
         "Statistics and estimation",
         [
+            ("csummarize", ["summarize", "summarize, detail"]),
             ("cineq", ["ineqdeco", "ineqdec0"]),
             ("cbinscatter", ["binscatter", "binscatter2", "binsreg"]),
             ("cqreg", ["qreg"]),
@@ -667,7 +669,35 @@ def profile_best(files, pairs, sizes):
     return "\n".join(lines) + "\n"
 
 
-def profile_record(pairs, passes, plugin):
+# What profiles.do does before the timed sizes
+profile_WARMUP = "each ctools command once on 10,000 observations, untimed"
+
+# Fields that once described a whole run. Every comparison now records its own
+# build and date in command_runs, so these would only mislead.
+profile_SHARED = (
+    "date", "warmups", "repetitions", "release", "plugin_protocol", "git_head_context",
+    "source_identity", "source_tree_sha256", "files", "sessions",
+)
+
+
+def profile_build(build):
+    """The release and ado/plugin protocol a build folder's ado-files state."""
+    text = (build / "ctools.ado").read_text(encoding="utf-8")
+    release = re.search(r"^\*! version (\S+)", text)
+    protocol = re.search(r'local __ado_protocol "(\d+)"', text)
+    return {
+        "release": release[1] if release else "unknown",
+        "plugin_protocol": int(protocol[1]) if protocol else None,
+    }
+
+
+def profile_revision(log):
+    """The source commit the measured plugin names, or None for a plain `make`."""
+    found = re.search(r"^ctools ado \S+; plugin \S+ \((\w+)\); protocol", log.read_text(errors="replace"), re.M)
+    return found[1] if found and found[1] != "local" else None
+
+
+def profile_record(pairs, passes, plugin, revision=None):
     """Note in the manifest when and with what these pairs were last measured."""
     path = profile_PUBLISHED / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -678,11 +708,20 @@ def profile_record(pairs, passes, plugin):
         ).stdout.strip()
 
     entry = {
-        "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
         "date": datetime.date.today().isoformat(),
+        **profile_build(plugin.parent),
         "repetitions": passes,
-        "git_head_context": git("rev-parse", "HEAD"),
-        "uncommitted_changes": bool(git("status", "--porcelain", "--", "build", "src")),
+        "warmup": profile_WARMUP,
+        # a build made with BUILD_REVISION names its commit; for any other, only
+        # the state of the checkout is known
+        **(
+            {"source_revision": revision}
+            if revision
+            else {
+                "git_head_context": git("rev-parse", "HEAD"),
+                "uncommitted_changes": bool(git("status", "--porcelain", "--", "build", "src")),
+            }
+        ),
         "plugin": {"name": plugin.name, "sha256": hashlib.sha256(plugin.read_bytes()).hexdigest()},
         "platform": platform.platform(),
     }
@@ -690,8 +729,11 @@ def profile_record(pairs, passes, plugin):
     # Comparisons no longer in the profile have no published rows left.
     for pair in [pair for pair in runs if pair not in profile_COMMANDS]:
         del runs[pair]
+    for name in profile_SHARED:
+        manifest.pop(name, None)
     manifest["observation_limits"] = dict(profile_LIMITS)
     for pair in pairs:
+        manifest.get("comparisons_not_measured", {}).pop(pair, None)
         runs[pair] = {
             **entry,
             "observations": profile_sizes(pair, profile_SIZES),
@@ -775,7 +817,7 @@ def profile_refresh_main(argv=None):
     published = profile_PUBLISHED / "timings.csv"
     before = profile_speedups(published)
     profile_publish(out, pairs)
-    profile_record(pairs, args.passes, plugin)
+    profile_record(pairs, args.passes, plugin, profile_revision(files[0].parent / "workload.log"))
     after = profile_speedups(published)
 
     def text(found, label):
@@ -925,7 +967,7 @@ def hdfe_cell(case, column):
     if column.startswith("sf_"):
         return hdfe_number(tested[column], 1)
     if column.startswith("t_"):  # timings always describe the default-settings run
-        return hdfe_number(default[column], 2)
+        return hdfe_number(default[column], 2) or "—"
     return hdfe_number(tested["df_a" if column == "df_a_reghdfe" else column])
 
 
@@ -962,9 +1004,13 @@ def hdfe_environment(log):
             return "unknown"
 
     cpu = shell("sysctl", "-n", "machdep.cpu.brand_string") if mac else platform.processor()
-    revision = shell("git", "rev-parse", "--short", "HEAD")
-    if revision != "unknown" and shell("git", "status", "--porcelain", "--untracked-files=no"):
-        revision += " with uncommitted changes"
+    # A build made with BUILD_REVISION names its source; a plain `make` says
+    # "local", and then only the checkout's state can be recorded.
+    revision = stata.get("revision", "unknown")[:8]
+    if revision in ("unknown", "local"):
+        revision = shell("git", "rev-parse", "--short", "HEAD")
+        if revision != "unknown" and shell("git", "status", "--porcelain", "--untracked-files=no"):
+            revision += " with uncommitted changes"
     digest = hashlib.sha256(plugin.read_bytes()).hexdigest() if plugin.exists() else "unknown"
     version = lambda name: stata.get(name, "unknown").removeprefix("*! ")
     return "\n".join(
@@ -997,6 +1043,8 @@ def hdfe_blocks(log):
     least = lambda rows, column: min(
         float(row[column]) for row in rows if row[column] not in ("", ".")
     )
+    passes = re.findall(r"^HDFE_ENV passes= (\d+)$", log, re.MULTILINE)
+    timing = f"the smallest of {passes[-1]} runs" if passes and passes[-1] != "1" else "one run each"
     passing = [row for row in tested if row["status"] == "pass"]
     on_absorbed = f" ({absorbed} of them on absorbed degrees of freedom)" if absorbed else ""
     exact = hdfe_table(
@@ -1042,8 +1090,10 @@ def hdfe_blocks(log):
                     f"{least(passing, 'sf_v'):.1f} digits and fit statistics {least(passing, 'sf_stats'):.1f} digits."
                 ),
                 (
-                    f"- Default-settings wall clock over those {len(default)} specifications, one run each: "
+                    f"- Default-settings wall clock over those {len(default)} specifications, {timing}: "
                     f"reghdfe {seconds('t_reghdfe'):.1f} s, creghdfe {seconds('t_creghdfe'):.1f} s."
+                    if seconds("t_reghdfe")
+                    else "- Times: left out, because the run shared the machine with other work."
                 ),
             ]
         ),
@@ -1133,6 +1183,40 @@ def hdfe_blocks(log):
     }
 
 
+def hdfe_keep_smallest(earlier):
+    """Give each regression of the last run its smallest seconds over the passes so far."""
+    path = hdfe_OUT / "results.csv"
+    with open(path, newline="") as handle:
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+    seconds = [column for column in reader.fieldnames if column.startswith("t_")]
+    if earlier:
+        same = lambda a, b: all(a[k] == b[k] for k in ("section", "dataset", "absorb", "vce", "settings"))
+        if len(earlier) != len(rows) or not all(map(same, earlier, rows)):
+            raise SystemExit("The passes ran different regressions; their times cannot be combined")
+        for row, before in zip(rows, earlier):
+            for column in seconds:
+                times = [float(r[column]) for r in (row, before) if r[column] not in ("", ".")]
+                row[column] = f"{min(times):g}" if times else row[column]
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, reader.fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return rows
+
+
+def hdfe_drop_timings():
+    """Blank the seconds of the last run: it did not have the machine to itself."""
+    path = hdfe_OUT / "results.csv"
+    with open(path, newline="") as handle:
+        reader = csv.DictReader(handle)
+        rows = [{k: "" if k.startswith("t_") else v for k, v in row.items()} for row in reader]
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, reader.fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def hdfe_write_doc(log):
     text = hdfe_DOC.read_text()
     for name, body in hdfe_blocks(log).items():
@@ -1157,13 +1241,26 @@ def hdfe_main(argv=None):
         help="regenerate the tables from the last run without starting Stata",
     )
     parser.add_argument(
+        "--no-timings",
+        action="store_true",
+        help="with --write-doc or --render-only, leave out the seconds (other work was running)",
+    )
+    parser.add_argument(
         "--build-dir",
         type=Path,
         help="test the plugin and ado files in this directory instead of build/",
     )
+    parser.add_argument(
+        "--passes",
+        type=int,
+        default=1,
+        help="run everything this many times and keep each regression's smallest time",
+    )
     args = parser.parse_args(argv)
     log = hdfe_OUT / "validation.log"
     if args.render_only:
+        if args.no_timings:
+            hdfe_drop_timings()
         hdfe_write_doc(log.read_text(errors="replace"))
         return
     subprocess.run(
@@ -1178,21 +1275,29 @@ def hdfe_main(argv=None):
         check=True,
     )
     hdfe_OUT.mkdir(parents=True, exist_ok=True)
-    for name in ("results", "oracle"):  # tables are written only by a run that reaches the end
-        (hdfe_OUT / (name + ".csv")).unlink(missing_ok=True)
-    failure = None
-    try:
-        build = [args.build_dir.resolve()] if args.build_dir else []
-        run_do(
-            write_workload("hdfe_datasets", hdfe_OUT / "workload.do"),
-            log,
-            [hdfe_OUT, *build],
-            [hdfe_MARKER],
-        )
-    except (ValueError, subprocess.CalledProcessError) as error:
-        failure = error
+    failure, timed = None, []
+    build = [args.build_dir.resolve()] if args.build_dir else []
+    for number in range(1, args.passes + 1):
+        for name in ("results", "oracle"):  # tables are written only by a run that reaches the end
+            (hdfe_OUT / (name + ".csv")).unlink(missing_ok=True)
+        try:
+            run_do(
+                write_workload("hdfe_datasets", hdfe_OUT / "workload.do"),
+                log,
+                [hdfe_OUT, *build],
+                [hdfe_MARKER],
+            )
+        except (ValueError, subprocess.CalledProcessError) as error:
+            failure = error
+            break
+        timed = hdfe_keep_smallest(timed)
+        with open(log, "a") as handle:
+            handle.write(f"HDFE_ENV passes= {number}\n")
+        print(f"pass {number} of {args.passes} finished", flush=True)
     # Failed comparisons still leave complete tables, and those are what the document must show.
     if args.write_doc and (hdfe_OUT / "results.csv").exists():
+        if args.no_timings:
+            hdfe_drop_timings()
         hdfe_write_doc(log.read_text(errors="replace"))
     if failure:
         raise SystemExit(f"HDFE dataset validation failed: {failure}; see {log}")

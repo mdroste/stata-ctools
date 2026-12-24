@@ -54,6 +54,17 @@
 
 /* Rank-revealing weighted QR, with a second orthogonalization pass. */
 
+/* Message for a failed projection, by its status (1, Break: none) */
+static void ppml_projection_error(int status)
+{
+    if (status == 920)
+        SF_error("cppmlhdfe: memory allocation failed in the fixed-effect projection\n");
+    else if (status == 498)
+        SF_error("cppmlhdfe: numerical breakdown in fixed-effect projection\n");
+    else if (status != 1)
+        SF_error("cppmlhdfe: fixed-effect projection did not converge\n");
+}
+
 /* Value of factor g's column at row i: 1, or the slope (centered within the
  * level when an intercept on the same levels is absorbed), as projected. */
 static double ppml_fe_column(const FE_Factor *f, int i)
@@ -426,7 +437,7 @@ static ST_retcode ppml_refit_fixed_effects(const PPML_Options *options, HDFE_Sta
         else if (again.status == 1 || again.status == 920) projection = again;
     }
     if (projection.status) {
-        if (report && projection.status != 1) SF_error("cppmlhdfe: fixed-effect projection did not converge\n");
+        if (report) ppml_projection_error(projection.status);
         return projection.status;
     }
     /* fe holds the residual f - P f (one difference per row: rows in
@@ -540,6 +551,9 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
     ST_int irls_iter = 0;
     ST_int irls_converged = 0, ok_iterations=0, halving_count=0;
     int have_refit_prev = 0;
+    /* whether separation(mu) has flagged a row, and the lowest deviance yet */
+    int any_flagged = 0;
+    ST_double lowest_deviance = INFINITY;
     /* whether a positive outcome has its mean at the floor, as the last
      * update found it (floored_known: the means are still that update's) */
     int floored_known = 0, floored_last = 0;
@@ -671,7 +685,7 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
         }
         PPML_LAP(time_partial);
         if (projection.status) {
-            if (report && projection.status != 1) SF_error("cppmlhdfe: fixed-effect projection did not converge\n");
+            if (report) ppml_projection_error(projection.status);
             output_rc = projection.status;
             goto ppml_cleanup;
         }
@@ -696,6 +710,26 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
                 if (!output_rc) for (ST_int ki = 0; ki < K_irls; ki++) irls_beta[irls_keep_idx[ki]] = beta_k[ki];
             } else output_rc=ppml_qrsolve(aug_copy+N,aug_copy,irls_w,N,K_x,irls_beta,NULL);
             if(output_rc)goto ppml_cleanup;
+        } else if (any_flagged && K_irls > 0) {
+            /* A regressor that only flagged rows identified is absorbed by the
+             * fixed effects on the others: what is left of it there is the
+             * projection's error, which must not be fitted. The regressors
+             * have unit variance; the generalized inverse omits the rest. */
+            const ST_int *cols = K_irls < K_x ? irls_keep_idx : NULL;
+            const ST_int Kf = cols ? K_irls : K_x;
+            output_rc = ppml_normal_equations(aug_copy, N, cols, Kf, irls_w, xtx, xty, NULL, NULL);
+            if (output_rc) goto ppml_cleanup;
+            for (k = 0; k < Kf; k++) {
+                if (xtx[k * Kf + k] > 1e-9 * g_ppml_state->sum_weights) continue;
+                for (j = 0; j < Kf; j++) xtx[k * Kf + j] = xtx[j * Kf + k] = 0.0;
+            }
+            output_rc = ctools_stata_rc(ctools_invsym(xtx, Kf, inv_xx, NULL));
+            if (output_rc) goto ppml_cleanup;
+            for (k = 0; k < Kf; k++) {
+                ST_double b = 0.0;
+                for (j = 0; j < Kf; j++) b += inv_xx[k * Kf + j] * xty[j];
+                irls_beta[cols ? cols[k] : k] = b;
+            }
         } else if (irls_keep_idx && K_irls < K_x && xtx_k && xty_k && beta_k && inv_xx_k) {
             /* Compact solve: only non-collinear columns.
              * Use dd_real (double-double) precision for X'WX and X'Wz to match
@@ -777,6 +811,18 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
          * rows (X~ beta accumulated over the regressors in order). */
         ppml_irls_step_eta(aug_copy + N, N, K_x, irls_beta, z_orig, aug_copy, offset_compact,
                            xb_work, &eta_not_finite, &mu_overflow);
+        /* A row that separation(mu) flagged in an earlier iteration has no
+         * weight, so its predictor is arbitrary: it is held at the marker of
+         * its mean, and neither the overflow test nor the deviance sees it. */
+        if (any_flagged) {
+            eta_not_finite = mu_overflow = 0;
+            for (i = 0; i < N; i++) {
+                const ST_double off = offset_compact ? offset_compact[i] : 0.0;
+                if (sep_m[i]) xb_work[i] = log(PPML_MU_FLOOR) - off;
+                if (!isfinite(xb_work[i])) eta_not_finite = 1;
+                else if (!isfinite(exp(xb_work[i] + off))) mu_overflow = 1;
+            }
+        }
         /* Far from the optimum with wide offsets (means spanning hundreds of
          * orders of magnitude) the full step can overflow a mean although
          * the deviance is falling. As glm's IRLS (and R's glm.fit) the step
@@ -835,7 +881,7 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
             double cutoff=log(options->mu_tol)+fmin(min_eta+5,0);
             for(i=0;i<N;i++) {
                 sep_m[i]|=y[i]==0 && eta[i]+(offset_compact?offset_compact[i]:0)<=cutoff;
-                if(sep_m[i])mu[i]=1.4210854715202004e-14;
+                if(sep_m[i]){mu[i]=1.4210854715202004e-14;any_flagged=1;}
             }
         }
 
@@ -876,6 +922,8 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
         deviance = (eta_eval == eta ? step.deviance
                                     : ppml_compute_deviance(y, eta_eval, offset_compact, w_user_compact, N)) /
                    user_weight_scale;
+
+        if (deviance < lowest_deviance) lowest_deviance = deviance;
 
         /* (h) Check convergence (matching ppmlhdfe's criterion) */
         if (irls_iter > 0) {
@@ -922,6 +970,15 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
                             ref_inner_tol <= 1.1 * target_inner_tol))) {
                 ok_iterations++;
                 if(ok_iterations>=options->min_ok) {
+                    /* The maximum has the lowest deviance. One far above an
+                     * earlier iteration's is that of a row of negligible
+                     * weight whose predictor the projection threw off, and
+                     * settles there because it dwarfs every change. */
+                    if (deviance > 10.0 * fmax(lowest_deviance, 0.1)) {
+                        if (report) SF_error("cppmlhdfe: the iterations diverged from the maximum\n");
+                        output_rc = 430;
+                        break;
+                    }
                     irls_converged = 1;
                     irls_iter++;
                     break;
@@ -1139,7 +1196,7 @@ ST_retcode ppml_final_collinear(ppml_irls_io *io)
         HDFE_SolveResult projection = ppml_partial_kept(options, g_ppml_state, io->kept, aug_copy, N,
                                                         z_only ? 1 : K_aug, num_threads);
         if (projection.status) {
-            if (report && projection.status != 1) SF_error("cppmlhdfe: fixed-effect projection did not converge\n");
+            if (report) ppml_projection_error(projection.status);
             output_rc = projection.status;
             goto ppml_cleanup;
         }
@@ -1340,6 +1397,14 @@ ST_retcode ppml_final_solve(ppml_irls_io *io)
         ST_double *beta_full = (ST_double *)calloc((size_t)(K_x > 0 ? K_x : 1), sizeof(ST_double));
         if (!beta_full) { output_rc = 920; goto ppml_cleanup; }
         for (k = 0; k < K_keep; k++) beta_full[keep_idx[k]] = beta_final[k];
+        /* the loop's predictor, in its spare weight array when it has one */
+        ST_double *eta_loop = io->irls_w_next;
+        if (!eta_loop) {
+            if (!io->eta_refit) io->eta_refit = (ST_double *)malloc((size_t)N * sizeof(ST_double));
+            eta_loop = io->eta_refit;
+        }
+        if (!eta_loop) { free(beta_full); output_rc = 920; goto ppml_cleanup; }
+        ppml_copy_rows(eta_loop, eta, N);
         output_rc = ppml_refit_fixed_effects(options, g_ppml_state, io->kept, X, N, K_x, beta_full,
                                              eta, fe_work, xb_work, num_threads, report);
         free(beta_full);
@@ -1348,6 +1413,18 @@ ST_retcode ppml_final_solve(ppml_irls_io *io)
          * pass: the deviance takes each mean as computed for mu */
         io->deviance_raw = ppml_means_deviance(y, eta, offset_compact, w_user_compact, N, mu);
         deviance = io->deviance_raw / user_weight_scale;
+        /* The projection's tolerance is relative in the weighted norm: a row
+         * of negligible weight can be left far off, and its mean then ruins
+         * the fit. A refit worse than the loop's converged predictor is not
+         * used. */
+        if (!(deviance - io->deviance <= 1e-6 * fmax(io->deviance, 0.1))) {
+            const ST_double raw = ppml_compute_deviance(y, eta_loop, offset_compact, w_user_compact, N);
+            if (raw < io->deviance_raw || !isfinite(io->deviance_raw)) {
+                ppml_copy_rows(eta, eta_loop, N);
+                io->deviance_raw = ppml_means_deviance(y, eta, offset_compact, w_user_compact, N, mu);
+                deviance = io->deviance_raw / user_weight_scale;
+            }
+        }
     }
 
     io->N_ref = N_ref;
@@ -2395,7 +2472,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         HDFE_SolveResult projection = ppml_partial_kept(options, g_ppml_state, &kept, aug_copy + N, N, K_x, num_threads);
         if (!projection.status) x_partialled_tol = g_ppml_state->tolerance;
         if (projection.status) {
-            if (projection.status != 1) SF_error("cppmlhdfe: fixed-effect projection did not converge\n");
+            ppml_projection_error(projection.status);
             output_rc = projection.status;
             goto ppml_cleanup;
         }
@@ -2564,6 +2641,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     inv_xx_final = io.inv_xx_final;
     V_keep = io.V_keep;
     xty_dd = io.xty_dd;
+    eta_refit = io.eta_refit;
     if (output_rc) goto ppml_cleanup;
     ST_double N_ref = io.N_ref;
     deviance = io.deviance;

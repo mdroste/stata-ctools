@@ -178,6 +178,8 @@ static readstat_error_t sas7bdat_parse_column_text_subheader(const char *subhead
     ctx->text_blobs = readstat_realloc(ctx->text_blobs, ctx->text_blob_count * sizeof(char *));
     ctx->text_blob_lengths = readstat_realloc(ctx->text_blob_lengths,
             ctx->text_blob_count * sizeof(ctx->text_blob_lengths[0]));
+    if (ctx->text_blobs) /* ctools: freed with the others if the next allocations fail */
+        ctx->text_blobs[ctx->text_blob_count-1] = NULL;
     if (ctx->text_blobs == NULL || ctx->text_blob_lengths == NULL) {
         retval = READSTAT_ERROR_MALLOC;
         goto cleanup;
@@ -761,6 +763,11 @@ static readstat_variable_t *sas7bdat_init_variable(sas7bdat_ctx_t *ctx, int i,
         int index_after_skipping, readstat_error_t *out_retval) {
     readstat_error_t retval = READSTAT_OK;
     readstat_variable_t *variable = readstat_calloc(1, sizeof(readstat_variable_t));
+    if (variable == NULL) { /* ctools */
+        if (out_retval)
+            *out_retval = READSTAT_ERROR_MALLOC;
+        return NULL;
+    }
 
     variable->index = i;
     variable->index_after_skipping = index_after_skipping;
@@ -1304,6 +1311,11 @@ readstat_error_t readstat_parse_sas7bdat(readstat_parser_t *parser, const char *
 
     sas7bdat_ctx_t  *ctx = calloc(1, sizeof(sas7bdat_ctx_t));
     sas_header_info_t  *hinfo = calloc(1, sizeof(sas_header_info_t));
+    if (ctx == NULL || hinfo == NULL) { /* ctools */
+        free(ctx);
+        free(hinfo);
+        return READSTAT_ERROR_MALLOC;
+    }
 
     ctx->handle = parser->handlers;
     ctx->input_encoding = parser->input_encoding;

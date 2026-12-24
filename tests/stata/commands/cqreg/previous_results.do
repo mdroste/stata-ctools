@@ -16,6 +16,7 @@ generate double wz = 0
 generate long gneg = cond(_n == 3, -1, mod(_n, 3))
 generate double gfrac = cond(_n == 3, 1.5, mod(_n, 3))
 generate double ycon = 1
+generate byte gfac = mod(_n, 3)
 generate double xmis = .
 generate double wmis = .
 generate double w2 = cond(_n <= 2, 1, .)
@@ -28,7 +29,8 @@ foreach spec in "y x, quantile(150)" "y x, wlsiter(0)" "y x, nosuch" "y x, vce(b
     "y x if nosuch > 0" "y x in 5/3" "y x in 300/400" "y x [fw=nosuch]" "y x [fw=w15]" ///
     "y x [fw=wneg]" "y x [pw=wneg]" "y x [fw=wz]" "y i.gneg" "y i.gfrac" "y x i.gneg [fw=w15]" ///
     "y x if x > 100" "y xmis" "y x in 1" "y x in 1/2" "y x if e(N) > 1e9" ///
-    "y x [aw=w]" "y L.x" "y nosuchvar" "y x, iterate(1)" "ycon x" "y x in 1/3" {
+    "y x [aw=w]" "y L.x" "y nosuchvar" "y x, iterate(1)" "ycon x" "y x in 1/3" ///
+    "i.gfac x" "2.gfac x" "c.y#c.w x" "c.y x" {
     quietly regress y x
     capture quietly qreg `spec'
     local qrc = _rc
@@ -37,7 +39,7 @@ foreach spec in "y x, quantile(150)" "y x, wlsiter(0)" "y x, nosuch" "y x, vce(b
     capture quietly cqreg `spec'
     local crc = _rc
     local ckeep = ("`e(cmd)'" == "regress")
-    if `qrc' & `crc' == `qrc' & `ckeep' == `qkeep' {
+    if (`qrc' | "`spec'" == "c.y x") & `crc' == `qrc' & `ckeep' == `qkeep' {
         test_pass `"previous results after: `spec' (r(`qrc'), kept `qkeep')"'
     }
     else test_fail `"previous results after: `spec'"' "qreg r(`qrc') keeps `qkeep', cqreg r(`crc') keeps `ckeep'"

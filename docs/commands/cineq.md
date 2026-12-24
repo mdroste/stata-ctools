@@ -20,7 +20,7 @@ for missing keys.
 
 ## Syntax
 
-```stata
+```text
 cineq varname [if] [in] [weight] [, stats(statlist) welfare lorenz(#) glorenz(#)
     shares(#) sgini(numlist) sumdist(#) sources(varlist) graph(type[, twoway_options])
     nonpositive summarize by(varlist) bygroup(varname) compat(name)
@@ -40,18 +40,18 @@ frequency weight r(401).
 | `stats(statlist)` | Statistics to compute, in display order (see below). Default: `p90p10 p90p50 p10p50 p75p25 gem1 ge0 ge1 ge2 gini ahalf a1 a2`, `ineqdeco`'s. |
 | `welfare` | Add `edehalf ede1 ede2 whalf w1 w2 wgini`, as `ineqdeco, welfare`. |
 | `lorenz(#)`, `glorenz(#)` | Add the (generalized) Lorenz ordinates at `#` equally spaced points. |
-| `shares(#)` | Add the income shares of `#` groups of equal population size. |
-| `sgini(numlist)` | Add the S-Gini (extended Gini) with each parameter (> 0; 2 is the Gini), as `sgini` (Van Kerm). |
+| `shares(#)` | Add the income shares of `#` groups (2 to 100) of equal population size. |
+| `sgini(numlist)` | Add the S-Gini (extended Gini) with each parameter (> 0 and at most 100; 2 is the Gini), as `sgini` (Van Kerm). |
 | `sumdist(#)` | Add `sumdist`'s (Jenkins) table of `#` quantile groups (`xtile`'s groups): quantile, % of median, share, cumulative share L(p), GL(p); results `q#`, `qrel#`, `sh#`, `cush#`, `gl#` and `r(ngps)`, as `sumdist` names them. |
 | `sources(varlist)` | Decompose the Gini and each S-Gini by income source (the sources must add up to the income variable): Lerman–Yitzhaki shares, own indices, concentration indices, Gini correlations, contributions, shares of the index and elasticities, as `descogini`; and Shorrocks's cov(source, total)/var(total), as `ineqfac`. In `r(sources)`. Not with `reps()` or `bygroup()`. |
 | `graph(type[, twoway_options])` | Draw the Lorenz curve (`lorenz`, default), generalized Lorenz curve (`glorenz`) or Pen's parade (`pen`) of each group or subgroup (at most 20) from the ordinates at every percent; the data in memory are not changed. |
 | `nonpositive` | Keep incomes of zero and below, as `ineqdec0`; statistics not defined for them are missing. |
 | `summarize`, `s`, `su` | Display the selected groups' summary statistics. With either `compat()` mode, use Stata's weighted `summarize, detail` on the selected sample and each decomposition subgroup. |
 | `compat(ineqdeco)`, `compat(ineqdec0)` | Interpret `by(g)` as `bygroup(g)`. Give one variable in one option. `ineqdec0` selects `nonpositive`, which `ineqdeco` disallows. Both use the compiled engine. |
-| `by(varlist)` | By default, every statistic separately for each group, numeric or string; missing values form groups. |
+| `by(varlist)` | By default, every statistic separately for each group, numeric or string; missing values form groups. Group, cluster and stratum variables cannot be `strL` (error 109). |
 | `bygroup(varname)` | Decompose GE and Atkinson indices (as `ineqdeco`) and the Gini coefficient (within, between, overlap) by subgroups. Missing values are left out. |
 | `reps(#)`, `seed(#)` | Bootstrap standard errors and confidence intervals with `#` replications; without `seed()` the seed comes from Stata's generator. |
-| `cluster(varname)`, `strata(varlist)` | Resample clusters, within strata. |
+| `cluster(varname)`, `strata(varlist)` | Resample clusters, within strata. Observations with a missing value are left out of all results, the estimates included. The same cluster value in two strata or `by()` groups is two clusters. |
 | `level(#)`, `percentile` | Confidence level; percentile instead of normal intervals. |
 | `clear`, `saving()`, `frame()` | Keep the results as a dataset with one observation per group: by() variables, `N`, `sumw`, one variable per statistic and decomposition term, and `_se`, `_lb`, `_ub` with `reps()`. |
 | `subgroupsaving(filename[, replace nomatrix])` | Write a row per decomposition subgroup using a temporary results frame (Stata 16 or later). Use `nomatrix` to avoid allocating a tall subgroup matrix or posting per-level scalars. |
@@ -81,22 +81,23 @@ frequency weight r(401).
 In names a decimal point becomes `_` and a minus sign `m`: `ge(-1)` is
 `gem1`, `p99.9` is `p99_9`.
 
-## Saved results
+## Stored results
 
 The pooled matrices and subgroup table have separate limits. When the
 subgroup table alone exceeds Stata's matrix limit, pooled estimates and
 decompositions remain available. `r(N_subgroups)` counts all subgroup rows.
 `r(subgroup_matrix)` is zero when `r(subgroups)`, `r(levels)` and individual
 subgroup scalars are omitted. The pooled matrices must still fit unless
-a dataset destination is given. With `sources()` the matrices must fit.
+a dataset destination is given (error 915). With `sources()` the matrices must fit.
 
 `subgroupsaving()` includes the original grouping variables, `N`, `sumw`,
 `v`, `mean`, `lambda`, `theta`, `lgmean` and the requested statistics.
 `r(subgroup_file)` gives the path. Use a separate filename for pooled
 results. The key names must differ from the output statistics. For many
 levels, `nomatrix` avoids a large Stata allocation even below the row limit.
+This template uses your own variables:
 
-```stata
+```stata template
 cineq income [aw=w], bygroup(region) stats(gini) ///
     subgroupsaving(regions, nomatrix) noprint
 display r(gini)
@@ -121,7 +122,7 @@ and decomposition term), `r(se)`, `r(lb)`, `r(ub)`, `r(nreps)`; with `by()`
 
 `cineq` computes group statistics in parallel. Results are independent of
 thread count. With a fixed seed, bootstrap draws are also independent of
-thread count. See the [developer guide](../development/README.md) for implementation details.
+thread count.
 
 ## Differences from ineqdeco
 
@@ -153,16 +154,11 @@ thread count. See the [developer guide](../development/README.md) for implementa
 
 ## Performance
 
-Measured on the development machine (16 threads, shared with other work),
-best of three runs of `cineq`:
-
-| Data | `ineqdeco` | `cineq` |
-|---|---:|---:|
-| 1M obs, default statistics | 2.8 s | 0.031 s |
-| 10M obs, default statistics | 39.5 s | 0.137 s |
-| 10M obs, `bygroup()` (50 groups), `welfare`, aweights | 112 s | 0.90 s |
-| 10M obs, `by(state year)` (2,500 groups), 8 statistics | ≈ 35,000 s (loop) | 0.48 s |
-| 100k obs, bootstrap, 200 replications | 68.7 s (`bootstrap: ineqdeco`) | 0.32 s |
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times the default statistics
+against `ineqdeco`, and `nonpositive` against `ineqdec0`, both with analytic
+weights; see [how it is run](../performance/README.md#compare-inequality-measures). The gain is larger
+where the originals need a loop or a prefix: separate results for many groups
+(`by()`) and bootstrap standard errors (`reps()`) come from one call.
 
 ## Examples
 

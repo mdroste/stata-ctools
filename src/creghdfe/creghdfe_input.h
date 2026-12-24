@@ -14,6 +14,8 @@ typedef struct
     /* savefe's recovery of the effects runs to min(tolerance, 1e-12), the
      * projection itself to the user's tolerance() as in reghdfe */
     ST_double fe_recover_tol;
+    /* _cons is not reported (noconstant): the saved effects include it */
+    ST_int savefe_cons;
     /* vce(bootstrap): keep the model for replicates (full_regression retain)
      * and the plugin variable indices of the resampling units and strata
      * (0: observations, one stratum) */

@@ -1,5 +1,4 @@
 {
-  "date": "2026-12-01",
   "timezone": "America/Los_Angeles",
   "cpu": "Apple M4 Pro",
   "logical_processors": 12,
@@ -44,483 +43,27 @@
     "statsby_many": 1000000
   },
   "variables": 20,
-  "warmups": 0,
-  "repetitions": 1,
   "order": [
     "reference",
     "ctools"
   ],
   "timer": "Stata timer around the command, excluding data generation, loading and checks.",
-  "release": "1.5.1",
-  "plugin_protocol": 5,
-  "git_head_context": "c6a923b7c0bdb11130261e0abf9c0ffaf02d6af5",
-  "source_identity": "Local Apple Silicon release build; the source digest covers the relative paths and SHA-256 hashes of the C/C++ source, headers and include files under src/.",
-  "source_tree_sha256": "51b47587b646b59eb8908a03a1d23074cdbcfc3383ba32257aabdfb59352b64c",
-  "files": {
-    "build/_cppmlhdfe_estat.ado": {
-      "sha256": "4c9accb304a74616eb25813f7e9dfeb6fd7a47088e9453982091e8f86f6d2c31"
-    },
-    "build/_cppmlhdfe_footnote.ado": {
-      "sha256": "bf341c0956d347f76db53ab4ac01efc32594697b844b9fa4184a17d848b49290"
-    },
-    "build/_creghdfe_estat.ado": {
-      "sha256": "6c03ec56709cdda36eeca921a9fc1d2fd958c8737e60eb187c22dc9202b1c437"
-    },
-    "build/_creghdfe_footnote.ado": {
-      "sha256": "d0ce78ffadddea03a2c8b571a3e2346bed7b5ad857cac342a231414b7c5b6b25"
-    },
-    "build/_ctools_hdfe_boot.ado": {
-      "sha256": "4b5d9b73e64f93eacbb678dd38c34f311fd6cc42bba2f5aaa711717691a04e62"
-    },
-    "build/cbinscatter.ado": {
-      "sha256": "56993181b009112e2a516848d5025ef7c2656edbddf440ab0b30f21c654870f7"
-    },
-    "build/cbsample.ado": {
-      "sha256": "3b3369c9568b89d82b5e90bc5d16b7fd11c58621d48b3609f5c29c97574edb59"
-    },
-    "build/ccollapse.ado": {
-      "sha256": "4a780174ea00de55a1965627965b0c55ef95f5d4eaa187c9a60a5b4425c85c9b"
-    },
-    "build/cdecode.ado": {
-      "sha256": "69e6e90dfdbf45818b8e1959ef56b078f07124b7c4a9537cd31ca625898c3eba"
-    },
-    "build/cdestring.ado": {
-      "sha256": "fa8f018ff90f9c7c4c2dbf6542bfc3ef3656dc662f9a20fb2935e56c460fbdea"
-    },
-    "build/cdistinct.ado": {
-      "sha256": "aa2715d97b5233f929301924f647cbfb7069bc9e5a2af12fd56d4a210bdededa"
-    },
-    "build/cegen.ado": {
-      "sha256": "66809107d482bec3df0dc304d22508ede82d97d9804a73f034ff30a65bc88fac"
-    },
-    "build/cencode.ado": {
-      "sha256": "ed765912885a4a5b74b4fffb604d9d385cf26880036ebc533142af6f59e21b6d"
-    },
-    "build/cexport.ado": {
-      "sha256": "b1455aef76617b3442e0db53e94c99d5bca720b58ffb82ea571302964fd7ebef"
-    },
-    "build/cfuzzyjoin.ado": {
-      "sha256": "df7166b3d37d87ec9d5e1ad39eb794f90b16d84b4cbed7981b4f0479750df21f"
-    },
-    "build/cgeonear.ado": {
-      "sha256": "4a977fc4687ce890549e86c19c5a42ac9858af850db0e3b2716b815428303b30"
-    },
-    "build/chdfe.ado": {
-      "sha256": "01f3160cfd9ef2f14d49ce65e84382f7cddbfc4b36c9d4066914441abe7a696a"
-    },
-    "build/cimport.ado": {
-      "sha256": "06b5f1788d89bbfe31c8b0280af2cdf477a180d41ad3a64f91012b5f5803d561"
-    },
-    "build/cineq.ado": {
-      "sha256": "8802b5cf85fb3d8cbf50db82d10e08182cf2d0f73930cb3cff8fd3589e0ffc7e"
-    },
-    "build/cinterpolate.ado": {
-      "sha256": "9e8f07184090e68d36f15fe989f178ce0962f5f28b67e24e20fa28bbb8fcdb36"
-    },
-    "build/civreghdfe.ado": {
-      "sha256": "a4a32908649a17e8f25b3d7a7994cbc76f95b35d8c9bf99e217db7f3e36d3d11"
-    },
-    "build/civreghdfe_p.ado": {
-      "sha256": "8d50a41b65fb934a5f81649714117ac35ffb93bf01d34fc817d57cdd50aaeb57"
-    },
-    "build/cjoinby.ado": {
-      "sha256": "bd5e8332c4a0303f799809fe852d91bfc395336ee1c7bb4be1c248c2974bf6c9"
-    },
-    "build/cmerge.ado": {
-      "sha256": "7f6702f1270805a3c6443bdf76f3c74f7cb03c8433c4d395cd58395ae729c4b7"
-    },
-    "build/cppmlhdfe.ado": {
-      "sha256": "2d111e027c123f199774681317713f44bcd027b1ec745df772fb44b579402905"
-    },
-    "build/cppmlhdfe_p.ado": {
-      "sha256": "60c8a655f40a13edbb0d63848f5c5b9d4d5a670306ffbfd2f8f89d179d7e238b"
-    },
-    "build/cpsmatch.ado": {
-      "sha256": "fa5d315cb2de681e1be1101ff7cdcda364ef2035985e77c2d6fa792649f40111"
-    },
-    "build/cqreg.ado": {
-      "sha256": "1e33d338c1d4d2b7083b43f4add7f34065372c934cdfc095f3e82ebdca0c8553"
-    },
-    "build/crangejoin.ado": {
-      "sha256": "959d71bfecb71cf94b5c95b52949da2f0e6ae833facf372b7c68bea8673390cf"
-    },
-    "build/crangestat.ado": {
-      "sha256": "4bea14ab60c83c34f3dfd8b6e8fcef8bce0ca4677784c6d193d70c6072a4d6a7"
-    },
-    "build/creghdfe.ado": {
-      "sha256": "fe2bddce04d98a5b64efb88f12be584454e101dab80a718478c949e9c86c947b"
-    },
-    "build/creghdfe_p.ado": {
-      "sha256": "63db6d509386611710606014bf77a21f5ba9494773b4db55e2ab4b39b472f008"
-    },
-    "build/creplace.ado": {
-      "sha256": "492918ccb59d18251f75c0995f81f7c9a94a85f43b2c65cb9ff3e6e1d61ece81"
-    },
-    "build/creshape.ado": {
-      "sha256": "8b53863f860d7e078972854c9ca8d5924aa69a12eb401a200c4908559a6e69dd"
-    },
-    "build/csample.ado": {
-      "sha256": "a25448a55b53401686092cdc5e45a123dc1ec9ff7ec5f0fc7c838bcf8f0700c3"
-    },
-    "build/csort.ado": {
-      "sha256": "82ada627105f066ad106a3db0fac64f31075bcc38aa77f129c83a1554b5ae82b"
-    },
-    "build/csplit.ado": {
-      "sha256": "8dd90d0f27ecd28822805a1a7da7fcf2972abc023137ecce8a17d19ab35ae84b"
-    },
-    "build/csql.ado": {
-      "sha256": "9c70ccc4b2aa70c506a743c1faec68332915ba10a3e687398955cc92560722eb"
-    },
-    "build/ctools.ado": {
-      "sha256": "0684ead2b87c5e5ef2b7511ed1ba875538b4af2ef94780dc1be797080d5140b8"
-    },
-    "build/ctsfill.ado": {
-      "sha256": "30373ca8e8ad5811ef89bc1026efc6d9b590a1da8cb8c0ffe9b0af50225af5ae"
-    },
-    "build/cwinsor.ado": {
-      "sha256": "8b8171c273bc0c0659bbc44a672745031d99452842d737eff12d27278f23491f"
-    },
-    "build/ctools_mac_arm.plugin": {
-      "sha256": "4d0a1192afdfedf24caeef486a1ee9d0ee5b24bab5677917f223fc86361a82a7"
-    },
-    "benchmarks/profiles.do": {
-      "sha256": "f928bfe429d8e2c96caa9695367da961fd68d24e0ff480381edba52196e34227"
-    },
-    "benchmarks/cfuzzyjoin.do": {
-      "sha256": "3bc9d5c3af220a9e17e28707aa8ac6df9a77b5f1401c01d514287aa4318c39b6"
-    },
-    "reference/distinct.ado": {
-      "sha256": "122a7b202a662e25e1a47f8b2bc0742b8c4c16bdaa1bb6c9a4e52c039bf22256",
-      "version_comments": [
-        "*! 1.4.3 NJC 3 September 2023        "
-      ]
-    },
-    "reference/rangejoin.ado": {
-      "sha256": "7b646bb7f9f3c93a13806666f6637f830c1706a67eb247aa2d7de86dac626111",
-      "version_comments": [
-        "*! version 1.1.3, 13apr2021, Robert Picard, robertpicard@gmail.com",
-        "*! requires -rangestat- version 1.1.0, available from SSC"
-      ]
-    },
-    "reference/rangestat.ado": {
-      "sha256": "7bde60817b53fd3897ac2c626b82086b98de7ba45e54a895b8619346c778d552",
-      "version_comments": [
-        "*! 1.1.1\t\t\t09may2017",
-        "*! 1.1.0\t\t\t16apr2017",
-        "*! 1.0.0            29mar2016 ",
-        "*! Robert Picard    picard@netbox.com",
-        "*! Nicholas J. Cox  n.j.cox@durham.ac.uk ",
-        "*! Roberto Ferrer   refp16@gmail.com"
-      ]
-    },
-    "reference/gstats.ado": {
-      "sha256": "2bff86fa8036d0fdb282c0ba1437076dc2338d648cc153d384b00ee6205e7611",
-      "version_comments": [
-        "*! version 0.5.0 11Jun2019 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! Implementation of several statistical functions and transformations"
-      ]
-    },
-    "reference/winsor2.ado": {
-      "sha256": "91bb976b40aa6769215e8a5ff66dde65d9bb8a32e4f4f380af3419f9bb855c97",
-      "version_comments": [
-        "*! Inspirit of -winsor-(NJ Cox) and -winsorizeJ-(J Caskey)",
-        "*! Lian Yujun, arlionn@163.com, 2013-12-25",
-        "*! 1.1 2014.12.16"
-      ]
-    },
-    "reference/psmatch2.ado": {
-      "sha256": "fef29e43dcb8007471a24bb3eeb43ca56bfa2d1fe8e47060275d80128f5f7de3",
-      "version_comments": [
-        "*! version 4.1.0 11jun2026 E. Leuven, B. Sianesi"
-      ]
-    },
-    "reference/binscatter.ado": {
-      "sha256": "22fdea36d927459d3b0a470a088479986040ed31c63fb1b7813f9227582d0496",
-      "version_comments": [
-        "*! version 7.02  24nov2013  Michael Stepner, stepner@mit.edu"
-      ]
-    },
-    "reference/binscatter2.ado": {
-      "sha256": "28bb98e20b745857b54f0c7632ed87c72689ee558f56a9c1ef95e46b8760447a",
-      "version_comments": [
-        "*! binscatter2, v0.91 (19jan2023), Michael Droste, mdroste@fas.harvard.edu"
-      ]
-    },
-    "reference/binsreg.ado": {
-      "sha256": "4d098c8e481ca8ca1589fcb286438ab38f733eb7d948c0bc26982d3fa4722bb7",
-      "version_comments": [
-        "*! version 1.5 19-OCT-2024 "
-      ]
-    },
-    "reference/reghdfe.ado": {
-      "sha256": "0c700ea38de4ed110d0cbb57acd3e24351a5ab68b61dd84fcb0e5bc8f02d941a",
-      "version_comments": [
-        "*! version 6.13.1 10Jan2026"
-      ]
-    },
-    "reference/fereg.ado": {
-      "sha256": "e1784549ddb8442373ec64c878f5fd439a613e87970448034c44c56741d6712e",
-      "version_comments": [
-        "*! fereg 0.6.8 OLS 22nov2026"
-      ]
-    },
-    "reference/ivreghdfe.ado": {
-      "sha256": "d1605318c15d3b7975b28a365e2176cd885fbf6b9378a60feaf97458c32d966e",
-      "version_comments": [
-        "*! ivreghdfe 1.1.4  29nov2025 (bugfix for github issue #61)",
-        "*! ivreghdfe 1.1.3  04Jan2023 (bugfix for github issue #48)",
-        "*! ivreghdfe 1.1.2  29Sep2022 (bugfix for github issue #44)",
-        "*! ivreghdfe 1.1.1  14Dec2021 (experimental -margins- support)",
-        "*! ivreghdfe 1.1.0  25Feb2021",
-        "*! ivreg2 4.1.11  22Nov2019",
-        "*! authors cfb & mes",
-        "*! see end of file for version comments"
-      ]
-    },
-    "reference/ppmlhdfe.ado": {
-      "sha256": "92888a6e4e67213c71e09a50f9ec043c0320828105b553757d6cee01ca5a0b82",
-      "version_comments": [
-        "*! version 2.3.3 02nov2025",
-        "*! Authors: Sergio Correia, Paulo Guimar\u00e3es, Thomas Zylkin",
-        "*! URL: https://github.com/sergiocorreia/ppmlhdfe"
-      ]
-    },
-    "reference/feppml.ado": {
-      "sha256": "51ae09c71cfe4781447536aab9b12eed9f010f2d5ef187469b2687c6936da739",
-      "version_comments": [
-        "*! version 0.6.8 22nov2026"
-      ]
-    },
-    "reference/hdfe.ado": {
-      "sha256": "de5350d61c39032cd1378b0642699ccfce80f64876b6deff6f875bd2cc31e5a6",
-      "version_comments": [
-        "*! reghdfe 3.2.9 21feb2016",
-        "*! Sergio Correia (sergio.correia@duke.edu)"
-      ]
-    },
-    "reference/cipolate.ado": {
-      "sha256": "0dcc847e88bd0b9a6c7ea1739fb371ca2de6a0c5898dba887364e10bebaeac86",
-      "version_comments": [
-        "*! NJC 1.0.0 4 July 2002 "
-      ]
-    },
-    "reference/ftools.ado": {
-      "sha256": "c7eba3272b5fcd1dfa157e65c37840a051c6e2bf327d5ee31d42df65cf330b00",
-      "version_comments": [
-        "*! version 2.50.0 09jan2026"
-      ]
-    },
-    "reference/ivreg2.ado": {
-      "sha256": "0e93b020dcd4d9b2806db9e4bb432fa0381756ec2c64dc50275957ad58ef3fb4",
-      "version_comments": [
-        "*! ivreg2 4.1.12  14aug2024",
-        "*! authors cfb & mes",
-        "*! see end of file for version comments"
-      ]
-    },
-    "reference/geonear.ado": {
-      "sha256": "70aa47f8d5ba1833a6920a07a257242d0acfb720a213cd92f0a27a19dce53990",
-      "version_comments": [
-        "*! version 2.0.3  04sep2019 Robert Picard, robertpicard@gmail.com"
-      ]
-    },
-    "reference/geodist.ado": {
-      "sha256": "8e7fb2c90692c3b49ee21489331853cd631537e64019f1d5ef92957cdb03c402",
-      "version_comments": [
-        "*! version 1.1.0  18jun2019 Robert Picard, picard@netbox.com"
-      ]
-    },
-    "reference/ineqdeco.ado": {
-      "sha256": "2ae1b0533f4420f436c8b5d98db09a0f90452ec1ecf590b241b0bff06aa5e755",
-      "version_comments": [
-        "*! 2.2.0 SPJ March 2024. Change from using -gsort- (speedup suggested Caspar Kaiser)",
-        "*! 2.1.0 SPJ Feb 2021 Add pweight so that use PVK's -rhsbsample- & svy bootstrap ",
-        "*! 2.0.2 SPJ May 2008 (fix bug arising if bygroup() and `touse' lead to no obs in a group)",
-        "*!   bug fix method provided by Austin Nichols (many thanks!)",
-        "*! 2.0.1 SPJ August 2006 (new vbles created as doubles)",
-        "*! 2.0.0 SPJ August 2006 (port to Stata 8.2; additional saved results), ",
-        "*!   with initial code rewriting contribution from Nick Cox (many thanks!)",
-        "*! version 1.6 April 2001 (made compatible with Stata 7; SSC)",
-        "*! version 1.0.1 Stephen P. Jenkins, April 1998   STB-48 sg104",
-        "*! Inequality indices, with optional decomposition by population subgroups"
-      ]
-    },
-    "reference/ineqdec0.ado": {
-      "sha256": "50e5941b3ceed329ac818de03297a5792f6b3e725423db928951c320008461f7",
-      "version_comments": [
-        "*! 2.2.0 SPJ March 2024. Change from using -gsort- (speedup suggested Caspar Kaiser)",
-        "*! 2.1.0 SPJ Feb 2021 Add pweight so that use PVK's -rhsbsample- & svy bootstrap ",
-        "*! 2.0.2 SPJ May 2008 (fix bug arising if bygroup() and `touse' lead to no obs in a group)",
-        "*!   bug fix method provided by Austin Nichols (many thanks!)",
-        "*! 2.0.1 SPJ August 2006 (new vbles created as doubles)",
-        "*! 2.0.0 SPJ August 2006 (port to Stata 8.2; additional saved results), ",
-        "*!   with initial code rewriting contribution from Nick Cox (many thanks!)",
-        "*! version 1.6 April 2001 (made compatible with Stata 7; SSC)",
-        "*! version 1.0.1 Stephen P. Jenkins, April 1998   STB-48 sg104",
-        "*! Inequality indices, with optional decomposition by population subgroups"
-      ]
-    },
-    "reference/hashsort.ado": {
-      "sha256": "fd0560f278e88f09d8a22ca60b292646b5d0c8bb6cddce12568da4bbd5a21ec8",
-      "version_comments": [
-        "*! version 1.0.1 23Jan2019 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! Hash-based implementation of -sort- and -gsort- using C-plugins"
-      ]
-    },
-    "reference/fmerge.ado": {
-      "sha256": "1c2d18a8d72a12f68a7f743fb14c7a8186ece35ae05b0f75093ebc0133bcd697",
-      "version_comments": [
-        "*! version 2.10.0 3apr2017"
-      ]
-    },
-    "reference/join.ado": {
-      "sha256": "34a6141b43e66a25982f9514bdb8721a167091508a525114449db1648da3b18a",
-      "version_comments": [
-        "*! version 2.48.0 29mar2021"
-      ]
-    },
-    "reference/fcollapse.ado": {
-      "sha256": "bec0014c804a413e40451d1a83e5faee7766dd442d812fe9549b2f8f878a2004",
-      "version_comments": [
-        "*! version 2.49.0 06may2022"
-      ]
-    },
-    "reference/fegen.ado": {
-      "sha256": "c5d1638f193b142e9c7529b3f36fcf53486d68689b320d21ff7e8cdd93c50e25",
-      "version_comments": [
-        "*! version 2.9.0 28mar2017"
-      ]
-    },
-    "reference/gcollapse.ado": {
-      "sha256": "a9b9c3f4a93a9394d7977be7a95cab21d3bcf22a3d83c1d5050a1bcce3abb8b7",
-      "version_comments": [
-        "*! version 1.3.1 03Nov2021 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! -collapse- implementation using C for faster processing"
-      ]
-    },
-    "reference/gegen.ado": {
-      "sha256": "890f27222b837552480a799a6c7d6e89d6172ae33a0a0293e9987d0215c8b644",
-      "version_comments": [
-        "*! implementation -egen- using C for faster processing"
-      ]
-    },
-    "reference/greshape.ado": {
-      "sha256": "8480237715a6b6433b983acaacffe873b9cf39c5059ca3029df7511d57ce9702",
-      "version_comments": [
-        "*! version 0.5.0 26Jan2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! Fast implementation of reshape using C plugins"
-      ]
-    },
-    "reference/fastreshape.ado": {
-      "sha256": "e4cb9a4d9a5a9cecfc8fa177072eb79a52cb027f8d01135e80ea70ee12f73277",
-      "version_comments": []
-    },
-    "reference/gdistinct.ado": {
-      "sha256": "c79d77b4dfaab72da80cb354ecfc69959ac7dca871c72f5086e980f494904113",
-      "version_comments": [
-        "*! version 1.0.1 23Jan2019 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! -distinct- implementation using C for faster processing"
-      ]
-    },
-    "reference/gregress.ado": {
-      "sha256": "fc4ecbd5bfb703616c8e579827f113c60c13ddbfeff67f4bbd4c71a10776711a",
-      "version_comments": [
-        "*! version 0.2.1 14Apr2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! Estimate linear regression via OLS by group and with HDFE"
-      ]
-    },
-    "reference/givregress.ado": {
-      "sha256": "46ac72ad1d2d4be5c8962421429d149a75e9459dde47eacb6cdc105781d1c1ef",
-      "version_comments": [
-        "*! version 0.1.1 14Apr2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! Estimate IV regression via 2SLS by group and with HDFE"
-      ]
-    },
-    "reference/gpoisson.ado": {
-      "sha256": "29e4bf63ee9e37958afa3e1e3b5f5abc5f7eb7a92733df7289cfc505e7e58b7f",
-      "version_comments": [
-        "*! version 0.2.1 14Apr2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
-        "*! Estimate poisson regression via IRLS by group and with HDFE"
-      ]
-    },
-    "reference/pq.ado": {
-      "sha256": "cef740d1a1a1a740d5b2ccdd95885499921045f84aedbf73041bf328af2607fa",
-      "version_comments": [
-        "*! pq - read/write parquet files with stata",
-        "*! Version 4.0.5 - Fix note text round-trip: no stray quotes in notes restored by `pq use`",
-        "*!         4.0.4 - Write strings as large_string (not string_view) for R arrow compatibility",
-        "*!         4.0.3 - Fix memory spike issues on hive partitions and subset loads",
-        "*! \t\t   4.0.2 - Allow limit core usage with pq set_threads",
-        "*!         4.0.1 - Add Stata metadata round-tripping (variable/value labels, notes, formats,",
-        "*!                 characteristics) through `pq save`/`pq use`. Faster `pq use`: batched variable",
-        "*!                 allocation cuts load time up to ~4x on large files and ~7x on wide files",
-        "*!                 (see benchmarks.md).  Add metadata roundtrip of stata types.",
-        "*!         3.0.9 - Add safe_int64 option: error (naming columns) when Int64/UInt64 values exceed"
-      ]
-    },
-    "reference/reclink.ado": {
-      "sha256": "15056a5b2b3d7ea3264509b35e78c61d3591adbb5e7a0ac199c783ce12a4009f",
-      "version_comments": [
-        "*! v 1.7 14-Jan-2010 M. Blasnik:  Record Linkage",
-        "*! 1.7 fixes typo in winkler adjustment to bigram calculation that prevented the adjustment",
-        "*! 1.6 fixes file paths with spaces -- encloses all file references in double quotes",
-        "*! 1.5 fixes bug introduced in second release and orblock none bug"
-      ]
-    },
-    "reference/matchit.ado": {
-      "sha256": "b3cd7ad3bb549d86e459fd11e5ba7e527ad60b416e641cd48d9eb4cc3374c79c",
-      "version_comments": [
-        "*! 1.5.2 J.D. Raffo May 2020"
-      ]
-    },
-    "reference/freqindex.ado": {
-      "sha256": "f805a0a06c34bea2209f8bbb8adbfc2e6a685b9fff48e3406030ed25e82d5427",
-      "version_comments": [
-        "*! 1.3.1 J.D. Raffo April 2019"
-      ]
-    },
-    "reference/strgroup.ado": {
-      "sha256": "3e9aebdd93a8d7c81e6493c9b0f8a8fe3339e3dc5841ef43c5b20080ed3101ea",
-      "version_comments": [
-        "*! strgroup 1.0.4 17dec2021 by Julian Reif"
-      ]
-    },
-    "reference/pq.plugin": {
-      "sha256": "577a7fcca145296acc431c8b46f52cfcfdf05918f9cf5a485e643cb3a5865464"
-    },
-    "reference/strgroup.unix.plugin": {
-      "sha256": "5211cb99e23c11a58a0397fda6fef79e509da08fd76373d4c436205c749d9bb0"
-    },
-    "reference/gtools_macosx_v3.plugin": {
-      "sha256": "45f4d5599c0f85158da5b263f92e4c1328b95979e4ecd00ef161d0d5e8e3d5c1"
-    },
-    "build-dependency/libomp.a": {
-      "sha256": "08f274d839cf5d91f7406bbfc9a3c250c59377039952d86798ff30e93731821b"
-    },
-    "Makefile": {
-      "sha256": "15421f6947a45a279b40fa0419e988c9a00640cc414b7ad049ebaed95d7b897f"
-    },
-    "scripts/build.mk": {
-      "sha256": "698509d8331da9094fe529e67b1df44ad277fcc54543d59c4068575d63814fb4"
-    }
+  "comparisons_not_measured": {
+    "xhdfe": "the reference command was not installed",
+    "xhdfe_1fe": "the reference command was not installed",
+    "xhdfe_3fe": "the reference command was not installed",
+    "xhdfe_4fe": "the reference command was not installed",
+    "xhdfe_5fe": "the reference command was not installed",
+    "xhdfe_cluster": "the reference command was not installed",
+    "xhdfe_aw": "the reference command was not installed"
   },
-  "sessions": {
-    "1000000": {
-      "wall_seconds": 267.0
-    },
-    "10000000": {
-      "wall_seconds": 1827.0
-    },
-    "25000000": {
-      "wall_seconds": 2436.0
-    }
-  },
-  "comparisons_not_measured": {},
   "command_runs": {
     "export": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -535,9 +78,11 @@
       ]
     },
     "export_excel": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -550,9 +95,11 @@
       ]
     },
     "export_spss": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -566,9 +113,11 @@
       ]
     },
     "export_sasxport8": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -582,9 +131,11 @@
       ]
     },
     "export_dbase": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -598,9 +149,11 @@
       ]
     },
     "export_pq": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -615,9 +168,11 @@
       ]
     },
     "import": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -632,9 +187,11 @@
       ]
     },
     "import_excel": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -647,9 +204,11 @@
       ]
     },
     "import_spss": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -663,9 +222,11 @@
       ]
     },
     "import_sas": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -679,9 +240,11 @@
       ]
     },
     "import_sasxport8": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -695,9 +258,11 @@
       ]
     },
     "import_dbase": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -711,9 +276,11 @@
       ]
     },
     "import_parquet": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -728,9 +295,11 @@
       ]
     },
     "import_pq": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -745,9 +314,11 @@
       ]
     },
     "sort": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -762,9 +333,11 @@
       ]
     },
     "sort_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -779,9 +352,11 @@
       ]
     },
     "merge": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -796,9 +371,11 @@
       ]
     },
     "merge_11": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -813,9 +390,11 @@
       ]
     },
     "join": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -830,9 +409,11 @@
       ]
     },
     "joinby": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -847,9 +428,11 @@
       ]
     },
     "reshape_wide": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -864,9 +447,11 @@
       ]
     },
     "reshape_long": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -881,9 +466,11 @@
       ]
     },
     "greshape_wide": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -898,9 +485,11 @@
       ]
     },
     "greshape_long": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -915,9 +504,11 @@
       ]
     },
     "fastreshape_wide": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -932,9 +523,11 @@
       ]
     },
     "fastreshape_long": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -949,9 +542,11 @@
       ]
     },
     "collapse_mean": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -966,9 +561,11 @@
       ]
     },
     "collapse_stats": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -983,9 +580,11 @@
       ]
     },
     "collapse_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1000,9 +599,11 @@
       ]
     },
     "collapse_w": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1017,9 +618,11 @@
       ]
     },
     "gcollapse_mean": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1034,9 +637,11 @@
       ]
     },
     "gcollapse_stats": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1051,9 +656,11 @@
       ]
     },
     "gcollapse_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1068,9 +675,11 @@
       ]
     },
     "gcollapse_w": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1085,9 +694,11 @@
       ]
     },
     "fcollapse_mean": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1102,9 +713,11 @@
       ]
     },
     "fcollapse_stats": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1119,9 +732,11 @@
       ]
     },
     "fcollapse_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1136,9 +751,11 @@
       ]
     },
     "fcollapse_w": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1153,9 +770,11 @@
       ]
     },
     "egen_mean": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1170,9 +789,11 @@
       ]
     },
     "egen_tag": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1187,9 +808,11 @@
       ]
     },
     "egen_group": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1204,9 +827,11 @@
       ]
     },
     "egen_median": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1221,9 +846,11 @@
       ]
     },
     "gegen_mean": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1238,9 +865,11 @@
       ]
     },
     "gegen_tag": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1255,9 +884,11 @@
       ]
     },
     "gegen_group": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1272,9 +903,11 @@
       ]
     },
     "gegen_median": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1289,9 +922,11 @@
       ]
     },
     "sample": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1306,9 +941,11 @@
       ]
     },
     "bsample": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1323,9 +960,11 @@
       ]
     },
     "encode": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1340,9 +979,11 @@
       ]
     },
     "decode": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1357,9 +998,11 @@
       ]
     },
     "destring": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1374,9 +1017,11 @@
       ]
     },
     "replace": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1391,9 +1036,11 @@
       ]
     },
     "replace_if": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1408,9 +1055,11 @@
       ]
     },
     "replace_float": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1425,9 +1074,11 @@
       ]
     },
     "replace_int": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1442,9 +1093,11 @@
       ]
     },
     "replace_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1459,9 +1112,11 @@
       ]
     },
     "distinct": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1476,9 +1131,11 @@
       ]
     },
     "gdistinct": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1493,9 +1150,11 @@
       ]
     },
     "ineqdeco": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1510,9 +1169,11 @@
       ]
     },
     "ineqdec0": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1527,9 +1188,11 @@
       ]
     },
     "ipolate": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1544,9 +1207,11 @@
       ]
     },
     "cipolate": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1561,9 +1226,11 @@
       ]
     },
     "tsfill": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1578,9 +1245,11 @@
       ]
     },
     "tsfill_full": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1595,9 +1264,11 @@
       ]
     },
     "tsfill_ts": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1612,9 +1283,11 @@
       ]
     },
     "split": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1629,9 +1302,11 @@
       ]
     },
     "rangejoin": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1646,9 +1321,11 @@
       ]
     },
     "rangejoin_wide": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1662,9 +1339,11 @@
       ]
     },
     "geonear": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1678,9 +1357,11 @@
       ]
     },
     "geodist": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1695,9 +1376,11 @@
       ]
     },
     "winsor": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1712,9 +1395,11 @@
       ]
     },
     "winsor2": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1729,9 +1414,11 @@
       ]
     },
     "rangestat": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1746,9 +1433,11 @@
       ]
     },
     "rangestat_stats": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1763,9 +1452,11 @@
       ]
     },
     "rangestat_x": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1779,9 +1470,11 @@
       ]
     },
     "binscatter": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1796,9 +1489,11 @@
       ]
     },
     "binscatter_controls": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1813,9 +1508,11 @@
       ]
     },
     "binscatter2": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1830,9 +1527,11 @@
       ]
     },
     "binscatter2_controls": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1847,9 +1546,11 @@
       ]
     },
     "binscatter2_absorb": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1864,9 +1565,11 @@
       ]
     },
     "binscatter2_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1881,9 +1584,11 @@
       ]
     },
     "binscatter2_4fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1898,9 +1603,11 @@
       ]
     },
     "binscatter2_5fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1915,9 +1622,11 @@
       ]
     },
     "binsreg": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1932,9 +1641,11 @@
       ]
     },
     "binsreg_absorb": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1949,9 +1660,11 @@
       ]
     },
     "binsreg_controls": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1966,9 +1679,11 @@
       ]
     },
     "binsreg_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -1983,9 +1698,11 @@
       ]
     },
     "binsreg_4fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2000,9 +1717,11 @@
       ]
     },
     "binsreg_5fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2017,9 +1736,11 @@
       ]
     },
     "reghdfe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2034,9 +1755,11 @@
       ]
     },
     "reghdfe_1fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2051,9 +1774,11 @@
       ]
     },
     "reghdfe_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2068,9 +1793,11 @@
       ]
     },
     "reghdfe_4fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2085,9 +1812,11 @@
       ]
     },
     "reghdfe_5fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2102,9 +1831,11 @@
       ]
     },
     "reghdfe_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2119,9 +1850,11 @@
       ]
     },
     "reghdfe_aw": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2136,9 +1869,11 @@
       ]
     },
     "fereg": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2153,9 +1888,11 @@
       ]
     },
     "fereg_1fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2170,9 +1907,11 @@
       ]
     },
     "fereg_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2187,9 +1926,11 @@
       ]
     },
     "fereg_4fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2204,9 +1945,11 @@
       ]
     },
     "fereg_5fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2221,9 +1964,11 @@
       ]
     },
     "fereg_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2238,9 +1983,11 @@
       ]
     },
     "fereg_aw": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2255,9 +2002,11 @@
       ]
     },
     "ivreghdfe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2272,9 +2021,11 @@
       ]
     },
     "ivreghdfe_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2289,9 +2040,11 @@
       ]
     },
     "ivreghdfe_4fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2306,9 +2059,11 @@
       ]
     },
     "ivreghdfe_5fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2323,9 +2078,11 @@
       ]
     },
     "ivreghdfe_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2340,9 +2097,11 @@
       ]
     },
     "ppmlhdfe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2356,9 +2115,11 @@
       ]
     },
     "ppmlhdfe_1fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2372,9 +2133,11 @@
       ]
     },
     "ppmlhdfe_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2388,9 +2151,11 @@
       ]
     },
     "ppmlhdfe_4fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2404,9 +2169,11 @@
       ]
     },
     "ppmlhdfe_5fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2420,9 +2187,11 @@
       ]
     },
     "ppmlhdfe_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2436,9 +2205,11 @@
       ]
     },
     "feppml": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2453,9 +2224,11 @@
       ]
     },
     "feppml_1fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2470,9 +2243,11 @@
       ]
     },
     "feppml_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2487,9 +2262,11 @@
       ]
     },
     "feppml_4fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2504,9 +2281,11 @@
       ]
     },
     "feppml_5fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2521,9 +2300,11 @@
       ]
     },
     "feppml_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2538,9 +2319,11 @@
       ]
     },
     "hdfe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2555,9 +2338,11 @@
       ]
     },
     "hdfe_1fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2572,9 +2357,11 @@
       ]
     },
     "hdfe_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2589,9 +2376,11 @@
       ]
     },
     "hdfe_many": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2606,9 +2395,11 @@
       ]
     },
     "psmatch2": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2623,9 +2414,11 @@
       ]
     },
     "psmatch2_nn5": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2639,9 +2432,11 @@
       ]
     },
     "psmatch2_probit": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2655,9 +2450,11 @@
       ]
     },
     "psmatch2_ate": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2671,9 +2468,11 @@
       ]
     },
     "qreg": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-03",
+      "release": "1.5.2",
+      "plugin_protocol": 6,
       "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
       "uncommitted_changes": true,
       "plugin": {
@@ -2687,9 +2486,11 @@
       ]
     },
     "append": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2704,9 +2505,11 @@
       ]
     },
     "append_many": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2721,9 +2524,11 @@
       ]
     },
     "append_wide": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2737,9 +2542,11 @@
       ]
     },
     "append_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2753,9 +2560,11 @@
       ]
     },
     "generate": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2770,9 +2579,11 @@
       ]
     },
     "generate_if": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2787,9 +2598,11 @@
       ]
     },
     "generate_float": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2804,9 +2617,11 @@
       ]
     },
     "generate_fn": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2821,9 +2636,11 @@
       ]
     },
     "generate_lag": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2838,9 +2655,11 @@
       ]
     },
     "generate_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2855,9 +2674,11 @@
       ]
     },
     "generate_random": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2872,9 +2693,11 @@
       ]
     },
     "statsby": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2889,9 +2712,11 @@
       ]
     },
     "statsby_sum": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2906,9 +2731,11 @@
       ]
     },
     "statsby_many": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2921,9 +2748,11 @@
       ]
     },
     "statsby_generic": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -2938,9 +2767,11 @@
       ]
     },
     "regress": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
       "uncommitted_changes": false,
       "plugin": {
@@ -2955,9 +2786,11 @@
       ]
     },
     "regress_robust": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
       "uncommitted_changes": false,
       "plugin": {
@@ -2972,9 +2805,11 @@
       ]
     },
     "regress_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
       "uncommitted_changes": false,
       "plugin": {
@@ -2989,9 +2824,11 @@
       ]
     },
     "regress_fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
       "uncommitted_changes": false,
       "plugin": {
@@ -3006,9 +2843,11 @@
       ]
     },
     "areg": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
       "uncommitted_changes": false,
       "plugin": {
@@ -3023,9 +2862,11 @@
       ]
     },
     "areg_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
       "uncommitted_changes": false,
       "plugin": {
@@ -3040,9 +2881,11 @@
       ]
     },
     "logit": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -3057,9 +2900,11 @@
       ]
     },
     "logit_robust": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -3074,9 +2919,11 @@
       ]
     },
     "logit_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -3091,9 +2938,11 @@
       ]
     },
     "logit_fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -3108,9 +2957,11 @@
       ]
     },
     "probit": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -3125,9 +2976,11 @@
       ]
     },
     "probit_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
       "date": "2026-12-22",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
       "repetitions": 2,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
       "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
       "uncommitted_changes": true,
       "plugin": {
@@ -3140,9 +2993,50 @@
         10000000,
         25000000
       ]
+    },
+    "summarize": {
+      "date": "2026-12-23",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "a102e95fccc93ea00a19fb1acde628fd57c8fde7",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "0e230851740ef2739720a829aa65c5d5dc81024dcd24f04cbd8af2b4659686ac"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "summarize_detail": {
+      "date": "2026-12-23",
+      "release": "1.7.0",
+      "plugin_protocol": 8,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "a102e95fccc93ea00a19fb1acde628fd57c8fde7",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "0e230851740ef2739720a829aa65c5d5dc81024dcd24f04cbd8af2b4659686ac"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
     }
   },
   "fuzzy_join": {
+    "date": "2026-12-03",
+    "release": "1.5.2",
+    "plugin_protocol": 6,
     "observations": [
       1000,
       2000,
@@ -3284,10 +3178,10 @@
   },
   "result_files": {
     "timings.csv": {
-      "sha256": "abdf89e969186f47b8245892f5a2a7d6600658ba37bde1886faf127214ec1da0"
+      "sha256": "c15d7afc5bdf33fbdba622660e5bcf7d27848cb9a1a86053b193b2285acb99be"
     },
     "results.md": {
-      "sha256": "027de51fc41071880b6079dcaa06549ab4d143560609bb5af3aa8eaa5dc4878e"
+      "sha256": "8e66ff497ed0b0df9d848c7ff8dabedd24a9d26370d450935cbec820e293dddd"
     }
   }
 }

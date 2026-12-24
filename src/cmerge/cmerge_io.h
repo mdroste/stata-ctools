@@ -35,6 +35,7 @@ typedef struct {
      * keep the using data's own order. perm[r] is the using row of sorted
      * row r, NULL when the using data were already in key order. */
     perm_idx_t *perm;
+    int keys_unsorted;  /* the keys are still in the using data's own order */
 } cmerge_using_cache_t;
 
 /* External reference to global cache (defined in cmerge_impl.c) */

@@ -107,10 +107,10 @@ once (see {help csql##install:Installing DuckDB}).
 {pstd}
 A query can read the data in memory, Stata datasets on disk, and Parquet, CSV
 and JSON files, singly or many at a time, and join them. DuckDB reads only the
-columns and row groups a query needs, runs on all cores, and moves
-aggregations, joins and sorts that do not fit in memory to disk. Files much
-larger than memory can therefore be filtered, aggregated and joined, and only
-the result, which must fit, is loaded into Stata.
+columns and row groups a query needs, runs on several threads (see
+{opt threads()}), and moves aggregations, joins and sorts that do not fit in
+memory to disk. Files much larger than memory can therefore be filtered,
+aggregated and joined, and only the result, which must fit, is loaded into Stata.
 
 {pstd}
 The rows of the last statement are listed in the Results window (the first
@@ -192,8 +192,8 @@ and leaves the data in memory as they were.
 {phang}
 {cmd:frame(}{it:name} [{cmd:, replace}]{cmd:)} loads the rows into a new
 frame {it:name}. {opt replace} allows the data in an existing frame to be
-replaced, including the current frame if you name it. Requires Stata 16 or
-later.
+replaced, including the current frame if you name it. {opt frame()} cannot be
+combined with {opt clear}. Requires Stata 16 or later.
 
 {phang}
 {opt generate} stores the rows in the data in memory: the last statement
@@ -212,12 +212,12 @@ DuckDB again.
 
 {phang}
 {opt scalar(names)} stores the first row's values in scalars, starting
-with the first column. Each requested column must be numeric. If there
-are no rows, the scalars are missing.
+with the first column. Each requested column must be numeric and among the
+first 500. If there are no rows, the scalars are missing.
 
 {phang}
 {opt local(names)} stores the values of the first row in local macros of the
-caller, as text (numbers with every digit they need).
+caller, as text (numbers with every digit they need), for up to 500 columns.
 
 {pmore}
 For a nonempty result, {cmd:csql} checks the number of names in
@@ -231,7 +231,7 @@ alone or {cmd:local(a b)} for both values as text.
 {phang}
 {opt matrix(name)} stores the rows in matrix {it:name}, with the columns'
 names; the columns must be numbers, and a matrix holds at most
-{cmd:c(max_matdim)} rows.
+{cmd:c(max_matdim)} rows and columns. A result without rows is error 2000.
 
 {phang}
 {opt explain} runs the last statement under {cmd:EXPLAIN ANALYZE} and lists
@@ -240,9 +240,11 @@ its plan, with the rows and time of each step, instead of its rows.
 {phang}
 {cmd:saving(}{it:filename} [{cmd:,} {it:saveopts}]{cmd:)} saves the rows to
 {it:filename}. The extension sets the format: {cmd:.dta} (or none),
-{cmd:.parquet}, {cmd:.csv} or {cmd:.json}. {opt replace} allows an existing
+{cmd:.parquet} or {cmd:.parq}, {cmd:.csv} or {cmd:.csv.gz} (compressed), and
+{cmd:.json}, {cmd:.jsonl} or {cmd:.ndjson}. {opt replace} allows an existing
 file to be overwritten. With {opt clear} as well, the saved .dta file is then
-loaded; {opt clear} cannot be combined with the other formats. A .dta or
+loaded. {opt clear}, {opt frame()}, {opt scalar()} and {opt local()} cannot be
+combined with the other formats or with {opt partition()}. A .dta or
 Parquet file gets the description of the result (see
 {help csql##labels:Labels and formats}).
 
@@ -250,10 +252,14 @@ Parquet file gets the description of the result (see
 {opt partition(names)} writes a folder, named by {it:filename} without its
 extension, of files in Hive's layout, one per combination of values of the
 columns {it:names}: {cmd:saving(sales.parquet, partition(year))} writes
-{cmd:sales/year=2020/data_0.parquet} and so on. The partition columns are in
+{cmd:sales/year=2020/data_0.parquet} and so on. {helpb compress} the data first: a
+{cmd:float} {cmd:year} gives {cmd:year=2020.0}. The partition columns are in
 the folder names, not in the files; {cmd:read_parquet('sales/*/*.parquet',}
-{cmd:hive_partitioning = true)} reads them back. {opt replace} allows files to
-be overwritten. {opt compression(name)} sets the compression of Parquet, CSV
+{cmd:hive_partitioning = true)} reads them back. {opt replace} overwrites the files
+of the values in the result. {bf:Files of other values from an earlier run stay in}
+{bf:the folder}, and a pattern that reads the folder returns them too: delete the
+folder first when the set of values can change. Without {opt replace}, the folder
+must be new or empty. {opt compression(name)} sets the compression of Parquet, CSV
 and JSON files (DuckDB's default otherwise), and {opt rowgroupsize(#)} the
 rows per Parquet row group (DuckDB rounds small sizes up to 2,048 rows).
 
@@ -273,8 +279,8 @@ milliseconds, months, ... since 1960) instead of SQL {cmd:DATE} and
 {cmd:TIMESTAMP} values.
 
 {phang}
-{opt strl(#)} stores string columns with values longer than {it:#} bytes as
-strL. Columns up to 2,045 bytes otherwise become {cmd:str}{it:#}, the
+{opt strl(#)} stores string columns with values longer than {it:#} bytes, from 1
+to 2045, as strL. Columns up to 2,045 bytes otherwise become {cmd:str}{it:#}, the
 smallest that holds their longest value.
 
 {dlgtab:Engine}
@@ -304,13 +310,20 @@ folder ({cmd:c(tmpdir)}), which {cmd:csql, close} removes.
 {phang}
 {opt threads(#)} sets the maximum number of threads for this call.
 The default is the {help ctools##threads:ctools setting}.
-When the data read from Stata contain strL variables, DuckDB uses one
-thread so that strL reads and query errors return safely to Stata.
+If any variable in memory is a strL, DuckDB uses one thread for every query, even
+one that reads only files. To use more, drop the strL variables, or query from an
+empty dataset. strL variables in .dta files and in other frames do not limit the
+query.
 
 {pstd}
 Text must be valid UTF-8. An invalid string causes an error naming its
-variable; it is never silently converted to an empty value. Fractional
-daily dates require {opt nodatetime} to preserve their numeric values.
+variable; it is never silently converted to an empty value. Strings and labels
+of {cmd:.dta} files in formats 113 to 117 (Stata 13 and older, and
+{helpb saveold}) that are not valid UTF-8 are read as Windows-1252 (Latin-1) and
+converted. A damaged {cmd:.dta} file causes error 610. A fractional
+{cmd:%td}, {cmd:%tm}, {cmd:%tq}, {cmd:%th} or {cmd:%tw} value, or a date outside the
+range of SQL dates, stops the query: {opt nodatetime} reads such variables as
+numbers.
 For partitioned .dta output, at most 16 partition columns are supported;
 uppercase letters and filesystem-sensitive bytes in folder values are
 percent-encoded to keep distinct values distinct on Windows.
@@ -357,6 +370,7 @@ Remarks are presented under the following headings:
 {phang2}{help csql##types:Types}{p_end}
 {phang2}{help csql##labels:Labels and formats}{p_end}
 {phang2}{help csql##large:Data larger than memory}{p_end}
+{phang2}{help csql##functions:Stata functions in SQL}{p_end}
 {phang2}{help csql##sql:Writing SQL in Stata}{p_end}
 
 {marker tables}{...}
@@ -416,6 +430,7 @@ with {cmd:CREATE SECRET}. Calls after the first start in milliseconds.
 Template. Supply {cmd:firms.parquet} with an {cmd:industry} column. Start
 with an unused table name {cmd:firms}. The last command ends the DuckDB
 session and discards all its temporary tables and settings.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, query("CREATE TEMP TABLE firms AS FROM 'firms.parquet'")}{p_end}
 {phang2}{cmd:. csql, query("SELECT industry, count(*) FROM firms GROUP BY ALL")}{p_end}
 {phang2}{cmd:. csql, close}{p_end}
@@ -423,7 +438,14 @@ session and discards all its temporary tables and settings.{p_end}
 {pstd}
 {cmd:stata}, {cmd:stata_n} and {cmd:data} always mean the data of the call
 that reads them: a view made of {cmd:stata} in one call reads the data in
-memory of each later call. Nothing of the data in memory or of a .dta file is
+memory of each later call. This holds beside a table so named in
+{opt database()}, the session or an attached database: write that one with its
+database, as in {cmd:work.data} ({cmd:memory.data} for one of the session),
+also to drop it or to insert into it. A call whose SQL does not use the name
+alone leaves it to the table, for views of the database that read it; in other
+calls such views read the data of the call, and a note says so. Your own
+temporary table or view with one of these names keeps it, also with a note.
+Nothing of the data in memory or of a .dta file is
 kept between calls (copy them into a table to keep them). Tables kept in the
 session hold memory until they are dropped or the session ends; past
 {opt memory()}, DuckDB moves them to {opt tempdir()}. If a query fails,
@@ -445,6 +467,7 @@ functions, joins, filters or aggregates, in any order.
 Moving average template. Load one observation per {cmd:firm} and {cmd:year}
 with numeric {cmd:wage}. The new variable {cmd:ma3} averages wages over the
 current and up to two preceding observations within each firm.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, query("SELECT _n, avg(wage) OVER (PARTITION BY firm ORDER BY year ROWS 2 PRECEDING) AS ma3 FROM stata_n") generate}{p_end}
 
 {pstd}
@@ -452,6 +475,7 @@ Price template. Load {cmd:ticker} and {cmd:date}. Supply
 {cmd:prices.parquet} with one {cmd:price} per {cmd:ticker} and {cmd:date}.
 For each ticker, the new variable {cmd:price} takes the price from the
 latest record on or before the observation date.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, query("SELECT s._n, p.price FROM stata_n s ASOF JOIN 'prices.parquet' p ON s.ticker = p.ticker AND s.date >= p.date") generate}{p_end}
 
 {pstd}
@@ -494,6 +518,7 @@ query can join the data in memory with other frames.
 Template. The current frame must contain {cmd:firm_id} and a second
 frame named {cmd:firms} must contain {cmd:firm_id} and {cmd:industry}.
 The query creates a new frame named {cmd:merged}.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, query("SELECT s.*, f.industry FROM stata s JOIN frames.firms f USING (firm_id)") frame(merged)}{p_end}
 
 {pstd}
@@ -628,6 +653,7 @@ contexts, or {cmd:order}, must be quoted, {cmd:"foreign"}, and the SQL then
 goes within compound quotes. This example assumes {cmd:foreign} and
 numeric {cmd:price} are in memory, as in {cmd:sysuse auto}.
 
+{* template}{...}
 {phang2}{cmd:. csql, query(`"SELECT "foreign", avg(price) FROM stata GROUP BY "foreign""')}{p_end}
 
 {pstd}
@@ -746,27 +772,33 @@ Commands with {opt clear} replace the data in memory.{p_end}
 
 {pstd}Aggregate {cmd:transactions.parquet} with columns {cmd:firm_id},
 {cmd:year} and numeric {cmd:sales}.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql using "transactions.parquet", query("SELECT firm_id, year, SUM(sales) AS sales FROM data GROUP BY firm_id, year") clear}{p_end}
 
 {pstd}Join {cmd:sales.parquet} to {cmd:firms.parquet}. Both need
 {cmd:firm_id}, and the latter must also contain {cmd:industry}.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, query("SELECT a.*, b.industry FROM read_parquet('sales.parquet') a JOIN read_parquet('firms.parquet') b ON a.firm_id = b.firm_id") clear}{p_end}
 
 {pstd}Load data with {cmd:firm_id} into memory and join them to
 {cmd:firms.dta} on disk, which must contain {cmd:firm_id} and {cmd:industry}.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, query("SELECT s.*, f.industry FROM stata s LEFT JOIN 'firms.dta' f USING (firm_id)") clear}{p_end}
 
 {pstd}Read a subset of {cmd:big.dta} with variables {cmd:id},
 numeric {cmd:year} and {cmd:income}.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql using "big.dta", query("SELECT id, year, income FROM data WHERE year >= 2010") clear}{p_end}
 
 {pstd}Combine CSV files with the same columns in {cmd:raw/}. This
 overwrites {cmd:all.parquet} if it exists.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, query("SELECT * FROM read_csv('raw/*.csv')") saving("all.parquet", replace)}{p_end}
 
 {pstd}Supply {cmd:firms.dta} with an {cmd:industry} variable.
 The first command creates or replaces the persistent table {cmd:firms}
 in {cmd:work.duckdb}. The second reads that table.{p_end}
+{* template}{...}
 {phang2}{cmd:. csql, database("work.duckdb") query("CREATE OR REPLACE TABLE firms AS SELECT * FROM 'firms.dta'")}{p_end}
 {phang2}{cmd:. csql, database("work.duckdb") query("SELECT industry, count(*) FROM firms GROUP BY ALL")}{p_end}
 
@@ -783,7 +815,7 @@ in {cmd:work.duckdb}. The second reads that table.{p_end}
 {synopt:{cmd:r(k)}}columns of the last statement ({opt generate} and {opt replace}: those stored, without {cmd:_n}){p_end}
 {synopt:{cmd:r(changed)}}rows changed, when the last statement changes a table{p_end}
 {synopt:{cmd:r(session)}}{cmd:csql, version}: 1 when a session is open{p_end}
-{synopt:{cmd:r(}{it:column}{cmd:)}}a result of one row: each column's value, a scalar for a number and a macro for text (not for columns named like csql's own results){p_end}
+{synopt:{cmd:r(}{it:column}{cmd:)}}a result of one row that is listed, loaded, stored or saved in one .dta file: the value of each of the first 500 columns, a scalar for a number and a macro for text (not for columns named like csql's own results){p_end}
 
 {p2col 5 20 24 2: Macros}{p_end}
 {synopt:{cmd:r(version)}}the DuckDB version{p_end}

@@ -210,5 +210,35 @@ foreach sub in dwatson durbinalt bgodfrey archlm {
     else test_fail "estat `sub'" "rc `crc' against `rrc'"
 }
 
+* margins, vce(unconditional) uses the scores
+sysuse auto, clear
+foreach s in "[pw=gear_ratio]|" "|vce(robust)" "|vce(cluster rep78)" {
+    gettoken w v : s, parse("|")
+    if "`w'" == "|" local w
+    else gettoken bar v : v, parse("|")
+    foreach c in regress cregress {
+        quietly `c' price c.mpg##i.foreign weight `w', `v'
+        capture quietly margins, dydx(mpg) at(weight = 3000) vce(unconditional)
+        local rc_`c' = _rc
+        if !_rc matrix M_`c' = r(V)
+    }
+    local ok = !`rc_regress' & !`rc_cregress'
+    if `ok' local ok = mreldif(M_cregress, M_regress) < 1e-9
+    if `ok' test_pass "margins, vce(unconditional) `s'"
+    else test_fail "margins, vce(unconditional) `s'" "rc `rc_cregress' against `rc_regress'"
+}
+
+* predict leaves r(table), as after regress; estat returns its results
+sysuse auto, clear
+quietly cregress price mpg
+matrix keep_t = r(table)
+quietly predict double xb_r
+capture matrix now_t = r(table)
+if !_rc & mreldif(now_t, keep_t) == 0 test_pass "predict leaves r(table)"
+else test_fail "predict leaves r(table)" "gone"
+quietly estat vif
+if "`r(name_1)'" == "mpg" & !missing(r(vif_1)) test_pass "estat vif returns r()"
+else test_fail "estat vif returns r()" "missing"
+
 print_summary "cregress postestimation"
 global CTOOLS_TEST_COMPLETE "checks"

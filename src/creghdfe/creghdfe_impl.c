@@ -6,7 +6,7 @@
  *
  * This file provides the main entry point that dispatches to:
  *   - creghdfe_hdfe.c: HDFE initialization, singleton detection
- *   - creghdfe_main.c: Full regression (init + partial out + OLS + VCE)
+ *   - creghdfe_impl.c: Full regression (init + partial out + OLS + VCE)
  */
 
 #include "creghdfe_impl.h"

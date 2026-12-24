@@ -1,26 +1,26 @@
 /*
  * cqreg_fn.c
  *
- * Frisch-Newton Interior Point Method for Quantile Regression
+ * Frisch-Newton interior point method for quantile regression: a primal-dual
+ * method with Mehrotra predictor-corrector steps on the dual linear program
+ * (Portnoy, S. and R. Koenker 1997, "The Gaussian Hare and the Laplacian
+ * Tortoise: Computability of Squared-error versus Absolute-error Estimators",
+ * Statistical Science 12(4): 279-300).
  *
- * Based on the algorithm from:
- *   Koenker, R. and S. Portnoy (1997). "The Gaussian Hare and the Laplacian
- *   Tortoise: Computability of Squared-error vs. Absolute-error Estimators"
- *   Statistical Science, 12(4):279-300.
- *
- * Implementation ported from:
- *   - R quantreg package (Koenker)
- *   - QuantileRegressions.jl (Julia)
- *   - pyqreg (Python/Cython)
- *
- * The algorithm solves the dual LP formulation using primal-dual interior
- * point methods with Mehrotra predictor-corrector steps.
+ * The iteration (starting point, predictor and corrector steps, step lengths)
+ * is adapted from qreg_coef() in QuantileRegressions.jl, src/InteriorPoint.jl
+ * (https://github.com/pkofod/QuantileRegressions.jl), under the BSD 3-clause
+ * license; docs/licenses/THIRD_PARTY_NOTICES has the notice. That file traces
+ * the code to lp_fnm by Daniel Morillo and Roger Koenker, translated by Paul
+ * Eilers, and records their permission for the license. The fused passes, the
+ * vector kernels, the QR retry and the crossover to a basis are ctools' own.
  */
 
 #include "cqreg_fn.h"
 #include "cqreg_linalg.h"
 #include "cqreg_blas.h"
 #include "../ctools_runtime.h"
+#include "../ctools_cancel.h"
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -31,13 +31,16 @@
 #define IPM_SMALL       1e-14     /* Small number for numerical stability */
 #define IPM_TOL_DEFAULT 1e-12     /* Default convergence tolerance for gap */
 
+/* The restart of a fit that stalled; see cqreg_fn_solve */
+#define IPM_RESTART_SHIFT 0.1     /* Added to every starting slack z and w */
+#define IPM_RESTART_BETA  0.99    /* Step size damping factor */
+
 /* SIMD support for ARM NEON and x86 SSE/AVX */
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #define CQREG_USE_NEON 1
 #elif defined(__SSE2__)
 #include <emmintrin.h>
-#define CQREG_USE_SSE2 1
 #endif
 
 /* Timing instrumentation for performance analysis */
@@ -663,7 +666,7 @@ static void compute_step_lengths_fused(ST_double *fp_out, ST_double *fd_out,
                                        const ST_double *CQREG_RESTRICT ds,
                                        const ST_double *CQREG_RESTRICT dz,
                                        const ST_double *CQREG_RESTRICT dw,
-                                       ST_int N)
+                                       ST_double damping, ST_int N)
 {
     (void)ds;  /* ds = -dx, so we don't need to read it */
 
@@ -784,8 +787,8 @@ static void compute_step_lengths_fused(ST_double *fp_out, ST_double *fd_out,
     }
 
     /* Apply damping and cap at 1 */
-    *fp_out = (IPM_BETA * fp_min > 1.0) ? 1.0 : IPM_BETA * fp_min;
-    *fd_out = (IPM_BETA * fd_min > 1.0) ? 1.0 : IPM_BETA * fd_min;
+    *fp_out = (damping * fp_min > 1.0) ? 1.0 : damping * fp_min;
+    *fd_out = (damping * fd_min > 1.0) ? 1.0 : damping * fd_min;
 }
 
 /* Weighted Householder QR avoids squaring the condition number when the
@@ -1062,7 +1065,7 @@ done:
  * Solves: min_beta  sum_i rho_tau(y_i - x_i'beta)
  * where rho_tau(u) = u*(tau - I(u<0)) is the check function
  *
- * This implementation follows the Julia QuantileRegressions.jl code exactly.
+ * The iteration follows QuantileRegressions.jl (see the top of this file).
  *
  * Parameters:
  *   ipm   - Pre-allocated IPM state (provides workspace arrays)
@@ -1435,18 +1438,22 @@ static ST_double fuse_update(const fuse_plan *fp, ST_double step_p, ST_double st
 
 #endif /* CQREG_FUSED */
 
+/* use_qr solves the weighted least-squares steps by QR instead of the normal
+ * equations; restart takes the start and steps described at cqreg_fn_solve. */
 static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
                        const ST_double *Y,
                        const ST_double *X,
                        ST_double tau,
-                       ST_double *beta, int use_qr)
+                       ST_double *beta, int use_qr, int restart)
 {
+    const ST_double damping = restart ? IPM_RESTART_BETA : IPM_BETA;
     ST_int N = ipm->N;
     ST_int K = ipm->K;
     ST_int i, j, iter;
     ipm->iterations = 0;
     ipm->converged = 0;
     ipm->basis_ok = 0;
+    ipm->no_memory = 0;
 
     ipm_debug_open();
     IPM_LOG("=== IPM Solver Start ===\n");
@@ -1497,7 +1504,7 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
     }
 
     /* ========================================================================
-     * INITIALIZATION (following Julia code exactly)
+     * INITIALIZATION (as in QuantileRegressions.jl)
      * ======================================================================== */
 
     /* c = -Y (the objective coefficients in dual formulation) */
@@ -1552,11 +1559,11 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
      * workspace every column gets IPM_SMALL. */
     ST_double *ridge = (ST_double *)malloc((size_t)K * sizeof(ST_double));
 #if CQREG_FUSED
-    /* The normal-equations iteration runs as fused passes; the QR retry and
-     * a failed allocation keep the loop-by-loop form below. */
+    /* The normal-equations iteration runs as fused passes; the restart, the
+     * QR retry and a failed allocation keep the loop-by-loop form below. */
     fuse_plan fuse;
     fuse.partial = NULL;
-    const int fused = !use_qr && fuse_plan_init(&fuse, N, K) == 0;
+    const int fused = !use_qr && !restart && fuse_plan_init(&fuse, N, K) == 0;
 #endif
     for (j = 0; j < K; j++) {
         ST_double ridge_j = IPM_SMALL * fmin(1.0, XqX[j * K + j]);
@@ -1597,6 +1604,10 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         if (fabs(ri) <= IPM_SMALL) {
             z[i] += IPM_SMALL;
             w[i] += IPM_SMALL;
+        }
+        if (restart) {
+            z[i] += IPM_RESTART_SHIFT;
+            w[i] += IPM_RESTART_SHIFT;
         }
     }
 
@@ -1642,6 +1653,8 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
             IPM_LOG("Converged at iter %d, gap=%.6e (tol=%.6e)\n", iter, gap, ipm_tol);
             break;
         }
+        /* Break: stops without convergence; the callers return r(1) */
+        if (ctools_cancel_requested()) break;
 
 #if FN_TIMING
         fn_iter_count++;
@@ -1750,7 +1763,7 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
          * ==================================================================== */
 
         ST_double fp, fd;
-        compute_step_lengths_fused(&fp, &fd, x_p, s, z, w, dx, ds, dz, dw, N);
+        compute_step_lengths_fused(&fp, &fd, x_p, s, z, w, dx, ds, dz, dw, damping, N);
 #if FN_TIMING
         fn_time_steplength += ctools_timer_seconds() - t_phase;
         t_phase = ctools_timer_seconds();
@@ -1780,8 +1793,9 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
 
             corrector_loop1(&g0, &gfpfd, dxdz, dsdw, xinv, sinv,
                            z, x_p, w, s, dz, dx, dw, ds, fp, fd, N);
-            /* Correct second-order scaling on the failure-only QR retry. */
-            if (use_qr) for (i = 0; i < N; i++) {
+            /* The second-order terms of dz and dw are dx*dz/x and ds*dw/s; the
+             * first attempt leaves out the divisions. */
+            if (use_qr || restart) for (i = 0; i < N; i++) {
                 dxdz[i] *= xinv[i];
                 dsdw[i] *= sinv[i];
             }
@@ -1836,7 +1850,7 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
 #endif
 
             /* Recompute step lengths (fused loop) */
-            compute_step_lengths_fused(&fp, &fd, x_p, s, z, w, dx, ds, dz, dw, N);
+            compute_step_lengths_fused(&fp, &fd, x_p, s, z, w, dx, ds, dz, dw, damping, N);
 #if FN_TIMING
             fn_corr_step += ctools_timer_seconds() - t_corr;
 #endif
@@ -1877,6 +1891,10 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
             IPM_LOG("]\n");
             IPM_LOG("Update: y_d += %.6f * dy\n", fd);
         }
+
+        /* One step length for all variables keeps the products z*x and w*s
+         * closer together than the longest step for each side */
+        if (restart) fp = fd = fmin(fp, fd);
 
         /* Update dual coefficients: y_d += fd*dy (small loop, K elements) */
         for (j = 0; j < K; j++) {
@@ -1983,7 +2001,16 @@ crossover_from_beta:
         ST_double *Ab = (ST_double *)malloc((size_t)K * (K + 1) * sizeof(ST_double));
         ST_double *beta_cross = (ST_double *)malloc((size_t)K * sizeof(ST_double));
 
-        if (idx != NULL && ar != NULL && Ab != NULL && beta_cross != NULL) {
+        /* Without the crossover the coefficients could be another optimum and
+         * e(nonunique) unknown, which must not pass for a result */
+        if (idx == NULL || ar == NULL || Ab == NULL || beta_cross == NULL) {
+            free(idx); free(ar); free(Ab); free(beta_cross);
+            ipm->no_memory = 1;
+            ipm->converged = 0;
+            ipm_debug_close();
+            return -1;
+        }
+        {
             for (i = 0; i < N; i++) {
                 idx[i] = i;
                 ar[i] = fabs(ipm->r_primal[i]);
@@ -2066,14 +2093,38 @@ crossover_from_beta:
     return iter > 0 ? iter : 1;
 }
 
+/*
+ * Up to four attempts, each with the requested iteration limit and tolerance:
+ * the plain iteration, the same with QR, a restart, and the restart with QR if
+ * its normal equations broke down.
+ *
+ * The plain start puts every observation on the boundary (one of z and w is
+ * exactly 0). That costs little near the median, but at a tail quantile the
+ * first steps can end at the boundary, and the iteration then creeps for
+ * hundreds of iterations with 20,000 rows. The restart begins inside the
+ * feasible region: both slacks get IPM_RESTART_SHIFT (z - w is still the
+ * residual; the response is in units of its spread). Its second-order terms are
+ * complete, and it takes one, slightly shorter step for all variables. On 20,000
+ * to 199,000 rows with normal, t(2), Pareto(1.5), lognormal and discrete errors
+ * at quantiles .001 to .999 it needed at most about 110 iterations, and with
+ * Cauchy errors 173. Separate step lengths needed up to half as many again.
+ *
+ * The restart comes last because the plain iteration needs fewer iterations
+ * near the median and its results stay as they are wherever it converges.
+ * test_cqreg_native and tests/stata/commands/cqreg/errors_and_convergence.do
+ * have tail quantiles that only the restart solves.
+ */
 ST_int cqreg_fn_solve(cqreg_ipm_state *ipm, const ST_double *Y,
     const ST_double *X, ST_double tau, ST_double *beta)
 {
-    ST_int result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 0);
-    /* Retry failure, including exhausted iterations, with QR and the corrected
-     * second-order scaling. The requested iteration limit and tolerance remain. */
-    if (!ipm->converged) {
-        result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 1);
-    }
+    ST_int result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 0, 0);
+#define CQREG_RETRY (!ipm->converged && !ipm->no_memory && !ctools_cancel_requested())
+    if (CQREG_RETRY)
+        result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 1, 0);
+    if (CQREG_RETRY)
+        result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 0, 1);
+    if (CQREG_RETRY && ipm->iterations < ipm->config.maxiter)
+        result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 1, 1);
+#undef CQREG_RETRY
     return result;
 }

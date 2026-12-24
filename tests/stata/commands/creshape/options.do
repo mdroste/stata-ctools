@@ -140,6 +140,13 @@ _rsh_base
 _rsh_cmp "listed j out of order: long" long inc ue, i(identifier) j(year 81 80)
 _rsh_base
 _rsh_cmp "listed j as a range: long" long inc ue, i(identifier) j(year 80-81)
+foreach list in "80-81 81" "80 80 81" "81 80 81" "80 080 81" "080 80 81" {
+    _rsh_base
+    _rsh_cmp "listed j with a repeated value (`list'): long" long inc ue, i(identifier) j(year `list')
+}
+_rsh_base
+_rsh_cmp "listed string j with a repeated value: long" long inc ue, ///
+    i(identifier) j(year 80 81 80) string
 
 * String j
 foreach set in "a A B b" "01 1 10 2" "é ü ß a" {
@@ -672,6 +679,63 @@ forvalues r = 1/6 {
     local sopt = cond(`strj', "string", "")
     _rsh_cmp "random `r': wide" wide p@q s n, i(sv dv bv) j(jj) `sopt'
     _rsh_cmp "random `r': long" long
+}
+
+* Wildcard stubs that start with in or if are names, not qualifiers
+clear
+quietly set obs 4
+gen id = ceil(_n / 2)
+gen t = mod(_n, 2)
+gen income = _n
+gen interest = 10 * _n
+gen iffy = 100 * _n
+_rsh_cmp "wildcard stubs that start with in and if" wide in* if*, i(id) j(t)
+foreach qualifier in "if t > 0" "in 1/2" "[fw=t]" {
+    clear
+    quietly set obs 4
+    gen id = ceil(_n / 2)
+    gen t = mod(_n, 2)
+    gen x = _n
+    capture creshape wide x `qualifier', i(id) j(t)
+    if _rc == 101 & `"`: char _dta[]'"' == "" test_pass "refuses `qualifier'"
+    else test_fail "refuses `qualifier'" "rc `=_rc'"
+}
+
+* Listed j values with leading zeros name variables as typed, as favor(memory)
+foreach cmd in reshape creshape {
+    clear
+    quietly set obs 3
+    gen id = _n
+    gen v07 = _n
+    gen v08 = 10 * _n
+    local favor = cond("`cmd'" == "reshape", "favor(memory)", "")
+    quietly `cmd' long v, i(id) j(t 07 08) `favor'
+    tempfile zeros_`cmd'
+    quietly save `zeros_`cmd''
+}
+capture cf _all using `zeros_reshape'
+if _rc test_fail "listed j values with leading zeros" "r(`=_rc')"
+else test_pass "listed j values with leading zeros"
+
+* Wide names longer than a characteristic: the summary is left out
+if c(maxvar) >= 2400 {
+    foreach n in 2337 2338 {
+        clear
+        quietly set obs `=2 * `n''
+        gen long j = 100000 + mod(_n - 1, `n')
+        gen byte i = ceil(_n / `n')
+        gen byte abcdefghijklmnopqrstuv = 1
+        capture quietly creshape wide abcdefghijklmnopqrstuv, i(i) j(j)
+        local rc = _rc
+        local kept = "`: char _dta[ReS_Xij_n]'" == "1"
+        capture assert `rc' == 0 & c(k) == `n' + 1 & _N == 2 & `kept' == (`n' == 2337)
+        if _rc test_fail "`n' wide names" "rc `rc', summary `kept'"
+        else {
+            capture quietly creshape long
+            if _rc | _N != 2 * `n' test_fail "`n' wide names" "long again: rc `=_rc'"
+            else test_pass "`n' wide names"
+        }
+    }
 }
 
 print_summary "creshape_extra"

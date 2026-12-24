@@ -13,9 +13,9 @@
  * time a query reads a strL column. Variable names, labels, formats and
  * value labels are recorded so that results keep them.
  *
- * Strings are passed on as stored in formats 118 and 119 (UTF-8). Older
- * formats hold the file's own encoding, Windows-1252 (Latin-1) in practice:
- * their non-ASCII strings are converted to UTF-8 for DuckDB.
+ * Strings are passed on as stored in formats 118 and 119 (UTF-8). In older
+ * formats, strings and labels that are not valid UTF-8 are taken as
+ * Windows-1252 (Latin-1) and converted.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,7 +176,7 @@ typedef struct dta_file
     csql_source *meta;  /* owned by the ctx source list */
     /* strL index, built once */
     pthread_mutex_t gso_lock;
-    int gso_state; /* 0 not built, 1 built, -1 failed */
+    int gso_state; /* 0 not built, 1 built, else the return code of the failure */
     gso_slot *gso;
     size_t gso_cap;
     struct dta_file *next;
@@ -211,6 +211,74 @@ static void copy_field(char *dst, size_t cap, const unsigned char *src, size_t w
     if (n >= cap) n = cap - 1;
     memcpy(dst, src, n);
     dst[n] = '\0';
+}
+
+/* Formats 113-117 name no encoding: text that is valid UTF-8 is that already
+ * (saveold in Stata 14 and later writes its strings as they are), other text
+ * is Windows-1252 (Latin-1), as older Stata wrote it. DuckDB takes UTF-8.
+ * legacy_bytes: the UTF-8 length of such a string, n when it is passed on as
+ * stored; legacy_utf8 writes the others (dst has legacy_bytes room). */
+static const uint16_t cp1252_high[32] = {
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+    0x2039, 0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+    0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+
+static size_t legacy_bytes(const unsigned char *s, size_t n)
+{
+    size_t out = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned cp = s[i] < 0x80 ? s[i] : s[i] < 0xA0 ? cp1252_high[s[i] - 0x80] : s[i];
+        out += cp < 0x80 ? 1 : cp < 0x800 ? 2 : 3;
+    }
+    return out != n && ctools_utf8_valid((const char *)s, n) ? n : out;
+}
+
+static size_t legacy_utf8(const unsigned char *s, size_t n, char *dst)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned cp = s[i] < 0x80 ? s[i] : s[i] < 0xA0 ? cp1252_high[s[i] - 0x80] : s[i];
+        if (cp < 0x80) {
+            dst[o++] = (char)cp;
+        } else if (cp < 0x800) {
+            dst[o++] = (char)(0xC0 | (cp >> 6));
+            dst[o++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            dst[o++] = (char)(0xE0 | (cp >> 12));
+            dst[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            dst[o++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return o;
+}
+
+/* A label, characteristic or value-label text of the file as UTF-8, in
+ * memory of its own; NULL when out of memory */
+static char *text_dup(const dta_file *f, const unsigned char *s, size_t n, size_t *len)
+{
+    size_t need = f->release < 118 ? legacy_bytes(s, n) : n;
+    char *t = malloc(need + 1);
+    if (!t) return NULL;
+    if (need == n) memcpy(t, s, n);
+    else legacy_utf8(s, n, t);
+    t[need] = '\0';
+    *len = need;
+    return t;
+}
+
+/* A variable label. The 80 characters of formats before 118 take at most
+ * 240 bytes as UTF-8, so dst holds them whole. */
+static void copy_label(const dta_file *f, char *dst, size_t cap, const unsigned char *src, size_t width)
+{
+    size_t n = 0;
+    while (n < width && src[n]) n++;
+    size_t need = f->release < 118 ? legacy_bytes(src, n) : n;
+    if (need == n || need >= cap) {
+        copy_field(dst, cap, src, width);
+        return;
+    }
+    legacy_utf8(src, n, dst);
+    dst[need] = '\0';
 }
 
 static int dta_type_width(uint16_t t)
@@ -254,15 +322,37 @@ static int add_vlabel(dta_file *f, csql_source *s, const char *name, const unsig
         if (o >= txtlen) return 610;
         size_t l = 0;
         while (o + l < txtlen && txt[o + l]) l++;
-        char *text = malloc(l + 1);
+        char *text = text_dup(f, txt + o, l, &l);
         if (!text) return 920;
-        memcpy(text, txt + o, l);
-        text[l] = '\0';
         lab->values[k] = (int32_t)(uint32_t)rd_u(f, vals + 4 * k, 4);
         lab->texts[k] = text;
         lab->n++;
     }
     return 0;
+}
+
+static int add_datalabel(const dta_file *f, csql_source *s, const unsigned char *text, size_t n)
+{
+    char *t = text_dup(f, text, n, &n);
+    int rc = t ? csql_source_set_datalabel(s, t, n) : 920;
+    free(t);
+    return rc;
+}
+
+static int add_char(const dta_file *f, csql_source *s, const unsigned char *owner, size_t ol,
+                    const unsigned char *name, size_t nl, const unsigned char *text, size_t n)
+{
+    char *t = text_dup(f, text, n, &n);
+    int rc = t ? csql_source_add_char(s, (const char *)owner, ol, (const char *)name, nl, t, n) : 920;
+    free(t);
+    return rc;
+}
+
+/* Whether the file has tag at byte off. */
+static int tag_at(const dta_file *f, uint64_t off, const char *tag)
+{
+    size_t n = strlen(tag);
+    return off <= f->map.size && n <= f->map.size - off && !memcmp(f->map.base + off, tag, n);
 }
 
 static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
@@ -299,7 +389,7 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
         if (p + lbytes + dl > end) return 610;
         size_t n = 0;
         while (n < dl && p[lbytes + n]) n++;
-        if (csql_source_set_datalabel(s, (const char *)p + lbytes, n)) return 920;
+        if (add_datalabel(f, s, p + lbytes, n)) return 920;
         p += lbytes + dl;
     }
     if (p + 19 > end || memcmp(p, "</label><timestamp>", 19)) return 610;
@@ -313,6 +403,13 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
     for (int i = 0; i < 14; i++) map[i] = rd_u(f, p + 5 + 8 * i, 8);
     for (int i = 2; i < 14; i++)
         if (map[i] > f->map.size) return 610;
+    /* each section must begin where the map says, as use requires: bytes lost
+     * or added in the file would shift every value after them */
+    if (!tag_at(f, map[2], "<variable_types>") || !tag_at(f, map[3], "<varnames>") ||
+        !tag_at(f, map[5], "<formats>") || !tag_at(f, map[6], "<value_label_names>") ||
+        !tag_at(f, map[7], "<variable_labels>") || !tag_at(f, map[8], "<characteristics>") ||
+        !tag_at(f, map[9], "<data>") || !tag_at(f, map[10], "<strls>") || !tag_at(f, map[11], "<value_labels>"))
+        return 610;
 
     size_t namew = f->release == 117 ? 33 : 129, fmtw = f->release == 117 ? 49 : 57;
     size_t labw = f->release == 117 ? 81 : 321;
@@ -343,12 +440,17 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
         copy_field(v->name, sizeof(v->name), names + namew * j, namew);
         copy_field(v->format, sizeof(v->format), fmts + fmtw * j, fmtw);
         copy_field(v->vlabel, sizeof(v->vlabel), vlns + namew * j, namew);
-        copy_field(v->label, sizeof(v->label), labs + labw * j, labw);
+        copy_label(f, v->label, sizeof(v->label), labs + labw * j, labw);
     }
     f->width = w;
     f->data_off = map[9] + strlen("<data>");
     if (f->data_off > f->map.size ||
         (f->width && f->nobs > (f->map.size - f->data_off) / f->width)) return 610;
+    /* the observations end at </data>, right before the strLs */
+    {
+        uint64_t data_end = f->data_off + f->width * f->nobs;
+        if (!tag_at(f, data_end, "</data>") || data_end + strlen("</data>") != map[10]) return 610;
+    }
     f->strls_off = map[10] + strlen("<strls>");
     f->strls_end = map[11];
 
@@ -366,8 +468,7 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
             while (nl < namew && c[namew + nl]) nl++;
             const unsigned char *t = c + 2 * namew;
             while (tl < len - 2 * namew && t[tl]) tl++;
-            if (csql_source_add_char(s, (const char *)c, ol, (const char *)c + namew, nl, (const char *)t, tl))
-                return 920;
+            if (add_char(f, s, c, ol, c + namew, nl, t, tl)) return 920;
             c += len;
             if (c + 5 <= cend && memcmp(c, "</ch>", 5) == 0) c += 5;
         }
@@ -436,13 +537,13 @@ static int dta_parse_old(dta_file *f, csql_source *s, char *msg, size_t cap)
         copy_field(v->name, sizeof(v->name), names + 33 * j, 33);
         copy_field(v->format, sizeof(v->format), fmts + fmtw * j, fmtw);
         copy_field(v->vlabel, sizeof(v->vlabel), vlns + 33 * j, 33);
-        copy_field(v->label, sizeof(v->label), labs + 81 * j, 81);
+        copy_label(f, v->label, sizeof(v->label), labs + 81 * j, 81);
     }
     f->width = w;
     {
         size_t n = 0;
         while (n < 81 && b[10 + n]) n++;
-        if (csql_source_set_datalabel(s, (const char *)b + 10, n)) return 920;
+        if (add_datalabel(f, s, b + 10, n)) return 920;
     }
     /* expansion fields: type (1), length (4), contents; ends with 0, 0.
      * Type 1 holds a characteristic: owner (33), name (33), text. */
@@ -459,8 +560,7 @@ static int dta_parse_old(dta_file *f, csql_source *s, char *msg, size_t cap)
             while (ol < 33 && p[ol]) ol++;
             while (nl < 33 && p[33 + nl]) nl++;
             while (tl < len - 66 && p[66 + tl]) tl++;
-            if (csql_source_add_char(s, (const char *)p, ol, (const char *)p + 33, nl, (const char *)p + 66, tl))
-                return 920;
+            if (add_char(f, s, p, ol, p + 33, nl, p + 66, tl)) return 920;
         }
         p += len;
     }
@@ -505,8 +605,26 @@ void csql_dta_close_all(void)
     }
 }
 
-static int dta_open(csql_ctx *ctx, const char *path, dta_file **out, char *msg, size_t cap)
+void csql_home_path(const char *path, char *out, size_t cap)
 {
+    snprintf(out, cap, "%s", path);
+    if (path[0] != '~' || (path[1] && path[1] != '/' && path[1] != '\\')) return;
+#ifdef _WIN32
+    wchar_t w[2048];
+    char home[4096];
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", w, 2048);
+    if (!n || n >= 2048 || !WideCharToMultiByte(CP_UTF8, 0, w, -1, home, (int)sizeof(home), NULL, NULL)) return;
+#else
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return;
+#endif
+    snprintf(out, cap, "%s%s", home, path + 1);
+}
+
+static int dta_open(csql_ctx *ctx, const char *name, dta_file **out, char *msg, size_t cap)
+{
+    char path[4096];
+    csql_home_path(name, path, sizeof(path));
     /* The newest entry for a path is reused while the file is unchanged. A
      * replaced file (COPY ... TO it earlier in this call) is opened afresh;
      * the old entry stays until csql_dta_close_all, since results already
@@ -567,22 +685,31 @@ static int gso_build(dta_file *f)
     if (f->gso_state) {
         int st = f->gso_state;
         pthread_mutex_unlock(&f->gso_lock);
-        return st > 0 ? 0 : 610;
+        return st == 1 ? 0 : st;
     }
     const unsigned char *b = f->map.base, *p = b + f->strls_off, *end = b + f->strls_end;
     int obytes = f->release == 117 ? 4 : 8;
     size_t count = 0;
+    const unsigned char *q0 = p;
     /* count, then insert */
-    for (const unsigned char *q = p; q + 3 + 4 + obytes + 5 <= end && !memcmp(q, "GSO", 3);) {
-        uint64_t len = rd_u(f, q + 3 + 4 + obytes + 1, 4);
-        q += 3 + 4 + obytes + 5 + len;
+    while (q0 + 3 + 4 + obytes + 5 <= end && !memcmp(q0, "GSO", 3)) {
+        uint64_t len = rd_u(f, q0 + 3 + 4 + obytes + 1, 4);
+        if (len > (uint64_t)(end - q0) - (uint64_t)(3 + 4 + obytes + 5)) break;
+        q0 += 3 + 4 + obytes + 5 + len;
         count++;
+    }
+    /* the strLs end right before </strls>: anything else is damage, and the
+     * values after it would be lost */
+    if ((size_t)(end - q0) != strlen("</strls>") || memcmp(q0, "</strls>", strlen("</strls>"))) {
+        f->gso_state = 610;
+        pthread_mutex_unlock(&f->gso_lock);
+        return 610;
     }
     size_t cap = 16;
     while (cap < count * 2) cap *= 2;
     gso_slot *t = calloc(cap, sizeof(*t));
     if (!t) {
-        f->gso_state = -1;
+        f->gso_state = 920;
         pthread_mutex_unlock(&f->gso_lock);
         return 920;
     }
@@ -608,45 +735,8 @@ static int gso_build(dta_file *f)
     return 0;
 }
 
-/* Formats 113-117 store strings in the file's own encoding, Windows-1252
- * (Latin-1) in practice; DuckDB takes UTF-8. legacy_bytes: the UTF-8 length
- * of such a string; legacy_utf8 writes it (dst has legacy_bytes room). */
-static const uint16_t cp1252_high[32] = {
-    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
-    0x2039, 0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
-    0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
-
-static size_t legacy_bytes(const unsigned char *s, size_t n)
-{
-    size_t out = 0;
-    for (size_t i = 0; i < n; i++) {
-        unsigned cp = s[i] < 0x80 ? s[i] : s[i] < 0xA0 ? cp1252_high[s[i] - 0x80] : s[i];
-        out += cp < 0x80 ? 1 : cp < 0x800 ? 2 : 3;
-    }
-    return out;
-}
-
-static size_t legacy_utf8(const unsigned char *s, size_t n, char *dst)
-{
-    size_t o = 0;
-    for (size_t i = 0; i < n; i++) {
-        unsigned cp = s[i] < 0x80 ? s[i] : s[i] < 0xA0 ? cp1252_high[s[i] - 0x80] : s[i];
-        if (cp < 0x80) {
-            dst[o++] = (char)cp;
-        } else if (cp < 0x800) {
-            dst[o++] = (char)(0xC0 | (cp >> 6));
-            dst[o++] = (char)(0x80 | (cp & 0x3F));
-        } else {
-            dst[o++] = (char)(0xE0 | (cp >> 12));
-            dst[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
-            dst[o++] = (char)(0x80 | (cp & 0x3F));
-        }
-    }
-    return o;
-}
-
 /* Room in the arena for a legacy string: its UTF-8 copy, or NULL when it is
- * plain ASCII (passed on as stored) */
+ * UTF-8 already (passed on as stored) */
 static const char *legacy_take(csql_arena *a, const unsigned char *s, size_t n, size_t *len)
 {
     size_t need = legacy_bytes(s, n);
@@ -747,7 +837,7 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
     const unsigned char *rows = f->map.base + f->data_off + (uint64_t)pre->r0 * f->width;
     for (size_t c = 0; c < nproj; c++)
         if (proj[c] < f->nvar && b->decode[proj[c]]) need += n * 32;
-    /* formats before 118: room for the UTF-8 copies of non-ASCII strings */
+    /* formats before 118: room for the UTF-8 copies of Windows-1252 strings */
     const int legacy = f->release < 118;
     if (legacy) {
         for (size_t c = 0; c < nproj; c++) {
@@ -822,8 +912,10 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
                 const char *ptr = "";
                 uint32_t len = 0;
                 if ((v || o) && !gso_find(f, v, o, &ptr, &len)) {
-                    ptr = "";
-                    len = 0;
+                    snprintf(pre->error, sizeof(pre->error),
+                             "the .dta file is damaged: it lacks a strL value of variable %s", f->meta->vars[j].name);
+                    atomic_store(&b->ctx->source_rc, 610);
+                    return 610;
                 }
                 if (legacy) {
                     size_t ulen = 0;
@@ -871,9 +963,11 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
             csql_map m = b->map[j];
             for (size_t i = 0; i < n; i++, cell += f->width) {
                 double z = dta_number(f, t, cell);
-                int bad = 1;
-                if (!csql_is_missing(z)) csql_map_store(m, data, i, z, &bad);
-                if (!bad) csql_valid_set(valid, i);
+                int bad;
+                if (csql_is_missing(z)) continue;
+                csql_map_store(m, data, i, z, &bad);
+                if (bad) return csql_date_error(pre, m, bad, f->meta->vars[j].name);
+                csql_valid_set(valid, i);
             }
         }
     }
@@ -901,6 +995,7 @@ static void dta_scan_bind(duckdb_bind_info info)
     int rc = dta_open(ctx, path, &f, msg, sizeof(msg));
     DK(free)(path);
     if (rc) {
+        if (rc == 610) atomic_store(&ctx->source_rc, 610);
         DK(bind_set_error)(info, msg);
         return;
     }
@@ -926,7 +1021,16 @@ static void dta_scan_bind(duckdb_bind_info info)
         b->map[j] = csql_map_stata_var(v->type, v->format, ctx->datetime);
         if (decode && v->vlabel[0] && b->map[j] != CSQL_MAP_VARCHAR) {
             b->labels[j] = csql_source_label(f->meta, v->vlabel);
-            if (b->labels[j]) {
+            const csql_vlabel *lab = b->labels[j];
+            for (size_t k = 0; lab && k < lab->n; k++)
+                if (!ctools_utf8_valid(lab->texts[k], strlen(lab->texts[k]))) {
+                    char text[512];
+                    snprintf(text, sizeof(text), "invalid UTF-8 in value label %s of variable %s", v->vlabel, v->name);
+                    dta_bind_free(b);
+                    DK(bind_set_error)(info, text);
+                    return;
+                }
+            if (lab) {
                 b->decode[j] = 1;
                 b->map[j] = CSQL_MAP_VARCHAR;
             }
@@ -952,7 +1056,15 @@ static void dta_scan_init(duckdb_init_info info)
     for (idx_t i = 0; i < n; i++) {
         idx_t j = DK(init_get_column_index)(info, i);
         if (j < b->file->nvar && b->file->types[j] == CTOOLS_DTA_CODE_STRL) {
-            if (gso_build(b->file) != 0) {
+            int rc = gso_build(b->file);
+            if (rc == 610) {
+                char msg[4400];
+                snprintf(msg, sizeof(msg), "%s is damaged: its strL values cannot be read", b->file->path);
+                atomic_store(&b->ctx->source_rc, 610);
+                DK(init_set_error)(info, msg);
+                return;
+            }
+            if (rc) {
                 DK(init_set_error)(info, "read_dta: could not read the strL values");
                 return;
             }

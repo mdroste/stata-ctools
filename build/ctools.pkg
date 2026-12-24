@@ -14,7 +14,7 @@ d   cexport         - Delimited text, Excel, Parquet and binary statistical file
 d   creghdfe        - HDFE regression with CG solver
 d   civreghdfe      - IV/2SLS regression with HDFE
 d   cqreg           - Quantile regression with IPM solver
-d   cregress/creg   - Linear regression (regress), experimental
+d   cregress/creg   - Linear regression (regress, areg)
 d   clogistic       - Logistic regression (logit)
 d   cprobit         - Probit regression (probit)
 d   cbinscatter     - Binned scatter plots
@@ -35,11 +35,12 @@ d   creshape        - Reshape between wide and long form
 d   cfuzzyjoin      - Fuzzy record linkage, similarity joins, string groups
 d   csql            - SQL queries on data and files, through DuckDB
 d   cdistinct       - Distinct value counts
+d   csummarize      - Summary statistics (summarize; csu, csum, csumm)
 d   cegen           - Extensions to generate (egen functions)
 d   ccollapse       - Summary statistics by group
 d   cstatsby        - Collect a command's results for each group (statsby)
 d   cineq           - Inequality measures and distributional statistics
-d   cpsmatch        - Propensity score matching (ATT)
+d   cpsmatch        - Propensity score matching (ATT, ATU, ATE)
 d   cppmlhdfe       - PPML with high-dimensional fixed effects
 d   chdfe           - Partial out high-dimensional fixed effects
 d
@@ -123,14 +124,23 @@ f csql.ado
 f csql.sthlp
 f cgeonear.ado
 f cgeonear.sthlp
-f ctools_mac_arm.plugin
-f ctools_mac_x86.plugin
-f ctools_windows.plugin
-f ctools_linux.plugin
+g MACARM64 ctools_mac_arm.plugin
+g OSX.ARM64 ctools_mac_arm.plugin
+g MACINTEL64 ctools_mac_x86.plugin
+g OSX.X8664 ctools_mac_x86.plugin
+g WIN64 ctools_windows.plugin
+g WIN64A ctools_windows.plugin
+g LINUX64 ctools_linux.plugin
+g LINUX64P ctools_linux.plugin
 f _cppmlhdfe_estat.ado
 f _cppmlhdfe_footnote.ado
 f cdistinct.ado
 f cdistinct.sthlp
+f csummarize.ado
+f csummarize.sthlp
+f csu.ado
+f csum.ado
+f csumm.ado
 f cegen.ado
 f cegen.sthlp
 f ccollapse.ado

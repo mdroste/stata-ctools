@@ -398,17 +398,20 @@ static ST_retcode creghdfe_fit_residuals(const ST_double *data, ST_int N, ST_int
 }
 
 /* Recover the fixed effects from the FE component d = y - Xb - _cons -
- * residual (not the already orthogonal regression residual) with
- * hdfe_fe_recover (reghdfe's store_alphas normalization), reading y and X
- * back from Stata and storing each observation's level effect in variables
- * first_var .. first_var + G - 1. Rows are read and written in parallel
- * blocks; each row's d is formed as before, so the values are the same. */
+ * residual (not the already orthogonal regression residual; for _cons see
+ * creghdfe_fe_cons_place()) with hdfe_fe_recover (reghdfe's store_alphas
+ * normalization), reading y and X back from Stata and storing each
+ * observation's level effect in variables first_var .. first_var + G - 1.
+ * Rows are read and written in parallel blocks; each row's d is formed as
+ * before, so the values are the same. */
 static ST_retcode store_fixed_effects(HDFE_State *S, const perm_idx_t *obs_map,
     const ST_int *mask, ST_int N_orig, ST_int K_keep, const ST_int *keep_idx,
     const ST_double *beta, const ST_double *resid, ST_int first_var,
     const creghdfe_input *in)
 {
     ST_int N = S->N, G = S->G, b;
+    const creghdfe_cons_place place = creghdfe_fe_cons_place(in, G);
+    const ST_double cons = place == CREGHDFE_CONS_SWEEP ? 0.0 : beta[K_keep];
     ST_retcode rc = 0;
     creghdfe_kept_blocks kb = {0};
     creghdfe_kept_store stores[10];
@@ -430,7 +433,7 @@ static ST_retcode store_fixed_effects(HDFE_State *S, const perm_idx_t *obs_map,
             ST_double y, x;
             row_rc = SF_vdata(1, (ST_int)obs_map[row], &y);
             if (row_rc) break;
-            error[idx] = y - beta[K_keep] - resid[idx];
+            error[idx] = y - cons - resid[idx];
             for (ST_int k = 0; k < K_keep; k++) {
                 row_rc = SF_vdata(keep_idx[k] + 1, (ST_int)obs_map[row], &x);
                 if (row_rc) break;
@@ -463,6 +466,8 @@ static ST_retcode store_fixed_effects(HDFE_State *S, const perm_idx_t *obs_map,
     if (rc == 430)
         SF_error("creghdfe: the fixed effects for savefe did not converge; try a larger iterate()\n");
     if (rc) goto cleanup;
+    for (ST_int l = 0; place == CREGHDFE_CONS_FIRST && l < S->factors[0].num_levels; l++)
+        alpha[0][l] += cons;
     for (ST_int g = 0; g < G; g++)
         stores[g] = (creghdfe_kept_store){.var = first_var + g, .table = alpha[g],
                                           .levels = S->factors[g].levels};
@@ -736,6 +741,7 @@ ST_retcode creghdfe_full_regression(int retain)
     const ST_double **loaded_cols = NULL; /* the loaded column of each regression column */
     ST_double *fv_level = NULL;           /* factor-variable level of each column, or -1 */
     ST_double *means_x = NULL;
+    ST_double *plain_sd = NULL; /* the columns' unweighted standard deviations */
     ST_double *inv_xx_x = NULL;
     ST_double *data_with_cons = NULL;
     double *cluster_values_compact = NULL;
@@ -957,13 +963,14 @@ ST_retcode creghdfe_full_regression(int retain)
 
     if (load_rc != STATA_OK) {
         free(shares);
+        free(fv_level);
         ctools_filtered_data_free(&filtered);
         SF_error("creghdfe: parallel data load failed\n");
         return ctools_stata_rc(load_rc);
     }
     if (marker_all == 2) {
         ST_retcode filled_rc = ctools_scal_save("__creghdfe_marker_filled", 1.0);
-        if (filled_rc) { free(shares); ctools_filtered_data_free(&filtered); return filled_rc; }
+        if (filled_rc) { free(fv_level); free(shares); ctools_filtered_data_free(&filtered); return filled_rc; }
     }
 
     ST_double screen_requested = 0;
@@ -974,7 +981,7 @@ ST_retcode creghdfe_full_regression(int retain)
         double start = get_time_sec();
         ST_retcode screen_rc = hdfe_screen_missing(&filtered, no_sample ? 0 : SF_nvars());
         t_screen = get_time_sec() - start;
-        if (screen_rc) { free(shares); ctools_filtered_data_free(&filtered); return screen_rc; }
+        if (screen_rc) { free(fv_level); free(shares); ctools_filtered_data_free(&filtered); return screen_rc; }
     }
 
     /* The loaded columns in the wrapper's layout again (after the screen,
@@ -984,6 +991,7 @@ ST_retcode creghdfe_full_regression(int retain)
         stata_variable *full = (stata_variable *)ctools_safe_cacheline_alloc2((size_t)total_vars, sizeof(stata_variable));
         if (!full) {
             free(shares);
+            free(fv_level);
             ctools_filtered_data_free(&filtered);
             SF_error("creghdfe: memory allocation failed\n");
             return 920;
@@ -1009,6 +1017,7 @@ ST_retcode creghdfe_full_regression(int retain)
     obs_map = filtered.obs_map;
 
     if (N_orig <= 0) {
+        free(fv_level);
         ctools_filtered_data_free(&filtered);
         /* Every row has a missing value: reghdfe stops with r(2001) */
         if (screen_missing) {
@@ -1027,6 +1036,7 @@ ST_retcode creghdfe_full_regression(int retain)
                 snprintf(errmsg, sizeof(errmsg), "creghdfe: variable %d failed to load (NULL data pointer, nobs=%zu)\n",
                          i + 1, filtered.data.vars[i].nobs);
                 SF_error(errmsg);
+                free(fv_level);
                 ctools_filtered_data_free(&filtered);
                 return 920;
             }
@@ -1035,6 +1045,7 @@ ST_retcode creghdfe_full_regression(int retain)
                 snprintf(errmsg, sizeof(errmsg), "creghdfe: string variable %d failed to load (NULL data pointer, nobs=%zu)\n",
                          i + 1, filtered.data.vars[i].nobs);
                 SF_error(errmsg);
+                free(fv_level);
                 ctools_filtered_data_free(&filtered);
                 return 920;
             }
@@ -1579,6 +1590,15 @@ ST_retcode creghdfe_full_regression(int retain)
 
     }
 
+    /* Multi-way clusters and dkraay: reghdfe corrects e(V) in units of the
+     * unweighted standard deviations (fix_psd_units in creghdfe_vce.c) */
+    if (has_weights && standardize && ((vcetype == 2 && ncl > 1) || vcetype == 3)) {
+        plain_sd = (ST_double *)malloc((size_t)K * sizeof(ST_double));
+        if (!plain_sd) { output_rc = 920; goto cleanup; }
+        #pragma omp parallel for schedule(static) if(K > 1 && (size_t)N * (size_t)K > 200000)
+        for (k = 0; k < K; k++) plain_sd[k] = creghdfe_column_plain_sd(&columns, k);
+    }
+
     /* vce(bootstrap) refits from the unstandardized, unpartialled columns */
     if (input.bs_retain) {
         bs_raw = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K, sizeof(ST_double));
@@ -1849,6 +1869,7 @@ ST_retcode creghdfe_full_regression(int retain)
     for (k = 0; k < K; k++) {
         if (!isfinite(tss[k]) || !isfinite(stdevs[k]) || !isfinite(norm2[k])) {
             SF_error("creghdfe: nonfinite column scale or sum of squares; rescale the input variables\n");
+            free(fe_flagged);
             output_rc = 498;
             goto cleanup;
         }
@@ -2232,6 +2253,21 @@ ST_retcode creghdfe_full_regression(int retain)
             ST_double *vce_weights = has_weights ? g_state->weights : NULL;
             /* N_eff = sum(weights) for fweight, else N */
             ST_double N_eff = (weight_type == 2) ? g_state->sum_weights : N;
+            /* ... to the ratios of the kept regressors, 1 for the constant */
+            if (plain_sd) {
+                ST_double *unit = (ST_double *)malloc((size_t)K_with_cons * sizeof(ST_double));
+                if (!unit) {
+                    output_rc = 920;
+                    free(data_with_cons); data_with_cons = NULL;
+                    goto cleanup;
+                }
+                for (i = 0; i < K_with_cons; i++) {
+                    const ST_double ratio = i < K_keep ? plain_sd[keep_idx[i]] / stdevs[keep_idx[i]] : 1.0;
+                    unit[i] = (isfinite(ratio) && ratio > 0.0) ? ratio : 1.0;
+                }
+                free(plain_sd);
+                plain_sd = unit;
+            }
             if (vcetype == 1) {
                 output_rc = compute_vce_robust(data_keep + N, means_x, resid, inv_xx_keep, vce_weights, weight_type, N, N_eff, K_with_cons, df_a, V_keep);
             } else if (vcetype == 2 && ncl == 1) {
@@ -2241,13 +2277,13 @@ ST_retcode creghdfe_full_regression(int retain)
                 ST_int psd_fixed = 0;
                 output_rc = compute_vce_multicluster(data_keep + N, means_x, resid, inv_xx_keep, vce_weights, weight_type,
                     cluster_ids_all, num_clusters_dim, ncl, N, N_eff, K_with_cons, V_keep, K_keep, df_a,
-                    df_a_nested, &psd_fixed, V_psd, &psd_made);
+                    df_a_nested, plain_sd, &psd_fixed, V_psd, &psd_made);
                 if (!output_rc) output_rc = ctools_scal_save("__creghdfe_psd_fixed", (ST_double)psd_fixed);
             } else if (vcetype == 3) {
                 ST_int bandwidth_used = 0;
                 output_rc = compute_vce_dkraay(data_keep + N, means_x, resid, inv_xx_keep, vce_weights, weight_type,
                     cluster_ids, num_clusters, input.dkraay_bw, N, N_eff, K_with_cons, V_keep, K_keep,
-                    df_a - df_a_nested, &bandwidth_used, V_psd, &psd_made);
+                    df_a - df_a_nested, plain_sd, &bandwidth_used, V_psd, &psd_made);
                 if (!output_rc) output_rc = ctools_scal_save("__creghdfe_dkraay_bw", (ST_double)bandwidth_used);
             } else {
                 /* vce(conley): the robust sandwich's data, the coordinates
@@ -2558,7 +2594,7 @@ cleanup:
     ctools_release_later(loaded_cols);
     ctools_release_later(fv_level);
     ctools_release_later(weights_compact);
-    ctools_release_later(means_x);
+    ctools_release_later(means_x); ctools_release_later(plain_sd);
     ctools_release_later(inv_xx_x);
     ctools_release_later(data_with_cons);
     ctools_release_later(cluster_values_compact);

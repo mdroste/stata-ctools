@@ -17,17 +17,20 @@ three community commands, with their syntax and results:
 ```stata
 clear
 input str20 company
-"Acme"
 "Acme Inc"
+"Acme Inc."
 "Beta"
 end
-cfuzzyjoin group company, generate(company_group) threshold(0.4)
+cfuzzyjoin group company, generate(company_group) threshold(0.2)
 list
 ```
 
+The first two companies get the same number: they differ by one character out of
+eight, within the threshold of 0.2.
+
 ## Syntax
 
-```stata
+```text
 * record linkage (reclink)
 cfuzzyjoin link varlist using filename, idmaster(varname) idusing(varname) gen(newvar) ///
     [wmatch(numlist) wnomatch(numlist) orblock(varlist|none) required(varlist) ///
@@ -41,11 +44,12 @@ cfuzzyjoin match idmaster txtmaster using filename, idusing(varname) txtusing(va
      generate(newvar) override time flag(#) keepmata strictweights compat(matchit) verbose threads(#)]
 
 * similarity of two columns (matchit without using)
-cfuzzyjoin match varname1 varname2 [, similmethod() score() weights() wgtfile() generate(newvar) compat(matchit)]
+cfuzzyjoin match varname1 varname2 [, similmethod(simfunc) score() weights() wgtfile(filename) ///
+    generate(newvar) time flag(#) keepmata compat(matchit) verbose threads(#)]
 
 * groups of similar strings (strgroup)
 [by varlist:] cfuzzyjoin group varname [if] [in], generate(newvar) threshold(#) ///
-    [normalize(shorter|longer|none) first noclean longtext compat(strgroup) verbose threads(#)]
+    [normalize(shorter|longer|none) first noclean longtext force compat(strgroup) verbose threads(#)]
 ```
 
 ## link: record linkage
@@ -58,10 +62,15 @@ string, with Winkler's bonus when the strings start alike. Numeric variables
 and the variables in `exactstr()` score 1 if equal and 0 if not. The scores
 become agreement and disagreement weights (`wmatch()`, `wnomatch()`), with a
 sharp change at `minbigram()`, and the score of a pair is agreement /
-(agreement + disagreement). A master record equal to a using record on every
+(agreement + disagreement). Do not use negative `wnomatch()` weights: they are
+accepted, as in `reclink`, but the scores can then exceed 1. A master record equal to a using record on every
 variable is a perfect match (score 1), and that using record is not compared
 with other master records. The match is the using record with the highest
 score above `minscore()`; if several tie, all are kept.
+
+`idusing()` must have a name that no variable in the master data has, including
+`idmaster()` (error 110). If both files call their identifier `id`, rename one
+before linking.
 
 The result keeps every master observation and adds:
 
@@ -70,11 +79,11 @@ The result keeps every master observation and adds:
 | `gen()` | The score (`float`, `%5.4f`); missing without a match |
 | `idusing()` | The identifier of the matched using record |
 | `U`*name* | Each matching variable of the using file, after its master counterpart (`uprefix()` changes the prefix) |
-| other using variables | With their labels, formats, notes and characteristics, unless the master has a variable of that name |
+| other using variables | With their labels, formats, notes and characteristics, unless the master has a variable of that name, which keeps its values but may get a wider storage type, as with `merge` |
 | `_merge` | 3 matched, 1 not matched (`_merge()` renames it) |
 
-The result is sorted by `idusing()`, with the unmatched master observations
-last, as `reclink` leaves it. A master record that ties between several using
+The result is sorted by `idusing()`, as `reclink` leaves it: the unmatched master
+observations are last when `idusing()` is numeric and first when it is a string. A master record that ties between several using
 records appears once for each. When ties expand the output, the command
 reports the master and result row counts.
 
@@ -116,6 +125,9 @@ Each string becomes a vector of grams, chosen by `similmethod()`:
 | `nysiis_fk` | `JANSNAT` |
 | `token_soundex`, `tokenwrap, "f"` | a phonetic key of each token (`J500 S530`) |
 
+The phonetic methods (`soundex` and its variants, `nysiis_fk`, `token_soundex`,
+`tokenwrap`) ignore the case of ASCII letters; the others are case sensitive.
+
 The similarity of two vectors with dot product *N* and squared norms *D1*,
 *D2* is `score(jaccard)` *N*/√(*D1·D2*) (default), `score(simple)`
 2*N*/(*D1*+*D2*) or `score(minsimple)` *N*/min(*D1*,*D2*). `weights()` lets
@@ -130,7 +142,8 @@ With `using`, every pair sharing a gram and scoring at least `threshold()`
 (`similscore`, or `generate()`), with the storage types `compress` would give
 them, as in `matchit`. The pairs come in master order and, within a master
 string, in using order. Without `using`, the score of the two variables of
-each observation is added as a new `double` variable.
+each observation is added as a new `double` variable; `threshold()`,
+`stopwordsauto`, `swthreshold()` and `diagnose` then have no effect.
 
 ## group: groups of similar strings
 
@@ -153,7 +166,7 @@ These are independent templates. The first two use your own datasets
 with the indicated variables. The last two require the named columns
 in memory. For a sequence that creates its inputs, see `help cfuzzyjoin`.
 
-```stata
+```stata template
 * Link two lists of firms on name, address and ZIP code
 use firms_a, clear
 cfuzzyjoin link name address zip using firms_b, idmaster(id) idusing(rid) gen(score) ///
@@ -170,14 +183,25 @@ cfuzzyjoin match name1 name2, similmethod(ngram, 3) generate(sim3)
 bysort state: cfuzzyjoin group name, generate(firm) threshold(0.2)
 ```
 
+## Stored results
+
+| Subcommand | `r()` |
+|---|---|
+| `link` | `r(N)` observations in the result; `r(matched)`, `r(perfect)`, `r(unmatched)` master observations with a match, with a perfect match and without one |
+| `match` with `using` | `r(N)` pairs; with `weights()` and `wgtfile()`, `r(N_imputed)` distinct grams that `wgtfile()` lacks |
+| `group` | `r(N)` strings grouped, `r(groups)` groups, `r(distinct)` distinct strings, counted within each by-group |
+
+With `compat()` or a custom `matchit` function, the original command runs. It
+stores no results, and `verbose` and `threads()` have no effect.
+
 ## Results compared with the original commands
 
 `cfuzzyjoin` gives the results of the original commands, except as listed
 under [Differences](#differences-from-the-original-commands) below.
 
 - **link**: the same scores, matches and variables as `reclink`. As in
-  `reclink`, master strings are trimmed and runs of blanks and tabs become one
-  blank before they are compared.
+  `reclink`, master strings are trimmed and runs of blanks become one blank
+  (tabs are kept) before they are compared.
 - **match**: the same pairs, scores, variable names (including `matchit`'s
   renaming of clashing names) and storage types as `matchit`; with
   `weights()`, scores can differ by up to about 1e-13 (relative).
@@ -222,9 +246,9 @@ Results do not depend on the number of threads.
 
 `cfuzzyjoin match` reads and returns complete text `strL` values, including
 strings beyond 2,045 bytes. `link` uses full text for blocking and scoring,
-including repeated bigrams beyond 65,535 bytes. Keep `idusing()` within
-2,045 bytes. Specify `longtext` on `group` to compare strings longer than
-2,045 bytes. The default rejects them because edit-distance costs can grow
+including repeated bigrams beyond 65,535 bytes, and compares at most 64 variables
+(error 103). Keep `idusing()` within 2,045 bytes. Specify `longtext` on `group` to
+compare strings longer than 2,045 bytes. The default rejects them because edit-distance costs can grow
 rapidly with length. Use `by:` or `first` where partitions make sense.
 `compat(strgroup)` runs the installed original with its cleaning, truncation,
 duplicate and `force` rules. It cannot be combined with `longtext`.

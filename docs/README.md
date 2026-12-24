@@ -16,7 +16,7 @@ In Stata, run `help command` for the complete reference.
 | Convert and split strings | [cencode](commands/cencode.md), [cdecode](commands/cdecode.md), [cdestring](commands/cdestring.md), [csplit](commands/csplit.md) |
 | Transform data | [cgenerate](commands/cgenerate.md), [cegen](commands/cegen.md), [creplace](commands/creplace.md), [cinterpolate](commands/cinterpolate.md), [ctsfill](commands/ctsfill.md), [cwinsor](commands/cwinsor.md) |
 | Sample observations | [csample](commands/csample.md), [cbsample](commands/cbsample.md) |
-| Summarize data | [ccollapse](commands/ccollapse.md), [cstatsby](commands/cstatsby.md), [crangestat](commands/crangestat.md), [cdistinct](commands/cdistinct.md), [cineq](commands/cineq.md), [cbinscatter](commands/cbinscatter.md) |
+| Summarize data | [csummarize](commands/csummarize.md), [ccollapse](commands/ccollapse.md), [cstatsby](commands/cstatsby.md), [crangestat](commands/crangestat.md), [cdistinct](commands/cdistinct.md), [cineq](commands/cineq.md), [cbinscatter](commands/cbinscatter.md) |
 | Estimate models | [creghdfe](commands/creghdfe.md), [civreghdfe](commands/civreghdfe.md), [cppmlhdfe](commands/cppmlhdfe.md), [cqreg](commands/cqreg.md), [cregress](commands/cregress.md), [clogistic](commands/clogistic.md), [cprobit](commands/cprobit.md), [cpsmatch](commands/cpsmatch.md) |
 | Remove fixed effects | [chdfe](commands/chdfe.md) |
 

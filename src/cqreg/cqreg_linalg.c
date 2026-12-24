@@ -116,15 +116,6 @@ void cqreg_invert_cholesky(ST_double * CQREG_RESTRICT Ainv,
  * Utility Functions
  * ============================================================================ */
 
-void cqreg_add_regularization(ST_double * CQREG_RESTRICT A, ST_int K, ST_double lambda)
-{
-    ST_int i;
-
-    for (i = 0; i < K; i++) {
-        A[i * K + i] += lambda;
-    }
-}
-
 /* ============================================================================
  * Quantile and Statistics Functions
  * ============================================================================ */

@@ -204,6 +204,21 @@ foreach phase in outputs bounds store post {
     label variable x_w "original output"
     char x_w[audit] "keep me"
 }
+* Right after the plugin wrote the winsorized values
+clear
+set obs 100
+gen double x = _n
+gen byte g = mod(_n, 2)
+gen double original = x
+foreach by in "" "by(g)" {
+    global CTOOLS_cwinsor_fault stored
+    capture cwinsor x, cuts(20 80) `by' replace
+    local rc = _rc
+    global CTOOLS_cwinsor_fault
+    capture assert `rc' == 1 & x == original
+    if _rc test_fail "in place, stopped right after the plugin call `by'" "rc=`rc'"
+    else test_pass "in place, stopped right after the plugin call `by'"
+}
 macro drop CTOOLS_cwinsor_fault
 print_summary "cwinsor rollback"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -10,8 +10,8 @@
 {marker syntax}{...}
 {title:Syntax}
 
-{p 8 12 2}{cmd:cinterpolate} {it:yvar xvar} {ifin}, {opt gen:erate(newvar)}
-[{opt by(varlist)} {opt ep:olate} {opt cub:ic} {opt compat(cipolate)} {opt threads(#)} {opt verbose}]
+{p 8 12 2}{cmd:cinterpolate} {it:yvar xvar} {ifin}, {opt g:enerate(newvar)}
+[{opt by(varlist)} {opt e:polate} {opt cub:ic} {opt compat(cipolate)} {opt thr:eads(#)} {opt v:erbose}]
 
 {marker description}{...}
 
@@ -56,6 +56,17 @@ each side has two. Interpolated values can lie outside the range of the known
 y values. Extended missing values in x and y are treated as missing.
 {opt cubic} may not be combined with {opt epolate}.
 
+{pstd}{opt compat(cipolate)} runs the installed {cmd:cipolate}, for its exact
+choice of points and intermediate rounding. It requires {opt cubic}, without
+{opt epolate} (error 198). {opt threads()} and {opt verbose} have no effect.
+Repeated x values can leave interpolated values missing in {cmd:cipolate};
+the compiled method averages them and can return a result. The new variable
+has Stata's default numeric type. Extended missing values of {it:yvar} are
+kept, and {cmd:r(N)} counts only system missing values. With {opt by(g)},
+selections by position such as {cmd:if _n <= 20} and {cmd:in 1/15} refer to
+the original order, which is restored after interpolation. A {cmd:by g:}
+prefix keeps its usual restrictions on {cmd:in}.
+
 {pstd}{opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
 
@@ -72,20 +83,6 @@ values in the new variable in {cmd:r(N)} and reports it as
 {synoptset 15 tabbed}{...}
 {p2col 5 15 19 2: Scalars}{p_end}
 {synopt:{cmd:r(N)}}number of missing values generated{p_end}
-
-{pstd}
-{opt compat(cipolate)}, with {opt cubic}, runs the installed {cmd:cipolate}
-to reproduce its exact anchor selection and intermediate rounding. Duplicate
-x anchors can leave interpolated y values missing in that command. This
-mode requires {cmd:cipolate}, uses its speed and stores the result in Stata's
-default numeric type. The original keeps extended missing outcomes and
-counts only system missing values in {cmd:r(N)}. Both {cmd:ipolate} and
-{cmd:cipolate} accept {opt by()}. With {opt by(g)}, positional selections such as
-{cmd:if _n <= 20} and {cmd:in 1/15} refer to the original order, which is
-restored after interpolation. An explicit {cmd:by g:} prefix keeps its
-usual restrictions on {cmd:in}. The default compiled cubic
-mode continues to select distinct anchors and can return a finite result
-for those cases. {opt epolate} cannot be combined with this mode.
 
 
 {marker examples}{...}

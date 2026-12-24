@@ -759,6 +759,23 @@ quietly {
 }
 _cjoinby_parity, master(`ref') using(`u') keys(id) opts(unmatched(both) update) ///
     testname("labels, notes, characteristics, master without notes or data label")
+* a note deleted with notes drop leaves a gap: not copied to the key, a shared
+* variable or the dataset
+quietly {
+    use `u', clear
+    notes sh: first
+    notes sh: second
+    notes sh: third
+    notes ux: first
+    notes ux: second
+    notes drop id in 2
+    notes drop sh in 2
+    notes drop ux in 1
+    notes drop _dta in 3
+    save `u', replace
+}
+_cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
+    testname("notes deleted in the using data")
 
 quietly {
     clear

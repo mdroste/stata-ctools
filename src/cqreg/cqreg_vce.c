@@ -113,7 +113,7 @@ static ST_int cqreg_compute_xtx_inv(ST_double *XtX_inv,
     size_t kk_size;
     if (ctools_safe_alloc_size((size_t)K, (size_t)K, sizeof(ST_double), &kk_size) != 0) {
         vce_debug_log("  ERROR: size overflow K*K*sizeof\n");
-        return -1;
+        return 920;
     }
     XtX = (ST_double *)ctools_cacheline_alloc(kk_size);
     L = (ST_double *)ctools_cacheline_alloc(kk_size);
@@ -122,7 +122,7 @@ static ST_int cqreg_compute_xtx_inv(ST_double *XtX_inv,
 
     if (XtX == NULL || L == NULL) {
         vce_debug_log("  ERROR: allocation failed\n");
-        rc = -1;
+        rc = 920;
         goto cleanup;
     }
 
@@ -243,7 +243,7 @@ static ST_int cqreg_vce_iid(ST_double *V,
     if (ctools_safe_alloc_size((size_t)K, (size_t)K, sizeof(ST_double), &kk_size) != 0) {
         vce_debug_log("  ERROR: size overflow\n");
         vce_debug_close();
-        return -1;
+        return 920;
     }
 
     /* Allocate (X'X)^{-1} */
@@ -252,16 +252,17 @@ static ST_int cqreg_vce_iid(ST_double *V,
     if (XtX_inv == NULL) {
         vce_debug_log("  ERROR: XtX_inv alloc failed\n");
         vce_debug_close();
-        return -1;
+        return 920;
     }
 
     vce_debug_log("  Calling cqreg_compute_xtx_inv...\n");
     /* Compute (X'X)^{-1} */
-    if (cqreg_compute_xtx_inv(XtX_inv, X, jw, N, K) != 0) {
+    ST_int inv_rc = cqreg_compute_xtx_inv(XtX_inv, X, jw, N, K);
+    if (inv_rc != 0) {
         vce_debug_log("  ERROR: cqreg_compute_xtx_inv failed\n");
         ctools_aligned_free(XtX_inv);
         vce_debug_close();
-        return -1;
+        return inv_rc;
     }
     vce_debug_log("  cqreg_compute_xtx_inv returned successfully\n");
 
@@ -294,27 +295,63 @@ static ST_int cqreg_vce_iid(ST_double *V,
  * Robust and Cluster VCE for the Kernel Method (qreg's VCE_kernel)
  * ============================================================================ */
 
-/*
- * Generalized inverse of a symmetric matrix as Stata's invsym(): sweep the
- * pivots in order; a pivot that is not positive or is below 1e-13 times its
- * original diagonal element is skipped and its row and column are zero in
- * the result. With all pivots swept this is the ordinary inverse.
- * A and inv are K x K; they may not overlap.
- */
 /* Set when cqreg_invsym skips a pivot; cqreg_compute_vce resets and reads it
  * (one fit at a time per plugin call). */
 static int cqreg_invsym_skipped = 0;
 
+/* Column j of the original design is 2^cqreg_invsym_exponent[j] times that of
+ * the scaled one (NULL: unscaled); set by cqreg_compute_vce as well. */
+static const int *cqreg_invsym_exponent = NULL;
+
+/* The remaining pivot that is largest in the units of the original columns,
+ * the first of those that agree to 1e-9; -1 when none is usable. */
+static ST_int cqreg_next_pivot(const ST_double *A, const ST_double *inv, ST_int K,
+                               const unsigned char *swept)
+{
+    ST_double largest = 0.0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (ST_int p = 0; p < K; p++) {
+            ST_double d = inv[p * K + p];
+            if (swept[p] || !(d > 0.0) || !(d > 1e-13 * A[p * K + p])) continue;
+            if (cqreg_invsym_exponent != NULL) d = scalbn(d, 2 * cqreg_invsym_exponent[p]);
+            if (pass == 0) largest = fmax(largest, d);
+            else if (d >= largest * (1.0 - 1e-9)) return p;
+        }
+    }
+    return -1;
+}
+
+/*
+ * Generalized inverse of a symmetric matrix by sweeping. A pivot that is not
+ * positive or is below 1e-13 times its original diagonal element is skipped,
+ * and its row and column are zero in the result. With all pivots swept, in
+ * order, this is the ordinary inverse. When one is skipped the sweep is
+ * redone with the largest remaining pivot first, which keeps the constant
+ * and leaves out a level, as Stata's invsym() does in qreg. (Between columns
+ * whose remaining pivots tie, Stata's choice depends on rounding.)
+ * A and inv are K x K; they may not overlap.
+ */
 static ST_int cqreg_invsym(const ST_double *A, ST_int K, ST_double *inv)
 {
-    ST_int i, j, p;
+    ST_int i, j, p, step;
+    int largest_first = 0;
     unsigned char *swept = (unsigned char *)calloc((size_t)K, 1);
-    if (swept == NULL) return -1;
+    if (swept == NULL) return 920;
 
     memcpy(inv, A, (size_t)K * K * sizeof(ST_double));
-    for (p = 0; p < K; p++) {
+    for (step = 0; step < K; step++) {
+        p = largest_first ? cqreg_next_pivot(A, inv, K, swept) : step;
+        if (p < 0) break;
         ST_double d = inv[p * K + p];
-        if (!(d > 0.0) || !(d > 1e-13 * A[p * K + p])) { cqreg_invsym_skipped = 1; continue; }
+        if (!(d > 0.0) || !(d > 1e-13 * A[p * K + p])) {
+            /* Only in the ordered sweep: start again */
+            cqreg_invsym_skipped = 1;
+            largest_first = 1;
+            memcpy(inv, A, (size_t)K * K * sizeof(ST_double));
+            memset(swept, 0, (size_t)K);
+            step = -1;
+            continue;
+        }
         /* Rank-one update of the other rows and columns */
         for (i = 0; i < K; i++) {
             if (i == p) continue;
@@ -361,10 +398,10 @@ static ST_int cqreg_kernel_hessian_inv(ST_double *H, const ST_double *X,
 {
     size_t kk_size;
     if (ctools_safe_alloc_size((size_t)K, (size_t)K, sizeof(ST_double), &kk_size) != 0) {
-        return -1;
+        return 920;
     }
     ST_double *XKX = (ST_double *)ctools_cacheline_alloc(kk_size);
-    if (XKX == NULL) return -1;
+    if (XKX == NULL) return 920;
 
     blas_xtdx(XKX, X, N, K, kval);
     for (ST_int j = 0; j < K * K; j++) {
@@ -390,14 +427,14 @@ static ST_int cqreg_vce_robust_kernel(ST_double *V,
 {
     size_t kk_size;
     if (ctools_safe_alloc_size((size_t)K, (size_t)K, sizeof(ST_double), &kk_size) != 0) {
-        return -1;
+        return 920;
     }
     ST_double *H = (ST_double *)ctools_cacheline_alloc(kk_size);
     ST_double *XtX = (ST_double *)ctools_cacheline_alloc(kk_size);
-    ST_int rc = -1;
+    ST_int rc = 920;
 
     if (H == NULL || XtX == NULL) goto cleanup;
-    if (cqreg_kernel_hessian_inv(H, X, kval, N, K, kbwidth) != 0) goto cleanup;
+    if ((rc = cqreg_kernel_hessian_inv(H, X, kval, N, K, kbwidth)) != 0) goto cleanup;
     if (jw != NULL) cqreg_xtdx_lanes(XtX, X, jw, N, K);
     else cqreg_compute_xtx(XtX, X, N, K);
 
@@ -436,14 +473,14 @@ static ST_int cqreg_vce_cluster_kernel(ST_double *V,
                                        ST_double kbwidth)
 {
     ST_int i, j, k, g;
-    ST_int rc = -1;
+    ST_int rc = 920;            /* only allocations fail before the product */
     ST_int *cluster_map = NULL;
     ST_double *H = NULL, *M = NULL, *u = NULL;
     unsigned char *used = NULL;
 
     size_t kk_size;
     if (ctools_safe_alloc_size((size_t)K, (size_t)K, sizeof(ST_double), &kk_size) != 0) {
-        return -1;
+        return 920;
     }
     H = (ST_double *)ctools_cacheline_alloc(kk_size);
     M = (ST_double *)ctools_cacheline_alloc(kk_size);
@@ -491,7 +528,7 @@ static ST_int cqreg_vce_cluster_kernel(ST_double *V,
         goto cleanup;
     }
 
-    if (cqreg_kernel_hessian_inv(H, X, kval, N, K, kbwidth) != 0) goto cleanup;
+    if ((rc = cqreg_kernel_hessian_inv(H, X, kval, N, K, kbwidth)) != 0) goto cleanup;
     if (cqreg_sandwich_product(V, H, M, K) != 0) {
         rc = 920;
         goto cleanup;
@@ -608,7 +645,7 @@ static ST_int cqreg_vce_robust_fitted(ST_double *V,
     size_t kk_size;
     if (ctools_safe_alloc_size((size_t)K, (size_t)K, sizeof(ST_double), &kk_size) != 0) {
         vce_debug_log("  ERROR: size overflow\n");
-        return -1;
+        return 920;
     }
 
     /* Allocate matrices */
@@ -618,7 +655,7 @@ static ST_int cqreg_vce_robust_fitted(ST_double *V,
 
     if (XDX == NULL || XDX_inv == NULL || XtX == NULL) {
         vce_debug_log("  ERROR: allocation failed\n");
-        rc = -1;
+        rc = 920;
         goto cleanup;
     }
 
@@ -635,10 +672,7 @@ static ST_int cqreg_vce_robust_fitted(ST_double *V,
     /* H = invsym(X'DX), as qreg's VCE_fitted: directions without density
        (a level or the constant whose observations all have f_i = 0) are
        zeroed rather than inverted, so V has qreg's zero rows there */
-    if (cqreg_invsym(XDX, K, XDX_inv) != 0) {
-        rc = -1;
-        goto cleanup;
-    }
+    if ((rc = cqreg_invsym(XDX, K, XDX_inv)) != 0) goto cleanup;
 
     vce_debug_log("  XDX_inv[0,0] = %.6e\n", XDX_inv[0]);
 
@@ -649,7 +683,7 @@ static ST_int cqreg_vce_robust_fitted(ST_double *V,
     /* temp = X'X * (X'DX)^{-1} */
     ST_double *temp = (ST_double *)ctools_cacheline_alloc(kk_size);
     if (temp == NULL) {
-        rc = -1;
+        rc = 920;
         goto cleanup;
     }
 
@@ -725,7 +759,7 @@ static ST_int cqreg_vce_cluster(ST_double *V,
     /* Compute size with overflow check */
     size_t kk_size;
     if (ctools_safe_alloc_size((size_t)K, (size_t)K, sizeof(ST_double), &kk_size) != 0) {
-        return -1;
+        return 920;
     }
 
     /* Allocate matrices */
@@ -735,22 +769,19 @@ static ST_int cqreg_vce_cluster(ST_double *V,
     cluster_map = (ST_int *)ctools_safe_malloc2((size_t)N, sizeof(ST_int));
 
     if (XtX_inv == NULL || M == NULL || score_g == NULL || cluster_map == NULL) {
-        rc = -1;
+        rc = 920;
         goto cleanup;
     }
 
     /* Map cluster IDs to 0-indexed */
     ST_int actual_num_clusters = num_clusters;
     if (cqreg_map_clusters(cluster_ids, N, cluster_map, &actual_num_clusters) != 0) {
-        rc = -1;
+        rc = 920;
         goto cleanup;
     }
 
     /* Compute (X'X)^{-1} */
-    if (cqreg_compute_xtx_inv(XtX_inv, X, NULL, N, K) != 0) {
-        rc = -1;
-        goto cleanup;
-    }
+    if ((rc = cqreg_compute_xtx_inv(XtX_inv, X, NULL, N, K)) != 0) goto cleanup;
 
     /* Compute cluster-robust meat:
      * M = sum_g (sum_i in g: psi_i * X_i) * (sum_i in g: psi_i * X_i)'
@@ -763,7 +794,7 @@ static ST_int cqreg_vce_cluster(ST_double *V,
     /* Allocate storage for cluster scores */
     ST_double **cluster_scores = (ST_double **)calloc(actual_num_clusters, sizeof(ST_double *));
     if (cluster_scores == NULL) {
-        rc = -1;
+        rc = 920;
         goto cleanup;
     }
 
@@ -772,7 +803,7 @@ static ST_int cqreg_vce_cluster(ST_double *V,
         if (cluster_scores[g] == NULL) {
             for (i = 0; i < g; i++) free(cluster_scores[i]);
             free(cluster_scores);
-            rc = -1;
+            rc = 920;
             goto cleanup;
         }
     }
@@ -952,11 +983,14 @@ ST_int cqreg_compute_vce(cqreg_state *state, const ST_double *X)
     }
 
     state->vce_unshifted = 0;
+    state->vce_singular = 0;
     cqreg_invsym_skipped = 0;
+    cqreg_invsym_exponent = state->x_exponent;
     ST_int rc = cqreg_compute_vce_in(state, X);
     if (rc != 0 || !cqreg_invsym_skipped || state->vce_type == CQREG_VCE_IID) {
         return rc;
     }
+    state->vce_singular = 1;
 
     ST_int N = state->N, K = state->K, last = K - 1, shifted = 0;
     for (ST_int j = 0; j < last; j++) {

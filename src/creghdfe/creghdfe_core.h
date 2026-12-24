@@ -111,6 +111,9 @@ void creghdfe_column_build(const creghdfe_columns *C, const creghdfe_columns_opt
  * Not for the double-double sums (use_quad) nor for a caller that wants the
  * unscaled rows as well: those take creghdfe_column_build().
  */
+/* The standard deviation of column k over the kept rows without weights */
+ST_double creghdfe_column_plain_sd(const creghdfe_columns *C, ST_int k);
+
 typedef struct
 {
     const ST_int *levels;    /* the 1-based level of every kept row */

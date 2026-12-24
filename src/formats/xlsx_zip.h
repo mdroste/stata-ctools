@@ -1,6 +1,6 @@
 /*
- * cimport_xlsx_zip.h
- * ZIP archive interface for XLSX import
+ * xlsx_zip.h
+ * ZIP archive interface for XLSX files
  *
  * Provides simple wrappers around miniz for XLSX file extraction.
  * XLSX files are ZIP archives containing XML files.
@@ -25,6 +25,9 @@ typedef struct xlsx_zip_archive xlsx_zip_archive;
  * Returns NULL on failure.
  */
 xlsx_zip_archive *xlsx_zip_open_file(const char *filename);
+
+/* The same; *no_memory tells a failed allocation from an unusable file. */
+xlsx_zip_archive *xlsx_zip_open_checked(const char *filename, bool *no_memory);
 
 /*
  * Close a ZIP archive and free resources.
@@ -85,8 +88,6 @@ void *xlsx_zip_extract_direct(xlsx_zip_archive *archive, size_t file_index, size
 #define XLSX_PATH_WORKBOOK "xl/workbook.xml"
 #define XLSX_PATH_SHARED_STRINGS "xl/sharedStrings.xml"
 #define XLSX_PATH_STYLES "xl/styles.xml"
-#define XLSX_PATH_CONTENT_TYPES "[Content_Types].xml"
-#define XLSX_PATH_RELS "xl/_rels/workbook.xml.rels"
 
 /* Worksheet path template (sheet1.xml, sheet2.xml, etc.) */
 #define XLSX_WORKSHEET_FMT "xl/worksheets/sheet%d.xml"

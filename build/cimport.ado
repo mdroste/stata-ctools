@@ -17,6 +17,12 @@ program define cimport, rclass
             capture plugin call ctools_plugin, "cimport clear"
             capture plugin call ctools_plugin, "cio clear"
             capture plugin call ctools_plugin, "cparquet clear"
+            * After a Break no handler has dropped its transfer globals and
+            * timing scalars
+            capture macro drop CTOOLS_CIO_* CTOOLS_PQ_*
+            capture scalar drop _cimport_time_mmap _cimport_time_encoding _cimport_time_parse _cimport_time_infer
+            capture scalar drop _cimport_time_cache _cimport_time_store _cimport_time_total
+            capture scalar drop _cimport_threads_max _cimport_openmp_enabled
         }
     }
     if `rc' exit `rc'
@@ -82,6 +88,10 @@ program define _cimport_dispatch, rclass
         MAXQUOTEDrows(string) EMPTYlines(string) ///
         PARSELocale(string) CHARSET(string) FAVORSTRFixed COLLAPSEDelimiters ///
         SNAPshot FAST TEMPDTA COMPAT(string)]
+    if `threads' < 0 | `threads' > 256 {
+        di as error "threads() must be an integer from 1 through 256"
+        exit 198
+    }
     if "`compat'" != "" {
         if "`compat'" != "import" {
             di as error "specify compat(import)"
@@ -1756,6 +1766,41 @@ program define _cio_import, rclass
     local nobs = $CTOOLS_CIO_nobs
     local nvar = $CTOOLS_CIO_nvar
     local nlabels = $CTOOLS_CIO_nlabels
+    if inlist("`kind'","xls","xlsx") & `"`wanted'"'!="" & `nvar' {
+        capture noisily {
+            foreach j in 1 `nvar' {
+                plugin call ctools_plugin, "cio column `j'"
+                mata: st_local("edge`j'",strofreal(_cio_excel_index(st_global("CTOOLS_CIO_excel_column"))))
+            }
+            * Native allows one column past the data, unless cellrange() names
+            * a lower right cell
+            local bounded = strpos("`cellrange'",":")>0
+            _cio_excel_select `edge1' `=`edge`nvar''+!`bounded'' `wanted'
+            * Names past that cell, though not past its column's number, read
+            * the worksheet on to the right, as in native. The sheet may end
+            * before the last of them.
+            if `bounded' & `unplaced'>`nvar' {
+                local tail = regexr("`cellrange'","^.*:[^0-9]*","")
+                gettoken head : __cio_cellrange, parse(":")
+                if "`head'"==":" local head ""
+                forvalues k=`unplaced'(-1)`nvar' {
+                    mata: st_local("__cio_cellrange","`head':"+_cio_excel_column(`edge1'+`k'-1)+"`tail'")
+                    local quiet = cond(`k'>`nvar',"","noisily")
+                    capture `quiet' plugin call ctools_plugin, "cio `operation' `kind'"
+                    if !_rc | _rc==1 | `k'==`nvar' continue, break
+                }
+                if _rc exit _rc
+                local nobs = $CTOOLS_CIO_nobs
+                local nvar = $CTOOLS_CIO_nvar
+            }
+        }
+        local rc = _rc
+        if `rc' {
+            capture plugin call ctools_plugin, "cio clear"
+            macro drop CTOOLS_CIO_*
+            exit `rc'
+        }
+    }
     if "`describe'" != "" {
         local nmembers $CTOOLS_CIO_nmembers
         * Member names, variable names and labels come from the file: they are
@@ -1861,6 +1906,59 @@ program define _cio_import, rclass
     return local filename `"`macval(using)'"'
 end
 
+* An Excel column list, with the sheet's columns by number: first of the
+* imported area, last that a list may name. The caller's wanted becomes
+* name=column for every name, and its unplaced the count of names given
+* without a column. As native, these take the area's columns in order, by
+* their place among such names, not in the whole list; the count of all names,
+* not the column of each, is held against last.
+program define _cio_excel_select
+    version 14.1
+    gettoken first 0 : 0
+    gettoken last rest : 0
+    local count 0
+    local unplaced 0
+    while strtrim(`"`rest'"')!="" {
+        gettoken name rest : rest, parse(" =")
+        capture confirm name `name'
+        if _rc {
+            di as error `"`name' invalid varname"'
+            exit 198
+        }
+        if `: list name in desired' exit 198
+        local desired `desired' `name'
+        local ++count
+        gettoken equal tail : rest, parse(" =")
+        if "`equal'"=="=" {
+            gettoken column rest : tail
+            local column=upper("`column'")
+            mata: st_local("index",strofreal(_cio_excel_index(st_local("column"))))
+            local side = cond(`index'<`first',"left",cond(`index'>`last',"right",""))
+            if inlist(`index',0,.) {
+                di as error `"`column': column name out of range in extvarlist"'
+                exit 198
+            }
+            if "`side'"!="" {
+                di as error "invalid column range in extvarlist;"
+                di as error "    A column in extvarlist is to the `side' of the data area in the worksheet"
+                exit 198
+            }
+        }
+        else {
+            local ++unplaced
+            mata: st_local("column",_cio_excel_column(`first'+`unplaced'-1))
+        }
+        local placed `placed' `name'=`column'
+    }
+    if `count'>`last' {
+        di as error "invalid column range in extvarlist;"
+        di as error "    Too many variables are specified for the data area in the worksheet."
+        exit 198
+    }
+    c_local wanted `"`placed'"'
+    c_local unplaced `unplaced'
+end
+
 program define _cio_import_load
     version 14.1
     gettoken kind 0 : 0, parse(" ,")
@@ -1909,8 +2007,20 @@ program define _cio_import_load
             if "`case'" == "upper" local vname = ustrupper("`vname'")
         }
         if !inlist("`kind'","xls","xlsx") {
+            * A Stata reserved word (long, if, _n) passes confirm new variable
+            mata: st_local("__badname", strofreal(!st_isvarname(st_local("vname"))))
             capture confirm new variable `vname'
-            if _rc local vname "v`j'"
+            if _rc | `__badname' {
+                * Native's names: v# by position, for SPSS _v1, _v2, ...
+                local __base = cond("`kind'" == "spss" & `__badname', "_v", "v")
+                local __k = cond("`__base'" == "_v", 1, `j')
+                capture confirm new variable `__base'`__k'
+                while _rc {
+                    local ++__k
+                    capture confirm new variable `__base'`__k'
+                }
+                local vname "`__base'`__k'"
+            }
         }
         if $CTOOLS_CIO_external local external `external' `j'
         if $CTOOLS_CIO_numerictext local textnumbers `textnumbers' `j'
@@ -2002,19 +2112,12 @@ program define _cio_import_load
         local desired ""
         local selected ""
         local position 0
+        * _cio_excel_select gave every name its column
         while strtrim(`"`rest'"')!="" {
             gettoken name rest : rest, parse(" =")
-            if `: list name in desired' exit 198
+            gettoken equal rest : rest, parse(" =")
+            gettoken column rest : rest
             local ++position
-            gettoken equal tail : rest, parse(" =")
-            local column ""
-            if "`equal'"=="=" {
-                gettoken column rest : tail
-                local column=upper("`column'")
-            }
-            else {
-                mata: st_local("column",_cio_excel_column(`position'))
-            }
             local index 0
             forvalues j=1/`nvar' {
                 if "`sourcecol`j''"=="`column'" local index `j'
@@ -2022,9 +2125,6 @@ program define _cio_import_load
             tempvar picked`position'
             if !`index' {
                 if !`nvar' exit 198
-                mata: st_local("columnindex",strofreal(_cio_excel_index(st_local("column"))))
-                mata: st_local("columnlimit",strofreal(_cio_excel_index(st_local("sourcecol`nvar'"))+1))
-                if `columnindex'<1 | `columnindex'>`columnlimit' exit 198
                 if "`allstring'"!="" quietly gen str1 `picked`position''=""
                 else {
                     quietly gen byte `picked`position''=.
@@ -2178,7 +2278,8 @@ void _cio_excel_candidate(real scalar j, string scalar casing) {
    plugin call itself) */
 void _cio_label_format(string scalar vname) {
     st_varlabel(vname,st_global("CTOOLS_CIO_labelnumber")=="" ? st_global("CTOOLS_CIO_label") : strtrim(strofreal(strtoreal(st_global("CTOOLS_CIO_labelnumber")),"%18.0g")))
-    st_varformat(vname,st_global("CTOOLS_CIO_format"))
+    /* A width and decimals that make no Stata format get %10.0g, as in native */
+    st_varformat(vname,st_isnumvar(vname) & !st_isnumfmt(st_global("CTOOLS_CIO_format")) ? "%10.0g" : st_global("CTOOLS_CIO_format"))
 }
 void _cio_excel_names(real scalar n) {
     string rowvector names, fallback
@@ -2829,7 +2930,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

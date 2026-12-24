@@ -100,14 +100,15 @@ void cexport_context_cleanup(cexport_context *ctx)
 int cexport_parse_args(cexport_context *ctx, const char *args)
 {
     char *args_copy = strdup(args);
-    if (args_copy == NULL) return -1;
+    if (args_copy == NULL) return 920;
 
     char *saveptr;
     char *token;
     int arg_idx = 0;
-    if (cexport_read_local("filename", &ctx->filename) || !ctx->filename[0]) {
+    ST_retcode rc = cexport_read_local("filename", &ctx->filename);
+    if (rc || !ctx->filename[0]) {
         free(args_copy);
-        return 198;
+        return rc ? rc : 198;
     }
 
     token = strtok_r(args_copy, " \t", &saveptr);
@@ -179,7 +180,7 @@ int cexport_parse_args(cexport_context *ctx, const char *args)
 
     if (ctx->filename == NULL) {
         SF_error("cexport: no output filename specified\n");
-        return -1;
+        return 198;
     }
 
     return 0;

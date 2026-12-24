@@ -888,7 +888,8 @@ ST_retcode cbsample_main(const char *args) {
     /* weight(): directidx= is the user's variable and directmax= the
      * largest count its storage type holds exactly, without the promotion
      * replace would make. When every count fits, they go straight there
-     * and the ado skips its replace (_cbsample_direct). */
+     * and the ado skips its replace (_cbsample_direct, saved before the store:
+     * the ado marks the data changed also when the store fails or stops). */
     int out_idx = freq_idx;
     if (direct_idx && !SF_var_is_string(direct_idx)) {
         double max_count = 0.0;
@@ -896,11 +897,11 @@ ST_retcode cbsample_main(const char *args) {
             if (freq_weights[i] > max_count) max_count = freq_weights[i];
         if (max_count <= direct_max) out_idx = direct_idx;
     }
+    if (direct_idx &&
+        (rc = SF_scal_save("_cbsample_direct", (double)(out_idx == direct_idx)))) goto cleanup;
     int store_rc = cbsample_store_counts(out_idx, freq_weights, nobs, obs_map, obs_start,
                                          ctools_parse_bool_option(args, "fillall"), copies_form);
     if (store_rc) { rc = store_rc; goto cleanup; }
-    if (direct_idx &&
-        (rc = SF_scal_save("_cbsample_direct", (double)(out_idx == direct_idx)))) goto cleanup;
     /* copies: whether the expansion pass can write every variable (none is
      * a strL); the ado runs expand otherwise */
     if (copies_form) {

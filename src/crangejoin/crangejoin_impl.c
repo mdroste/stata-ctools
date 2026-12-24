@@ -263,7 +263,7 @@ ST_retcode crangejoin_main(const char *args)
          * Workers own disjoint row ranges, avoiding cross-column false sharing. */
         const size_t tile = 4096, nm = state.master.data.nobs;
         const size_t nwrite = fault_store ? state.nout / 2 : state.nout;
-        #pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) if(state.nout > 10000) reduction(max:rc)
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(ctools_get_max_threads()) if(state.nout > 10000) reduction(max:rc)
         for (size_t begin = 0; begin < nwrite; begin += tile) {
             size_t end = begin + tile < nwrite ? begin + tile : nwrite;
             size_t l = 0, r = nm;

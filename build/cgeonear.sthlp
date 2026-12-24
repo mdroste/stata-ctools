@@ -73,6 +73,7 @@ distances
 
 {syntab:Ellipsoid}
 {synopt:{opt e:llipsoid(#1,#2)}}custom ellipsoid parameters ({it:a}, {it:f}^-1){p_end}
+{synopt:{opt m:axiter(#)}}maximum number of Vincenty iterations; default 25{p_end}
 
 {syntab:Sphere}
 {synopt:{opt s:phere}}calculate great-circle distances{p_end}
@@ -80,7 +81,7 @@ distances
 
 {syntab:ctools}
 {synopt:{opt threads(#)}}maximum number of threads{p_end}
-{synopt:{opt verbose}}report the run time{p_end}
+{synopt:{opt verbose}}report the run time (with {opt generate()}){p_end}
 {synoptline}
 {p2colreset}{...}
 
@@ -161,9 +162,9 @@ In this mode give only {cmd:geonear} options and omit {opt threads()} and
 
 {dlgtab:Main}
 
-{phang}{opt wide} returns the results in wide form. With {opt nearcount()}
-omitted, the nearest neighbor is identified by the variables {cmd:nid} and
-{cmd:km_to_nid}. Otherwise the variables are {cmd:nid1} {cmd:km_to_nid1}
+{phang}{opt wide} returns the results in wide form. For one neighbor, the
+default, the variables are {cmd:nid} and {cmd:km_to_nid}. With
+{opt nearcount(#)} above 1 they are {cmd:nid1} {cmd:km_to_nid1}
 {cmd:nid2} {cmd:km_to_nid2} ... {cmd:nid}{it:#} {cmd:km_to_nid}{it:#}, nearest
 first. {opt genstub()} replaces {cmd:nid}. The identifier variables have the
 storage type of {it:nborid}.
@@ -173,12 +174,13 @@ neighbor found. {opt within()} and {opt nearcount()} can be combined: a
 neighbor that satisfies either is returned.
 
 {phang}{opt nearcount(#)} requests the {it:#} nearest neighbors of each base
-location; the default is 1. Neighbors at the same distance are ranked by
+location; the default is 1. {it:nborfile} must hold at least {it:#} neighbors, one
+more with {opt ignoreself} (otherwise error 2001). Neighbors at the same distance are ranked by
 ascending {it:nborid}. In long form, {cmd:nearcount(0)} with {opt within()}
 returns only the neighbors within that distance; base locations without any
 are left out. In long form, neighbors at a distance of exactly 0 (the same
-location) are always returned, as in {cmd:geonear}, whose {opt within()}
-distance is 0 when not specified.
+location) are always returned, unless {opt ignoreself} or {opt limit()} removes
+them, as in {cmd:geonear}, whose {opt within()} distance is 0 when not specified.
 
 {phang}{opt ignoreself} ignores the distance from a base location to the
 neighbor with the same identifier, for when {it:baseid} and {it:nborid}
@@ -191,7 +193,8 @@ location. A string identifier cannot be compared with a numeric one
 {phang}{opt genstub(str)} names the neighbor variables {it:str} and
 {cmd:km_to_}{it:str} (or {it:str}{it:#} and {cmd:km_to_}{it:str}{it:#}) in
 place of {cmd:nid}. As in {cmd:geonear}, a variable that already has one of
-these names keeps its values; only the others are added.
+these names keeps its values; only the others are added. None of the names may
+be that of {it:baseid} (error 110).
 
 {dlgtab:Long form only}
 
@@ -253,6 +256,9 @@ is the semi-major axis (equatorial radius) in meters and {it:#2} the reciprocal
 of the flattening; for example {cmd:ellipsoid(6377563.396,299.3249646)} for
 Airy 1830.
 
+{phang}{opt maxiter(#)}, an undocumented option of {cmd:geodist}, sets the
+maximum number of Vincenty iterations; the default is 25.
+
 {dlgtab:Sphere}
 
 {phang}{opt sphere} requests great-circle distances.
@@ -265,7 +271,7 @@ radius of {it:#} km; the default is 6371, the earth's mean radius.
 {phang}{opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
 
-{phang}{opt verbose} displays a timing breakdown.
+{phang}{opt verbose}, with {opt generate()}, displays a timing breakdown.
 
 {marker remarks}{...}
 
@@ -281,16 +287,14 @@ number of pairs per base location.
 unique base and neighbor locations, the threads used, the number of geodetic
 distances computed and the run time.
 
-{pstd}Distances agree with those of {cmd:geonear} and {cmd:geodist}. On
-Windows, they are identical, except that an ellipsoid distance can
-occasionally differ in its last digit or two. Results do not depend on the
+{pstd}On macOS and Linux, distances are those of {cmd:geodist} 1.1.0 and, except
+as listed below, {cmd:geonear} 2.0.3. On Windows, a few ellipsoid distances in
+10,000 can also differ in the last digit or two. Results do not depend on the
 number of threads.
 
-{pstd}The distance form gives the same results as {cmd:geodist} 1.1.0. As in
-{cmd:geodist}, each coordinate variable's range is checked only on the
-observations in the sample where the variables before it are nonmissing, and
-the undocumented option {opt maxiter(#)} (default 25) sets the maximum
-number of Vincenty iterations.
+{pstd}As in {cmd:geodist}, the distance form checks each coordinate variable's
+range only on the observations in the sample where the variables before it are
+nonmissing.
 
 {pstd}Where the compiled nearest-neighbor form differs from {cmd:geonear} 2.0.3:
 
@@ -340,8 +344,8 @@ the retained columns so their old values can be distinguished from new results.
 
 {title:Examples}
 
-{pstd}Base locations: 3,278 census block group centroids in Colorado; neighbor
-locations: 1,000 cell towers.{p_end}
+{pstd}Simulated locations in Colorado: 3,278 census block groups (the base
+locations) and 1,000 cell towers (the neighbor locations).{p_end}
 
 {phang2}{cmd:. clear}{p_end}
 {phang2}{cmd:. set seed 123456}{p_end}
@@ -395,12 +399,22 @@ the Detroit Metro Airport, on the ellipsoid and on a sphere:{p_end}
 
 {title:Stored results}
 
-{pstd}In the compiled nearest-neighbor form, {opt verbose} checks one
-additional candidate where needed. {cmd:r(tied_bases)} counts distinct
-bases with an exact distance tie at the selection boundary.
-{cmd:r(failed_pairs)} counts returned pairs with a nonconvergent
-ellipsoid calculation. Repeated base observations count once.
-{cmd:r(skipped)} lists wide output names retained from the master data.
+{pstd}The compiled nearest-neighbor form stores the following in {cmd:r()}:
+
+{synoptset 18 tabbed}{...}
+{p2col 5 18 22 2: Scalars (with {opt verbose})}{p_end}
+{synopt:{cmd:r(tied_bases)}}base locations with an exact distance tie at the
+selection boundary{p_end}
+{synopt:{cmd:r(failed_pairs)}}returned pairs whose ellipsoid calculation did not
+converge{p_end}
+
+{p2col 5 18 22 2: Macros}{p_end}
+{synopt:{cmd:r(skipped)}}in wide form, the existing variables that kept their
+values, if any{p_end}
+{p2colreset}{...}
+
+{pstd}{opt verbose} checks one additional candidate where needed. Repeated
+observations of a base location count once.
 
 {pstd}The distance form with no coordinate in a variable stores the following
 in {cmd:r()}:
@@ -411,8 +425,7 @@ in {cmd:r()}:
 {synopt:{cmd:r(iterations)}}the number of iterations (ellipsoid only){p_end}
 {p2colreset}{...}
 
-{pstd}The nearest-neighbor form and the distance form with variables store
-nothing.
+{pstd}The distance form with a coordinate in a variable stores nothing.
 
 
 {title:Author}

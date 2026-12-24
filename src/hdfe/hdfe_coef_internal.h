@@ -548,9 +548,8 @@ typedef struct hdfe_lap hdfe_lap;
 
 /* Factor of the Laplacian with edges (eu[e], ev[e]) of weight ew[e] > 0 on
  * vertices 0..n-1. The edge arrays are scratch (they are rewritten).
- * Deterministic: the sampling uses a fixed seed. NULL when memory runs out. */
-hdfe_lap *hdfe_lap_factor(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew);
-/* The same, given up (NULL with *over set) before it is made when the
+ * Deterministic: the sampling uses a fixed seed. NULL when memory runs out,
+ * or (max_entries > 0) with *over set: before the factor is made when the
  * merged graph has more than max_entries / 2 edges, or as it is made once it
  * holds more than max_entries entries: graphs of firms in regions or along
  * chains end with 1.2-1.8 entries per edge, well-connected graphs fill in to

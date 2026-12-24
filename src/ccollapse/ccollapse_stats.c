@@ -835,6 +835,291 @@ static stata_retcode cc_source(const cc_job *job, size_t source, const cc_parts 
     return STATA_OK;
 }
 
+/* ===========================================================================
+   One source in one part (ccollapse_stream.c)
+   =========================================================================== */
+
+int cc_source_passes(const cc_stream_spec *spec, size_t source)
+{
+    cc_job job;
+    memset(&job, 0, sizeof(job));
+    job.targets = spec->targets;
+    job.ntargets = spec->ntargets;
+    int first = 0;
+    for (size_t t = 0; t < spec->ntargets; t++)
+    {
+        if ((size_t)spec->targets[t].source != source)
+            continue;
+        if (cc_stat_is_quantile(spec->targets[t].stat))
+            return CC_PASSES_PERCENTILE;
+        first |= spec->targets[t].stat == CC_STAT_FIRST;
+    }
+    const cc_needs need = cc_source_needs(&job, source);
+    return need.moments + need.spread + (need.binary || need.negative) + need.min + need.max +
+           (need.last || need.firstnm || need.lastnm) + first;
+}
+
+/* A part's rows, piece by piece: the places [lo, hi) of its rows in chunk c */
+#define CC_EACH_PIECE(view, part, c, lo, hi)                                                      \
+    for (size_t c = 0, lo, hi; c < (view)->nchunks &&                                             \
+                               (lo = c * (view)->chunk +                                          \
+                                     (view)->off[c * ((view)->np + 1) + (part)],                  \
+                               hi = c * (view)->chunk +                                           \
+                                    (view)->off[c * ((view)->np + 1) + (part) + 1], 1);           \
+         c++)
+
+/*
+    The accumulators of a part that is one group, in registers.
+
+    Missing values are skipped without a branch, which random missing values
+    would make unpredictable: a skipped row adds 0.0. That is exact, as a
+    running sum that starts at +0 is never -0 (x - x and 0 + -0 are +0).
+*/
+static void cc_one_moments(const cc_parts_view *view, size_t part, const double *x, const double *w,
+                           double missval, cc_acc *a)
+{
+    uint32_t n = 0;
+    double s = 0.0, sumw = 0.0, raw = 0.0;
+    if (!w)
+        CC_EACH_PIECE(view, part, c, lo, hi)
+            for (size_t i = lo; i < hi; i++)
+            {
+                const double v = x[i];
+                const int good = v < missval;
+                n += (uint32_t)good;
+                s += good ? v : 0.0;
+            }
+    else
+        CC_EACH_PIECE(view, part, c, lo, hi)
+            for (size_t i = lo; i < hi; i++)
+            {
+                const double v = x[i], wv = w[i] * v;
+                const int good = v < missval;
+                n += (uint32_t)good;
+                sumw += good ? w[i] : 0.0;
+                s += good ? wv : 0.0;
+                raw += good ? v : 0.0;
+            }
+    a->n[0] = n;
+    a->swx[0] = s;
+    if (a->sw)
+        a->sw[0] = sumw;
+    if (a->rs)
+        a->rs[0] = raw;
+}
+
+static void cc_one_spread(const cc_parts_view *view, size_t part, const double *x, const double *w,
+                          double missval, cc_acc *a)
+{
+    const double m = a->mean[0];
+    double b = 0.0;
+    if (!w)
+        CC_EACH_PIECE(view, part, c, lo, hi)
+            for (size_t i = lo; i < hi; i++)
+            {
+                const double d = x[i] - m, dd = d * d;
+                b += x[i] < missval ? dd : 0.0;
+            }
+    else
+        CC_EACH_PIECE(view, part, c, lo, hi)
+            for (size_t i = lo; i < hi; i++)
+            {
+                const double d = x[i] - m, dd = (w[i] * d) * d;
+                b += x[i] < missval ? dd : 0.0;
+            }
+    a->b[0] = b;
+}
+
+static void cc_one_extremes(const cc_parts_view *view, size_t part, const double *x,
+                            double missval, cc_acc *a)
+{
+    double mn = HUGE_VAL, mx = -HUGE_VAL, mxall = -HUGE_VAL;
+    if (a->mn)
+        CC_EACH_PIECE(view, part, c, lo, hi)
+            for (size_t i = lo; i < hi; i++)
+                mn = x[i] < mn ? x[i] : mn;
+    if (a->mx)
+        CC_EACH_PIECE(view, part, c, lo, hi)
+            for (size_t i = lo; i < hi; i++)
+            {
+                const double v = x[i];
+                const int good = v < missval;
+                mx = good && v > mx ? v : mx;
+                mxall = !good && v > mxall ? v : mxall;
+            }
+    if (a->mn)
+        a->mn[0] = mn;
+    if (a->mx)
+    {
+        a->mx[0] = mx;
+        a->mxall[0] = mxall;
+    }
+}
+
+/* The same for a part of several groups, one piece at a time */
+static void cc_many_moments(const double *x, const double *w, const uint32_t *gid, size_t lo,
+                            size_t hi, double missval, cc_acc *a)
+{
+    uint32_t *n = a->n;
+    double *swx = a->swx, *sw = a->sw, *rs = a->rs;
+    if (!w)
+        for (size_t i = lo; i < hi; i++)
+        {
+            const uint32_t g = gid[i];
+            const double v = x[i];
+            const int good = v < missval;
+            n[g] += (uint32_t)good;
+            swx[g] += good ? v : 0.0;
+        }
+    else
+        for (size_t i = lo; i < hi; i++)
+        {
+            const uint32_t g = gid[i];
+            const double v = x[i], wv = w[i] * v;
+            const int good = v < missval;
+            n[g] += (uint32_t)good;
+            sw[g] += good ? w[i] : 0.0;
+            swx[g] += good ? wv : 0.0;
+            if (rs)
+                rs[g] += good ? v : 0.0;
+        }
+}
+
+static void cc_many_spread(const double *x, const double *w, const uint32_t *gid, size_t lo,
+                           size_t hi, double missval, cc_acc *a)
+{
+    const double *mean = a->mean;
+    double *b = a->b;
+    if (!w)
+        for (size_t i = lo; i < hi; i++)
+        {
+            const uint32_t g = gid[i];
+            const double d = x[i] - mean[g], dd = d * d;
+            b[g] += x[i] < missval ? dd : 0.0;
+        }
+    else
+        for (size_t i = lo; i < hi; i++)
+        {
+            const uint32_t g = gid[i];
+            const double d = x[i] - mean[g], dd = (w[i] * d) * d;
+            b[g] += x[i] < missval ? dd : 0.0;
+        }
+}
+
+stata_retcode cc_part_source(const cc_stream_spec *spec, const cc_parts_view *view, size_t part,
+                             size_t source, size_t groups, size_t at, const uint32_t *to,
+                             double *const *values)
+{
+    cc_groups local;
+    memset(&local, 0, sizeof(local));
+    local.ngroups = groups;
+    cc_job job;
+    memset(&job, 0, sizeof(job));
+    job.weight = view->w;
+    job.wtype = spec->wtype;
+    job.groups = &local;
+    job.targets = spec->targets;
+    job.ntargets = spec->ntargets;
+    const cc_needs need = cc_source_needs(&job, source);
+    if (!need.any)
+        return STATA_OK;
+    const double missval = SV_missval;
+    const double *x = view->val[source], *w = view->w;
+    const uint32_t *code = view->code;
+    cc_acc a;
+    stata_retcode rc = cc_acc_alloc(&a, &need, groups, w != NULL);
+    if (rc != STATA_OK)
+        return rc;
+    int first = 0;
+    for (size_t t = 0; t < spec->ntargets; t++)
+        if ((size_t)spec->targets[t].source == source &&
+            (spec->targets[t].stat == CC_STAT_FIRST || spec->targets[t].stat == CC_STAT_FIRSTNM))
+            first = 1;
+    if (first)
+    {
+        local.first = malloc((groups ? groups : 1) * sizeof(*local.first));
+        if (!local.first)
+        {
+            cc_acc_free(&a);
+            return STATA_ERR_MEMORY;
+        }
+        memset(local.first, 0xFF, groups * sizeof(*local.first));
+    }
+    stata_variable var;
+    memset(&var, 0, sizeof(var));
+    var.type = STATA_TYPE_DOUBLE;
+    var.data.dbl = view->val[source];
+
+    const int single = groups == 1;
+    if (single)
+    {
+        if (need.moments)
+            cc_one_moments(view, part, x, w, missval, &a);
+        if (need.min || need.max)
+            cc_one_extremes(view, part, x, missval, &a);
+    }
+    CC_EACH_PIECE(view, part, c, lo, hi)
+    {
+        if (lo == hi)
+            continue;
+        if (need.moments && !single)
+            cc_many_moments(x, w, code, lo, hi, missval, &a);
+        if (need.binary || need.negative)
+            cc_pass_flags(x, code, lo, hi, missval, &a);
+        if ((need.min || need.max) && !single)
+            cc_pass_extremes(x, code, lo, hi, missval, &a);
+        if (need.last || need.firstnm || need.lastnm)
+            cc_pass_rows(&var, code, lo, hi, missval, &a);
+        if (first)
+            for (size_t i = lo; i < hi; i++)
+                if (local.first[code[i]] == CC_NONE)
+                    local.first[code[i]] = (perm_idx_t)i;
+    }
+    if (need.spread)
+    {
+        for (size_t g = 0; g < groups; g++)
+            a.mean[g] = a.n[g] ? a.swx[g] / cc_group_weight(&a, g) : 0.0;
+        if (single)
+            cc_one_spread(view, part, x, w, missval, &a);
+        else
+            CC_EACH_PIECE(view, part, c, lo, hi)
+                cc_many_spread(x, w, code, lo, hi, missval, &a);
+    }
+    for (size_t t = 0; t < spec->ntargets; t++)
+    {
+        const cc_target *target = &spec->targets[t];
+        if ((size_t)target->source != source || cc_stat_is_quantile(target->stat))
+            continue;
+        double *out = to ? values[t] : values[t] + at;
+        const int percent = target->stat == CC_STAT_PERCENT;
+        for (size_t g = 0; g < groups; g++)
+        {
+            const size_t place = to ? to[g] : g;
+            if (place != CC_NONE)
+                out[place] =
+                    percent ? cc_group_weight(&a, g) : cc_finish(&job, target, &a, x, g, missval);
+        }
+    }
+    free(local.first);
+    cc_acc_free(&a);
+    return STATA_OK;
+}
+
+void cc_finish_percent(const cc_stream_spec *spec, double *const *values, size_t ngroups)
+{
+    const double missval = SV_missval;
+    for (size_t t = 0; t < spec->ntargets; t++)
+    {
+        if (spec->targets[t].stat != CC_STAT_PERCENT)
+            continue;
+        double total = 0.0, *v = values[t];
+        for (size_t g = 0; g < ngroups; g++)
+            total += v[g];
+        for (size_t g = 0; g < ngroups; g++)
+            v[g] = cc_storable(v[g] / total * 100.0, missval);
+    }
+}
+
 stata_retcode cc_compute_source(const cc_job *job, size_t source)
 {
     const cc_groups *groups = job->groups;

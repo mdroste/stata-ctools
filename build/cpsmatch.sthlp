@@ -8,6 +8,12 @@
 {viewerjumpto "Stored results" "cpsmatch##results"}{...}
 {viewerjumpto "References" "cpsmatch##references"}{...}
 {viewerjumpto "Acknowledgments" "cpsmatch##acknowledgments"}{...}
+{title:Title}
+
+{phang}
+{bf:cpsmatch} {hline 2} C-accelerated propensity-score and Mahalanobis matching
+
+
 {marker syntax}{...}
 {title:Syntax}
 
@@ -22,9 +28,9 @@
 {synopthdr}
 {synoptline}
 {syntab:Propensity Score}
-{synopt:{opth ps:core(varname)}}use existing propensity score variable{p_end}
-{synopt:{opt logit}}estimate propensity score using logit{p_end}
-{synopt:{opt probit}}estimate propensity score using probit (default){p_end}
+{synopt:{opth p:score(varname)}}use existing propensity score variable{p_end}
+{synopt:{opt l:ogit}}estimate propensity score using logit{p_end}
+{synopt:{opt p:robit}}estimate propensity score using probit (default){p_end}
 {synopt:{opt index}}match on the linear index rather than the probability{p_end}
 {synopt:{opt odds}}match on the log odds of the propensity score{p_end}
 {synopt:{opt qui:etly}}do not display the score model{p_end}
@@ -32,12 +38,12 @@
 
 {syntab:Matching Method}
 {synopt:{opth n:eighbor(#)}}number of nearest neighbors (default: 1){p_end}
-{synopt:{opth cal:iper(#)}}limit neighbor distances, including after smoothing, or set the radius with {opt radius}{p_end}
-{synopt:{opt radius}}radius matching{p_end}
-{synopt:{opt kernel}}kernel matching{p_end}
+{synopt:{opth c:aliper(#)}}limit neighbor distances, including after smoothing, or set the radius with {opt radius}{p_end}
+{synopt:{opt r:adius}}radius matching{p_end}
+{synopt:{opt k:ernel}}kernel matching{p_end}
 {synopt:{opt llr}}local linear regression matching{p_end}
-{synopt:{opth kerneltype(string)}}kernel function: epan, normal, biweight, uniform, tricube{p_end}
-{synopt:{opth bw:idth(#)}}bandwidth for kernel and llr matching (default: 0.06){p_end}
+{synopt:{opth k:erneltype(string)}}kernel function: epan, normal, biweight, uniform, tricube{p_end}
+{synopt:{opth b:width(#)}}bandwidth for kernel and llr matching (default: 0.06){p_end}
 {synopt:{opt spline}}spline-smoothing matching (needs the {cmd:spline} package){p_end}
 {synopt:{opth nk:nots(#)}}number of interior knots for {opt spline}{p_end}
 {synopt:{opth mahal:anobis(varlist)}}match on the Mahalanobis metric of {it:varlist}{p_end}
@@ -45,12 +51,12 @@
 
 {syntab:Matching Options}
 {synopt:{opt strict}}reject nonbinary treatment codes before replacing any outputs{p_end}
-{synopt:{opt com:mon}}impose common support{p_end}
-{synopt:{opt trim(#)}}impose common support by trimming # percent{p_end}
+{synopt:{opt c:ommon}}impose common support{p_end}
+{synopt:{opt trim(#)}}impose common support by trimming # percent; default is {cmd:trim(100)}, no trimming{p_end}
 {synopt:{opt norep:lacement}}match without replacement{p_end}
-{synopt:{opt ties}}include all tied matches{p_end}
+{synopt:{opt t:ies}}include all tied matches{p_end}
 {synopt:{opt compat(psmatch2)}}run the installed {cmd:psmatch2} for its donor selection and multiplicities{p_end}
-{synopt:{opt desc:ending}}match in descending propensity score order{p_end}
+{synopt:{opt d:escending}}match in descending propensity score order{p_end}
 
 {syntab:Outcome Analysis}
 {synopt:{opth out:come(varlist)}}outcome variables{p_end}
@@ -192,7 +198,7 @@ and bandwidth {opt bwidth()}. It stores the smoothed values in
 {cmd:_s_}{it:outcome}. It then matches each treated observation to its
 nearest eligible controls and uses their smoothed outcomes.
 {opt caliper()} restricts this second step only. This form requires
-{opt outcome()} and creates {cmd:_id}, {cmd:_n1} and {cmd:_nn}.
+{opt outcome()} and creates the variables of nearest-neighbor matching.
 
 {pmore}
 With another kernel or on the Mahalanobis metric, the matched outcome is
@@ -231,8 +237,9 @@ default is the fourth root of the number of supported controls.
 {it:varlist} (factor variables allowed; collinear terms are dropped) instead
 of on the propensity score, with the inverse of the pooled within-group
 covariance matrix of the treated and controls. An estimated propensity
-score is stored in {cmd:_pscore} but not used for matching unless it is in
-{it:varlist}. A score given with {opt pscore()} serves only {opt common} and
+score is stored in {cmd:_pscore} but not used for matching. To include a score in
+the metric, estimate it first, save it under another name and list that variable
+in {it:varlist}: {cmd:_pscore} itself is an output and may not be listed. A score given with {opt pscore()} serves only {opt common} and
 {opt trim()}: as in {cmd:psmatch2}, {cmd:_pscore} is not created and
 observations with a missing score stay in the sample. {opt ties} is
 ignored, with a note, and {opt noreplacement} is not allowed.
@@ -263,7 +270,9 @@ Treated observations without an eligible match also receive
 which the density of the controls' propensity score (a {helpb kdensity}
 estimate at each score) is zero or among its lowest # percent (with
 {opt ate}, the controls likewise against the treated's density). # is
-between 0 and 100; {cmd:trim(0)} drops only zero densities.
+between 0 and 100; {cmd:trim(0)} drops only zero densities. The default,
+{cmd:trim(100)}, does not trim. Below 100 this rule replaces the range rule of
+{opt common}; the two are not combined.
 
 {phang}
 {opt noreplacement} specifies matching without replacement. Each control can
@@ -312,13 +321,15 @@ computes and displays the ATT of each. As in {cmd:psmatch2}, the outcomes
 share one match over the observations where all of them are nonmissing;
 {cmd:r(att_}{it:var}{cmd:)} and {cmd:r(seatt_}{it:var}{cmd:)} hold each
 outcome's results, and {cmd:r(att)} and {cmd:r(seatt)} the last one's.
+For an outcome named {cmd:se} or {cmd:t}, {cmd:r(att_se)} or {cmd:r(att_t)}
+is its ATT, as in {cmd:psmatch2}, not the standard error or t statistic.
 
 {phang}
 {opt ate} also matches each control to the treated and reports the average
 treatment effect on the untreated (ATU) and the average treatment effect
 (ATE), the ATT and the ATU weighted by the numbers of supported treated and
-controls. Controls then receive matched outcomes, {cmd:_n#}, {cmd:_nn} and
-{cmd:_pdif}; the treated's {cmd:_weight} counts their use as matches; and
+controls. Controls then receive matched outcomes and the match variables of the
+method (see {help cpsmatch##results:Stored results}); the treated's {cmd:_weight} counts their use as matches; and
 common support and calipers apply to the controls as well.
 
 {phang}
@@ -542,12 +553,11 @@ score model or of an earlier estimation remain), and stores the following in
 {synopt:{cmd:r(n_missing_score)}}observations excluded for a missing score (with {opt verbose}){p_end}
 {synopt:{cmd:r(n_negative_treatment)}}negative treatment values in the matching sample (with {opt verbose}){p_end}
 {synopt:{cmd:r(n_other_treatment)}}positive treatment values other than 1 in the matching sample (with {opt verbose}){p_end}
-{synopt:{cmd:r(common_min)}}minimum control propensity score{p_end}
-{synopt:{cmd:r(common_max)}}maximum control propensity score{p_end}
+{synopt:{cmd:r(common_min)}, {cmd:r(common_max)}}smallest and largest score among the controls, on the scale used for matching (log odds with {opt odds}, the index with {opt index}); missing with {opt mahalanobis()} unless a score is estimated{p_end}
 {synopt:{cmd:r(att)}}ATT (if outcome specified; missing when no treated observation is matched){p_end}
-{synopt:{cmd:r(att_se)}}ATT standard error (see Remarks){p_end}
+{synopt:{cmd:r(att_se)}}ATT standard error (see Remarks); the ATT of an outcome named {cmd:se}{p_end}
 {synopt:{cmd:r(seatt)}}alias for {cmd:r(att_se)}, as in {cmd:psmatch2}{p_end}
-{synopt:{cmd:r(att_t)}}t-statistic for ATT (if outcome specified){p_end}
+{synopt:{cmd:r(att_t)}}t-statistic for ATT (if outcome specified); the ATT of an outcome named {cmd:t}{p_end}
 {synopt:{cmd:r(atu)}, {cmd:r(ate)}}ATU and ATE (with {opt ate}){p_end}
 {synopt:{cmd:r(seatu)}, {cmd:r(seate)}}their standard errors (with {opt ate}){p_end}
 {synopt:{cmd:r(att_}{it:outcome}{cmd:)}, {cmd:r(seatt_}{it:outcome}{cmd:)}}each outcome's ATT and standard error, as in {cmd:psmatch2} (when the name fits in 32 characters){p_end}
@@ -562,7 +572,7 @@ name fits in 32 characters):
 
 {synoptset 24 tabbed}{...}
 {synopt:{cmd:r(seatt_ai_fixed_}{it:outcome}{cmd:)}}ATT standard error before the correction{p_end}
-{synopt:{cmd:r(qTminus_}{it:outcome}{cmd:)}, {cmd:r(qTplus_}{it:outcome}{cmd:)}}the terms the ATT variance loses and gains: {cmd:r(seatt)}^2 = {cmd:r(seatt_ai_fixed)}^2 - {cmd:r(qTminus)} + {cmd:r(qTplus)}{p_end}
+{synopt:{cmd:r(qTminus_}{it:outcome}{cmd:)}, {cmd:r(qTplus_}{it:outcome}{cmd:)}}the terms the ATT variance loses and gains: {cmd:r(seatt_}{it:outcome}{cmd:)}^2 = {cmd:r(seatt_ai_fixed_}{it:outcome}{cmd:)}^2 - {cmd:r(qTminus_}{it:outcome}{cmd:)} + {cmd:r(qTplus_}{it:outcome}{cmd:)}{p_end}
 {synopt:{cmd:r(seatu_ai_fixed_}{it:outcome}{cmd:)}, {cmd:r(qUminus_}{it:outcome}{cmd:)}, {cmd:r(qUplus_}{it:outcome}{cmd:)}}the same for the ATU (with {opt ate}){p_end}
 {synopt:{cmd:r(seate_ai_fixed_}{it:outcome}{cmd:)}, {cmd:r(qA_}{it:outcome}{cmd:)}}ATE standard error before the correction and the term its variance loses (with {opt ate}){p_end}
 
@@ -586,7 +596,7 @@ Variable labels begin with {cmd:cpsmatch:}.
 
 {synoptset 16 tabbed}{...}
 {p2col 5 16 20 2: Variables}{p_end}
-{synopt:{cmd:_pscore}}estimated or provided propensity score (the log odds with {opt odds}){p_end}
+{synopt:{cmd:_pscore}}estimated or provided propensity score (the log odds with {opt odds}, the linear index with {opt index}){p_end}
 {synopt:{cmd:_treated}}treatment indicator, value-labeled Untreated/Treated{p_end}
 {synopt:{cmd:_support}}common support indicator, value-labeled Off support/On support{p_end}
 {synopt:{cmd:_weight}}weight of matched controls (with {opt ate} also of the treated). Nearest neighbors, including matches after smoothing, receive 1/{it:k} per use with {it:k} matches. Kernel matching and other forms of {opt llr} accumulate kernel weights. Without {opt ate}, treated observations on support receive 1. Unused controls and observations off support have missing weights. {cmd:char _weight[Type]} is {cmd:aweight}.{p_end}
@@ -652,7 +662,7 @@ Barbara Sianesi. It follows the syntax and results of {cmd:psmatch2}.
 
 {pstd}
 Until November 16, 2026, SSC distributed {cmd:psmatch2} 4.0.12 (January 30,
-2016), and ctools 1.3.0 and earlier follow that version. Version 4.1.0 matches
+2016), and ctools 1.3.1 and earlier follow that version. Version 4.1.0 matches
 the same observations and reports the same effects with different standard
 errors. The default ATT standard error uses the outcome variance of every
 control on support, {cmd:ate} has ATU and ATE standard errors without

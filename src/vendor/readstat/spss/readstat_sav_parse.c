@@ -48,6 +48,8 @@ static varlookup_t *build_lookup_table(int var_count, sav_ctx_t *ctx) {
 	int offset = 0;
 	int i;
 	spss_varinfo_t *last_info = NULL;
+	if (table == NULL) /* ctools */
+		return NULL;
 	for (i=0; i<ctx->var_index; i++) {
 		spss_varinfo_t *info = ctx->varinfo[i];
 		
@@ -341,6 +343,8 @@ readstat_error_t sav_parse_long_variable_names_record(void *data, int count, sav
 	unsigned char *pe = c_data + count;
 	
 	varlookup_t *table = build_lookup_table(var_count, ctx);
+	if (table == NULL && var_count) /* ctools */
+		return READSTAT_ERROR_MALLOC;
 	
 	unsigned char *eof = pe;
 	
@@ -666,6 +670,11 @@ readstat_error_t sav_parse_very_long_string_record(void *data, int count, sav_ct
 	
 	error_buf = readstat_malloc(error_buf_len);
 	table = build_lookup_table(var_count, ctx);
+	if (error_buf == NULL || (table == NULL && var_count)) { /* ctools */
+		free(error_buf);
+		free(table);
+		return READSTAT_ERROR_MALLOC;
+	}
 	
 	
 #line 672 "src/spss/readstat_sav_parse.c"

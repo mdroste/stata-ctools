@@ -271,5 +271,143 @@ capture noisily {
 if _rc test_fail "RGA-02 r() in a weight expression" "r(`=_rc')"
 else test_pass "RGA-02 r() in a weight expression"
 
+* RHD-01: without _cons in e(b), the saved effects hold the constant (the
+* first effect with an intercept), as reghdfe's: every saved variable equals
+* reghdfe's, and xb, the effects and the residual add up to y. In the last
+* two models a slope comes first, and in the very last the slopes span the
+* constant (the slope variable is constant within the level).
+sysuse auto, clear
+quietly drop if missing(rep78)
+generate double z = 2 * rep78 + 1
+local spec1 "absorb(foreign, savefe)"
+local spec2 "absorb(foreign rep78, savefe)"
+local spec3 "absorb(FE=foreign)"
+local spec4 "absorb(foreign##c.turn, savefe)"
+local spec5 "absorb(foreign#c.turn, savefe)"
+local spec6 "absorb(rep78#c.turn foreign, savefe)"
+local spec7 "absorb(rep78#c.z foreign, savefe)"
+foreach wgt in "" "[aw=length]" {
+    forvalues i = 1/7 {
+        capture noisily {
+            local slopevar = cond(`i' == 7, "z", "turn")
+            quietly reghdfe price weight mpg `wgt', `spec`i'' resid(ref_e) noconstant tolerance(1e-11)
+            unab saved : `=cond(`i' == 3, "FE", "__hdfe*")'
+            foreach v of local saved {
+                rename `v' ref_`v'
+            }
+            quietly creghdfe price weight mpg `wgt', `spec`i'' resid(e) noconstant tolerance(1e-11)
+            quietly predict double xb, xb
+            quietly predict double d, d
+            quietly generate double total = 0
+            foreach v of local saved {
+                assert reldif(`v', ref_`v') < 1e-7
+                quietly replace total = total + `v' * cond(strpos("`v'", "Slope"), `slopevar', 1)
+            }
+            assert reldif(xb + total + e, price) < 1e-7 & reldif(total, d) < 1e-7
+        }
+        if _rc test_fail "RHD-01 noconstant `spec`i'' `wgt'" "r(`=_rc')"
+        else test_pass "RHD-01 noconstant `spec`i'' `wgt'"
+        foreach v in __hdfe* FE* ref_* e xb d total {
+            capture drop `v'
+        }
+    }
+}
+
+* RHD-03: base levels are not listed as empty cells, and pwcompare sees the
+* design as after reghdfe, below and above the size of the overlapped fit
+foreach n in 74 120000 {
+    capture noisily {
+        sysuse auto, clear
+        if `n' > 74 {
+            expand ceil(`n'/_N)
+            set seed 1
+            quietly replace price = price + 100*rnormal()
+        }
+        quietly reghdfe price i.rep78, absorb(foreign)
+        quietly pwcompare rep78
+        local balanced = r(balanced)
+        quietly creghdfe price i.rep78, absorb(foreign)
+        tempfile shown
+        quietly log using "`shown'", text replace name(rhd03)
+        noisily ereturn display
+        quietly log close rhd03
+        mata: st_local("empty", strofreal(any(strpos(cat(st_local("shown")), "(empty)"))))
+        mata: st_local("table", strofreal(any(strpos(cat(st_local("shown")), "rep78"))))
+        assert `table' & !`empty'
+        quietly pwcompare rep78
+        assert r(balanced) == `balanced'
+    }
+    if _rc test_fail "RHD-03 base level display, `n' rows" "r(`=_rc')"
+    else test_pass "RHD-03 base level display, `n' rows"
+    capture log close rhd03
+}
+
+* LRG-02: the saved effects of a rolling panel (long chains of ids and days)
+* are recovered at the default options, and add up to the fit
+clear
+set obs 20000
+set seed 5
+gen id = _n
+gen start = ceil(_n/5)
+gen double a = rnormal()
+expand 4
+bysort id: gen day = start + _n - 1
+gen double z = rnormal()
+gen double x = rnormal() + a
+gen double y = x + a + sin(day/50) + rnormal()
+foreach spec in "absorb(I=id D=day)" "absorb(I=id D=day##c.z)" {
+    capture noisily {
+        quietly creghdfe y x, `spec' resid(e)
+        quietly predict double xb, xb
+        quietly gen double gap = abs(y - xb - I - D - e)
+        if strpos("`spec'", "##") quietly replace gap = abs(y - xb - I - D - DSlope1*z - e)
+        quietly summarize gap
+        noisily display "largest gap: " r(max)
+        assert r(N) == _N & r(max) < 1e-6
+    }
+    if _rc test_fail "LRG-02 `spec'" "r(`=_rc')"
+    else test_pass "LRG-02 `spec'"
+    capture drop I D* e xb gap
+}
+
+* No reported constant and every regressor omitted: e(b) and e(V) are zeros;
+* without regressors there is none
+sysuse auto, clear
+generate z = 2*foreign
+foreach spec in "price weight, absorb(foreign#c.weight)" "price z, absorb(foreign) noconstant" {
+    capture noisily {
+        quietly reghdfe `spec'
+        local names : colfullnames e(b)
+        quietly creghdfe `spec'
+        local got : colfullnames e(b)
+        assert "`got'" == "`names'" & el(e(b), 1, 1) == 0 & el(e(V), 1, 1) == 0
+        quietly test `=word("`spec'", 2)'
+    }
+    if _rc test_fail "omitted regressors only: `spec'" "r(`=_rc')"
+    else test_pass "omitted regressors only: `spec'"
+}
+capture noisily {
+    quietly creghdfe price, absorb(foreign) noconstant
+    capture confirm matrix e(b)
+    assert _rc
+}
+if _rc test_fail "no regressors and no constant: no e(b)" "r(`=_rc')"
+else test_pass "no regressors and no constant: no e(b)"
+
+* A factor-variable outcome with several levels is refused with e() kept
+capture noisily {
+    quietly regress price mpg
+    capture quietly creghdfe i.foreign mpg, absorb(rep78)
+    assert _rc == 9 & "`e(cmd)'" == "regress"
+    quietly summarize mpg
+    local mean = r(mean)
+    quietly creghdfe 1.foreign weight if mpg > r(mean), absorb(rep78)
+    local n = e(N)
+    quietly reghdfe 1.foreign weight if mpg > `mean', absorb(rep78)
+    assert e(N) == `n'
+}
+if _rc test_fail "factor-variable outcome: refused with e() kept, r() readable" "r(`=_rc')"
+else test_pass "factor-variable outcome: refused with e() kept, r() readable"
+
 print_summary "creghdfe_outputs_and_refits"
 global CTOOLS_TEST_COMPLETE "checks"

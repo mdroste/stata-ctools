@@ -52,13 +52,16 @@ is one of
 {p2col :{opt p99}}99th percentile{p_end}
 {p2col :{opt sd}}standard deviations{p_end}
 {p2col :{opt sem:ean}}standard error of the mean ({cmd:sd/sqrt(n)}){p_end}
-{p2col :{opt seb:inomial}}standard error of the mean, binomial ({cmd:sqrt(p(1-p)/n)}){p_end}
-{p2col :{opt sep:oisson}}standard error of the mean, Poisson ({cmd:sqrt(mean/n)}){p_end}
+{p2col :{opt seb:inomial}}standard error of the mean, binomial ({cmd:sqrt(p(1-p)/n)});
+missing unless every value is 0 or 1{p_end}
+{p2col :{opt sep:oisson}}standard error of the mean, Poisson ({cmd:sqrt(t)/n},
+with t the sum rounded to an integer); missing if a value is negative{p_end}
 {p2col :{opt sum}}sums{p_end}
 {p2col :{opt rawsum}}sums, ignoring an optionally specified weight except that
 observations with a weight of zero are excluded{p_end}
 {p2col :{opt count}}number of nonmissing observations{p_end}
-{p2col :{opt percent}}percentage of nonmissing observations in the {cmd:by} group{p_end}
+{p2col :{opt percent}}the group's nonmissing observations (with weights, their total
+weight) as a percentage of those in all groups{p_end}
 {p2col :{opt max}}maximums{p_end}
 {p2col :{opt min}}minimums{p_end}
 {p2col :{opt iqr}}interquartile range{p_end}
@@ -77,7 +80,7 @@ If {it:stat} is not specified, {opt mean} is assumed.
 {syntab:Options}
 {synopt :{opth by(varlist)}}groups over which {it:stat} is to be calculated{p_end}
 {synopt :{opt cw}}casewise deletion instead of all possible observations{p_end}
-{synopt :{opt fast}}accepted for {cmd:collapse} compatibility; see {help ccollapse##fast:Options}{p_end}
+{synopt :{opt fast}}passed on when {cmd:collapse} runs, otherwise no effect; see {help ccollapse##fast:Options}{p_end}
 {synopt :{opt clabel}}label the targets "{it:stat} of {it:varname}"{p_end}
 {synopt :{opt frame(name)}}accepted for {cmd:collapse} compatibility; no effect{p_end}
 {synoptline}
@@ -150,9 +153,12 @@ missing.
 
 {marker fast}{...}
 {phang}
-{opt fast} is accepted and has no effect. {cmd:ccollapse} changes the data only
-after every statistic has been computed, so the original data remain after
-{hi:Break} or an error, and no copy of the dataset is made.
+{opt fast} has no effect when {cmd:ccollapse} computes the statistics. It
+changes the data only after every statistic has been computed, so the original
+data remain after {hi:Break} or an error. It makes no copy of the data for this,
+except on Stata 14 and 15, where it uses {helpb preserve} while it replaces the
+dataset. When {cmd:collapse} runs instead ({opt compat(collapse)}, {cmd:strL}
+variables, old versions), {opt fast} is passed to it.
 
 {phang}
 {opt clabel}, an undocumented option of {cmd:collapse}, labels each target
@@ -192,7 +198,8 @@ Targets take the display format of their source and the label
 
 {pstd}
 {ul:Missing values.} A statistic of a group with no nonmissing value is missing,
-except that {opt sum} and {opt rawsum} are 0 and {opt count} is 0. {opt min} and
+except that {opt sum}, {opt rawsum}, {opt count} and {opt percent} are 0
+({opt percent} is missing if no group has a value). {opt min} and
 {opt max} of such a group are its smallest and largest missing value;
 {opt firstnm} and {opt lastnm} are its first and last value.
 
@@ -200,7 +207,8 @@ except that {opt sum} and {opt rawsum} are 0 and {opt count} is 0. {opt min} and
 {pstd}
 {ul:Weights.} Observations with a zero or missing weight are left out. With
 {opt aweight}s, {opt count} is the number of observations and {cmd:ccollapse}
-displays {cmd:collapse}'s note to that effect; with the other weights it is the
+displays {cmd:collapse}'s note to that effect, and {opt sum} is the weighted mean
+times that number; with the other weights {opt count} is the
 sum of the weights. {opt percent} uses the weights with every weight type.
 Negative weights are not allowed except with {opt iweight}s, and {opt fweight}s
 must be integers.

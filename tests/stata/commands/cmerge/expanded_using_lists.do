@@ -46,5 +46,75 @@ capture noisily {
 }
 if _rc test_fail "assert(match) fails before keep(match) drops observations" "r(`=_rc')"
 else test_pass "assert(match) fails before keep(match) drops observations"
+* keepusing() may name the keys, alone or through _all, wildcards, ranges and
+* abbreviations, with any number of keys
+clear
+set seed 71402
+set obs 24
+gen str4 firm = "f" + string(ceil(_n/4))
+gen byte half = mod(_n, 2)
+bysort firm half: gen int q = _n
+gen double alpha = _n*1.5
+gen beta = -_n
+label variable alpha "A"
+tempfile keys3
+save `keys3'
+keep if half
+drop half
+tempfile keys2
+save `keys2'
+rename (firm q) (firmid qtr)
+keep firmid qtr
+tempfile longer novars
+save `longer'
+clear
+save `novars', emptyok
+foreach noframes in "" 1 {
+    global CTOOLS_cmerge_noframes `noframes'
+    foreach nkeys in 2 3 {
+        local keys firm q
+        if `nkeys' == 3 local keys firm half q
+        foreach keepvars in "_all" "*" "`keys' alpha" "`keys'" "firm-beta" "f* al be alpha" "_all alpha _all" {
+            foreach type in 1:1 m:1 1:m m:m {
+                capture noisily {
+                    use `keys`nkeys'', clear
+                    drop alpha beta
+                    gen w = _n
+                    replace q = 9 in 3
+                    merge_vs_cmerge `type' `keys' using `keys`nkeys'', keepusing(`keepvars')
+                    assert `cm_rc' == 0
+                }
+                local name "`type' on `nkeys' keys, keepusing(`keepvars')`=cond("`noframes'" == "", "", ", no frames")'"
+                if _rc test_fail "`name'" "r(`=_rc')"
+                else test_pass "`name'"
+            }
+        }
+    }
+    * names the using data do not have leave the master as it was
+    foreach keepvars in "firm q nosuch" "nosuch*" {
+        capture noisily {
+            use `keys2', clear
+            merge_vs_cmerge 1:1 firm q using `keys2', keepusing(`keepvars')
+            assert `cm_rc' == 111
+        }
+        if _rc test_fail "keepusing(`keepvars') stops as merge does" "r(`=_rc')"
+        else test_pass "keepusing(`keepvars') stops as merge does"
+    }
+    * keys the using data lack: not taken as abbreviations of firmid and qtr,
+    * nor looked for in a file without variables
+    foreach file in longer novars {
+        foreach keepvars in "_all" "alpha" {
+            capture noisily {
+                use `keys2', clear
+                merge_vs_cmerge 1:1 firm q using ``file'', keepusing(`keepvars')
+                assert `cm_rc' == 111
+            }
+            local name "keys missing from the using data (`file'), keepusing(`keepvars')`=cond("`noframes'" == "", "", ", no frames")'"
+            if _rc test_fail "`name'" "r(`=_rc')"
+            else test_pass "`name'"
+        }
+    }
+}
+global CTOOLS_cmerge_noframes
 print_summary "cmerge expanded using lists"
 global CTOOLS_TEST_COMPLETE "checks"

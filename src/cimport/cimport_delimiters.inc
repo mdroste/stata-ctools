@@ -90,7 +90,8 @@ static int cimport_normalize_delimiters(CImportContext *ctx) {
 /* Native ends a line at a lone CR as at LF. Rewrite each CR that is not
    followed by LF to LF, keeping every byte offset, so the row parser, chunk
    boundaries and rowrange() line counts see native lines. Under
-   bindquotes(strict) a CR inside quotes stays part of the field. */
+   bindquotes(strict) a CR inside quotes stays part of the field and
+   quoted_cr tells the line counts to look for it. */
 static int cimport_normalize_line_endings(CImportContext *ctx) {
   const char *data = ctx->file_data;
   size_t n = ctx->file_size, i = 0;
@@ -116,8 +117,12 @@ static int cimport_normalize_line_endings(CImportContext *ctx) {
         j++;
       else
         quoted = !quoted;
-    } else if (ch == '\r' && !quoted && (j + 1 == n || out[j + 1] != '\n'))
-      out[j] = '\n';
+    } else if (ch == '\r' && (j + 1 == n || out[j + 1] != '\n')) {
+      if (quoted)
+        ctx->quoted_cr = true;
+      else
+        out[j] = '\n';
+    }
   }
   ctx->file_data = ctx->converted_data = out;
   ctx->converted_size = n;
@@ -128,7 +133,7 @@ static int cimport_normalize_line_endings(CImportContext *ctx) {
    [p, end), which starts outside quotes, spans more than max. Outside quotes
    only the next quote matters; inside, the line ends up to the closing quote
    are counted at once ("" stays inside the quotes). */
-static bool cimport_quoted_rows_exceed(const char *p, const char *end, size_t max) {
+static bool cimport_quoted_rows_exceed(const char *p, const char *end, size_t max, bool quoted_cr) {
   while (p < end) {
     const char *open = memchr(p, '"', (size_t)(end - p));
     if (!open)
@@ -136,7 +141,7 @@ static bool cimport_quoted_rows_exceed(const char *p, const char *end, size_t ma
     size_t lines = 1;
     for (p = open + 1;;) {
       const char *close = memchr(p, '"', (size_t)(end - p));
-      lines += cimport_count_byte(p, close ? close : end, '\n');
+      lines += cimport_count_lines(p, close ? close : end, quoted_cr);
       if (lines > max)
         return true;
       if (!close)
@@ -158,7 +163,8 @@ static bool cimport_checks_quoted_rows(const CImportContext *ctx) {
 /* The bytes [0, size) of the input, which end at a row start. */
 static int cimport_check_quoted_rows(const CImportContext *ctx, size_t size) {
   if (cimport_checks_quoted_rows(ctx) &&
-      cimport_quoted_rows_exceed(ctx->file_data, ctx->file_data + size, (size_t)ctx->max_quoted_rows)) {
+      cimport_quoted_rows_exceed(ctx->file_data, ctx->file_data + size, (size_t)ctx->max_quoted_rows,
+                                 ctx->quoted_cr)) {
     cimport_display_error("Unmatched quote exceeded maxquotedrows()\n");
     return 5101;
   }
@@ -187,7 +193,7 @@ static void cimport_select_rows(CImportContext *ctx) {
     return;
   char auto_text[8] = "";
   SF_macro_use("___cimport_autoheader", auto_text, sizeof(auto_text) - 1);
-  CImportLineCursor cursor = {ctx->file_data, 0};
+  CImportLineCursor cursor = {ctx->file_data, 0, ctx->quoted_cr};
   size_t prev = 0, data_rows = 0, total = 0;
   /* Native counts variables over the first row (header or header candidate,
      unless varnames(nonames)), the selected rows and the seed row only. */

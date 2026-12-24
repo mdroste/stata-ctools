@@ -498,7 +498,7 @@ end
 
 /* RAWfields: the native file with every quoted field unquoted, the raw fields
    that cexport's documented noquoteif extension writes (native export has no
-   such option; validate_option_contracts.do checks the raw-field contract). */
+   such option; commands/cexport/csv_bytes.do checks the raw fields). */
 capture program drop coverage_export_readback
 program define coverage_export_readback
     syntax, CTOOLS(integer) KIND(string) [OPTS(string asis) RAWfields]

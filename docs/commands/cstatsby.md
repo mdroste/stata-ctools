@@ -15,9 +15,9 @@ list
 
 ## Syntax
 
-```stata
+```text
 cstatsby [exp_list] [, by(varlist[, missing]) total subsets clear saving(filename[, replace double every(#)])
-    double basepop(exp) forcedrop nodots dots(#) noisily trace nolegend verbose
+    double basepop(exp) forcedrop force nodots dots(#) noisily trace nolegend verbose
     threads(#) compat(statsby)] : command
 ```
 
@@ -28,6 +28,7 @@ to `command`; `statsby` does not allow `pweight`s.
 
 | Option | Description |
 |--------|-------------|
+| `force` | Run a `svy` command, which is otherwise refused (error 199), as in `statsby` |
 | `verbose` | Show the expressions of `_b` and `_se` in the legend, as `statsby` does, and a timing breakdown |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `compat(statsby)` | Run Stata's `statsby` |
@@ -38,15 +39,15 @@ to `command`; `statsby` does not allow `pweight`s.
 `if` or `in` range, so its time grows with the number of observations times
 the number of groups. `cstatsby` runs the groups in one of two ways.
 
-**In the plugin.** For these commands every group is computed in one parallel
-pass over the data, without running `command`:
+**In the plugin.** For these commands, without `basepop()`, every group is
+computed in one parallel pass over the data, without running `command`:
 
 | Command | Forms | Results |
 |---------|-------|---------|
 | `count` | `if` and `in` | `r(N)` |
 | `summarize` | plain variable names; `detail`, `meanonly`, `format`, `separator()`; `aweight`s, `fweight`s, `iweight`s | every `r()` scalar `summarize` returns |
-| `regress` | plain variable names; `noconstant`, `level()`; `aweight`s, `fweight`s, `iweight`s | `_b`, `_se`, `e(N)`, `e(df_m)`, `e(df_r)`, `e(F)`, `e(r2)`, `e(rmse)`, `e(mss)`, `e(rss)`, `e(r2_a)`, `e(ll)`, `e(ll_0)`, `e(rank)` |
-| `mean` | plain variable names; `level()`; `fweight`s | `_b`, `_se`, `e(N)`, `e(df_r)` |
+| `regress` | plain variable names, at most 60 regressors; `noconstant`, `level()`; `aweight`s, `fweight`s, `iweight`s | `_b`, `_se`, `e(N)`, `e(df_m)`, `e(df_r)`, `e(F)`, `e(r2)`, `e(rmse)`, `e(mss)`, `e(rss)`, `e(r2_a)`, `e(ll)`, `e(ll_0)`, `e(rank)` |
+| `mean` | at most 60 plain variable names; `level()`; `fweight`s | `_b`, `_se`, `e(N)`, `e(df_r)` |
 
 The plugin computes only the groups whose results it can vouch for. A
 `regress` group with no more observations than coefficients plus one, a
@@ -64,19 +65,26 @@ work frame. With `regress` and `mean` the last group runs there too, so that
 groups and lists their observations once. Each group's observations are then
 copied into a frame, with the variables' labels, formats, characteristics and
 `tsset` settings, and `command` runs there; the expressions are evaluated on
-the data in memory, as in `statsby`. A group costs what its own observations
+the data in memory, as in `statsby`. The observations are in the order of the
+dataset or, where `statsby` sorts `tsset` data (for a command that accepts
+`in`), by panel and time. A group costs what its own observations
 cost, so the time grows with the number of observations plus the number of
-groups. A command that changes a group's number of observations or variables
-stops `cstatsby` with error 459; use `compat(statsby)` for such commands.
+groups. A command that changes a group's number of observations or variables,
+or the order of the variables, stops `cstatsby` with error 459; use
+`compat(statsby)` for such commands.
 
 **statsby itself** runs, after the note `(cstatsby: run by Stata's statsby)`,
-before Stata 16 (no frames), without `by()`, with `noisily` or `trace`, with
-a `strL` `by()` variable, with `subsets` for a command not computed in the
-plugin, and when `command` reads observations by number (`_n`, `_N`,
-*x*`[`*#*`]`), uses time-series operators on `tsset` data, names variables
+before Stata 16 (no frames), without `by()` or with more than 64 `by()` variables,
+above 2,147,483,647 observations, for `statsby`'s old syntax without a colon, with
+`noisily` or `trace`, with `subsets` for a command not computed in the plugin, and
+when `command` reads observations by number (`_n`, `_N`, *x*`[`*#*`]`), uses time-series operators on `tsset` data, names variables
 through wildcards that could reach `statsby`'s temporary variables (or names
 none and would read them all), or when an expression reads a variable. Each of
-these sees `statsby`'s sorted dataset with its temporary variables.
+these sees `statsby`'s sorted dataset with its temporary variables. With
+`compat(statsby)` it runs without the note.
+
+`by()` variables cannot be `strL` (error 109), as in `statsby`. `recast str2045`
+converts one whose text fits.
 
 ## Results
 
@@ -112,46 +120,16 @@ error 198 after the data are replaced by the empty result dataset.
 
 ## Performance
 
-Seconds (StataNow/MP 19.5 on an Apple M4 Pro with 12 ctools threads, other
-work running; the median of three runs; three numeric variables and a group
-key drawn at random):
+`statsby` runs the command once per group, each time on the whole dataset, so
+its time grows with observations times groups. The commands `cstatsby` computes
+in the plugin take one pass over the data however many groups there are, and gain
+most when there are many. In the work frame the command's own time per group is
+most of the cost.
 
-| Command | Observations | Groups | `statsby` | `cstatsby` | Speedup |
-|---|---:|---:|---:|---:|---:|
-| `regress y x1 x2` (`_b _se`) | 100,000 | 100 | 0.474 | 0.012 | 40× |
-| `regress y x1 x2` (`_b _se`) | 100,000 | 10,000 | 22.9 | 0.223 | 103× |
-| `regress y x1 x2` (`_b _se`) | 1,000,000 | 100 | 0.490 | 0.018 | 27× |
-| `regress y x1 x2` (`_b _se`) | 1,000,000 | 10,000 | 35.6 | 0.017 | 2,097× |
-| `summarize y` | 100,000 | 100 | 0.054 | 0.006 | 9.0× |
-| `summarize y` | 100,000 | 10,000 | 0.545 | 0.007 | 78× |
-| `summarize y` | 1,000,000 | 100 | 0.106 | 0.009 | 12× |
-| `summarize y` | 1,000,000 | 10,000 | 0.633 | 0.010 | 63× |
-| `summarize y, detail` | 100,000 | 100 | 0.108 | 0.013 | 8.3× |
-| `summarize y, detail` | 100,000 | 10,000 | 1.074 | 0.011 | 98× |
-| `summarize y, detail` | 1,000,000 | 100 | 0.340 | 0.030 | 11× |
-| `summarize y, detail` | 1,000,000 | 10,000 | 1.337 | 0.032 | 42× |
-| `count if x2 > 0` | 100,000 | 100 | 0.037 | 0.008 | 4.6× |
-| `count if x2 > 0` | 100,000 | 10,000 | 0.178 | 0.006 | 30× |
-| `count if x2 > 0` | 1,000,000 | 100 | 0.128 | 0.010 | 13× |
-| `count if x2 > 0` | 1,000,000 | 10,000 | 0.288 | 0.010 | 29× |
-| `mean y x1` (`_b _se`) | 100,000 | 100 | 3.309 | 0.014 | 236× |
-| `mean y x1` (`_b _se`) | 100,000 | 10,000 | 186.2 | 0.035 | 5,319× |
-| `mean y x1` (`_b _se`) | 1,000,000 | 100 | 13.6 | 0.035 | 390× |
-| `mean y x1` (`_b _se`) | 1,000,000 | 10,000 | not run | 0.033 | |
-| `ci means y` (work frame) | 100,000 | 100 | 0.363 | 0.075 | 4.8× |
-| `ci means y` (work frame) | 100,000 | 10,000 | 13.6 | 1.568 | 8.7× |
-| `ci means y` (work frame) | 1,000,000 | 100 | 1.296 | 0.132 | 9.8× |
-| `ci means y` (work frame) | 1,000,000 | 10,000 | 114.7 | 1.703 | 67× |
+Groups with no more observations than coefficients plus one run `regress` in the
+work frame, so many very small groups are slower than fewer large ones.
 
-`statsby` ran once where a run takes more than ten seconds; with `mean` on
-1,000,000 observations and 10,000 groups it would take about half an hour.
-With 10,000 groups of about 10 observations, about one `regress` group in a
-hundred has no more observations than coefficients plus one and runs in the
-work frame, which is most of `cstatsby`'s 0.22 seconds. In the work frame the
-command's own time per group (0.15 milliseconds for `ci means`) is most of the
-cost; `cstatsby` adds about 0.02 milliseconds.
-
-The [README benchmark profile](../benchmarks/readme_profile/results.md) times
-`statsby` (`regress` by 100 groups), `statsby_sum` (`summarize`),
-`statsby_many` (`regress` by firm, 5,000 groups at 1M observations) and
-`statsby_generic` (`ci means` by 100 groups) on its 20-variable data.
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times `regress` by 100
+groups (`statsby`) and by firm (`statsby_many`), `summarize` (`statsby_sum`) and
+`ci means` (`statsby_generic`, in the work frame) on its 20-variable data; see
+[how it is run](../performance/README.md#run-from-stata).

@@ -22,7 +22,7 @@
 {p 8 17 2}
 {cmdab:civreghdfe}
 {it:depvar}
-[{cmd:(}{it:endogvars} {cmd:=} {it:instruments}{cmd:)}]
+[{cmd:(}[{it:endogvars}] {cmd:=} {it:instruments}{cmd:)}]
 [{it:exogvars}]
 {ifin}
 {weight}
@@ -36,6 +36,11 @@
 {opt l:evel(#)} {opt nohe:ader} {opt nofo:oter} {opt ef:orm(string)} {opt plus}
 {opt noomit:ted} {opt vsquish} {opt noemp:tycells} {opt base:levels}
 {opt allbase:levels} {opt nowild:table}]
+
+{pstd}Version of the plugin
+
+{p 8 17 2}
+{cmdab:civreghdfe}{cmd:, version}
 
 {pstd}
 After {cmd:estimates restore} of a stored first-stage, reduced-form or system
@@ -70,12 +75,12 @@ equation, {cmd:civreghdfe} without arguments displays that equation, as
 {synopt:{opt dofminus(#)}}subtract {it:#} from residual degrees of freedom{p_end}
 {synopt:{opt sdofminus(#)}}additional DOF adjustment for small-sample VCE correction{p_end}
 {synopt:{opt nopartialsmall}}exclude partialled variables from K in small-sample adjustment{p_end}
-{synopt:{opt dof:adjustments(list)}}absorbed degrees of freedom, as in {cmd:reghdfe}: {opt all} (default), {opt none}, {opt first:pair}, {opt pair:wise}, {opt cl:usters}{p_end}
+{synopt:{opt dof:adjustments(list)}}absorbed degrees of freedom, as in {cmd:reghdfe}: {opt all} (default), {opt none}, {opt first:pair}, {opt pair:wise}, {opt cl:usters}, {opt cont:inuous}; see {helpb creghdfe}{p_end}
 {synopt:{opt keepsin:gletons}}keep singleton groups of the absorbed effects{p_end}
 
 {syntab:HAC Standard Errors (data must be {help tsset})}
 {synopt:{opt bw(#|auto)}}bandwidth for kernel-based estimation: AC, or HAC with {opt robust}; {cmd:auto} selects it (Newey-West 1994){p_end}
-{synopt:{opt kernel(string)}}kernel (requires {opt bw()}): {opt bar:tlett} (default), {opt par:zen}, {opt qs}, {opt tru:ncated}, {opt thann}, {opt thamm}, {opt dan}, {opt ten}{p_end}
+{synopt:{opt kernel(string)}}kernel (requires {opt bw()}): {opt bartlett} (default), {opt parzen}, {opt qs}, {opt truncated}, {opt thann}, {opt thamm}, {opt dan}, {opt ten}{p_end}
 {synopt:{opt dkraay(#)}}Driscoll-Kraay SEs with bandwidth {it:#} (tsset panel data){p_end}
 {synopt:{opt kiefer}}Kiefer SEs: within-panel autocorrelation (tsset panel data){p_end}
 {synopt:{opt t:var(varname)}, {opt i:var(varname)}}the tsset time and panel variables (as in {cmd:ivreg2}, they must be the tsset ones){p_end}
@@ -175,7 +180,9 @@ are specified in parentheses with an equals sign. Fixed effects are optional.
 With endogenous regressors the default estimator is 2SLS. Omit the estimator
 option to use it. Typing {cmd:2sls} as an option produces error 198.
 Without the parenthesized instrument specification, the command
-estimates OLS. Exogenous regressors may appear before or after the
+estimates OLS. Without {it:endogvars}, as in {cmd:(= z)}, it estimates OLS and
+tests the excluded instruments {cmd:z} (Sargan or Hansen), as {cmd:ivreg2} does.
+Exogenous regressors may appear before or after the
 parentheses. Factor-variable and time-series operators are allowed in
 regressor and instrument lists, and time-series operators on the dependent
 variable. As in {cmd:ivreg2}, a term listed twice is used once, a term listed
@@ -234,7 +241,8 @@ the equations stored by {opt savefirst} and {opt savesfirst}, and {opt rf}
 requires the one stored by {opt saverf}. The {opt ffirst} summary requires
 {cmd:e(first)}, which is stored with {opt first}, {opt ffirst}, {opt sfirst},
 {opt savefirst}, or {opt savesfirst}. {opt dropfirst}, {opt droprf}, and
-{opt dropsfirst} drop the corresponding stored equations.
+{opt dropsfirst} drop the corresponding stored equations. The replay displays
+a message in place of results that were not stored.
 The compiled fit accepts only the {help civreghdfe##syntax:replay options listed above}.
 For example, {opt coeflegend} is available at estimation and gives error 198
 on replay. Replay may not be combined
@@ -245,6 +253,12 @@ with error 301.
 The compiled path requires at most 2,147,483,647 observations in
 memory (error 920), even for a smaller selection. Use {opt compat(ivreghdfe)} or {opt compat(ivreg2)}
 to run the original command subject to its own limits.
+
+{pstd}
+An error, even a rejected option, can clear the previous estimation results.
+Store those you need with {helpb estimates store}. They stay with
+{opt noreturn} and when the command line refers to {cmd:e()}, {cmd:_b[]},
+{cmd:_se[]} or {cmd:_coef[]}.
 
 
 {marker options}{...}
@@ -275,8 +289,8 @@ interactions.
 As in {cmd:reghdfe}, {it:newvar}{cmd:=}{it:absvar} saves the estimated effect
 of that term in {it:newvar} (a slope in {it:newvar}{cmd:Slope}{it:#}), and
 suboption {opt savefe} saves every effect, storing those not named in
-{cmd:__hdfe}{it:#}{cmd:__}. The names must be new; {cmd:e(savefe)} lists the
-variables. To recover the effects, the command subtracts the structural
+{cmd:__hdfe}{it:#}{cmd:__}. The names must be new, and {cmd:__hdfe}{it:#}{cmd:__} must
+not exist even for an effect you name; {cmd:e(savefe)} lists the variables. To recover the effects, the command subtracts the structural
 residual and the fitted contribution of all observed regressors from y.
 It recovers the coefficients of controls in {opt partial()} for this step.
 The saved effects match those from a fit that keeps
@@ -296,14 +310,15 @@ The command stores this value in {cmd:e(lambda)}.
 {phang}
 {opt fuller(#)} with positive parameter alpha uses
 k = lambda - alpha/(N_eff - L), where L = {cmd:e(rankzz)}.
-Specify {opt fuller()} alone to apply the correction. Adding {opt liml}
-gives unmodified LIML. The command ignores {cmd:fuller(0)} and treats a
-negative value given alone as a request for LIML.
+Adding {opt liml} changes nothing, as in {cmd:ivreg2}. The command ignores
+{cmd:fuller(0)} and treats a negative value given alone as a request for LIML.
 
 {phang}
 {opt kclass(#)} requests the k-class estimator with {it:k} = {it:#}, which must
 not be negative. {cmd:kclass(1)} is 2SLS and k=lambda is LIML; {cmd:kclass(0)}
-(the default) requests no k-class estimator.
+(the default) requests no k-class estimator. A k above 1 so large that
+X'(I-kM_Z)X is not positive definite gives error 198 ({cmd:ivreg2} reports
+such a fit with zero standard errors).
 
 {phang}
 Nonzero {opt fuller()} and {opt kclass()} take precedence over
@@ -325,6 +340,9 @@ matrix computed from first-step residuals.
 
 {phang}
 {opt cue} requests continuously-updated GMM (CUE) estimation. CUE recomputes the moment covariance at each candidate coefficient vector.
+If its search has not converged after 100 iterations, the command prints a warning
+and posts the last estimates without an error. {opt maxiter()} and {opt tolerance()}
+do not apply to this search.
 
 {phang}
 {opt b0(matrix)} evaluates the model at the coefficients in {it:matrix}, as
@@ -356,7 +374,7 @@ LIML, k-class, and CUE use neither matrix.
 {phang}
 {opt vce(vcetype)} specifies the variance estimator. For the homoskedastic
 and robust choices, use the spellings below. The compiled fit rejects
-{cmd:vce(un)} and {cmd:vce(rob)} with error 198.
+{cmd:vce(un)}, {cmd:vce(rob)} and {cmd:vce(conventional)} with error 198.
 
 {phang2}{opt unadjusted} or {opt ols} - standard VCE assuming homoskedasticity{p_end}
 {phang2}{opt robust} or {opt r} - heteroskedasticity-robust standard errors{p_end}
@@ -378,8 +396,7 @@ computes Conley (1999) standard errors, robust to heteroskedasticity, to
 spatial correlation between observations up to {it:#} kilometers apart, and
 optionally to serial correlation within each panel unit. This is a ctools
 extension; {cmd:ivreghdfe} and {cmd:ivreg2} have no such option. The word may
-be abbreviated to {cmd:conl}, in any case; {cmd:vce(con)} and {cmd:vce(conv)} keep their
-old meaning. The coordinates are in degrees, and the cutoff may also be given
+be abbreviated to {cmd:conl}, in any case. The coordinates are in degrees, and the cutoff may also be given
 as {opt distcutoff(#)}. {it:conleyopts} are those of {helpb creghdfe}'s
 {opt vce(conley)}: {opt t:ime(varname)}, {opt p:anel(varname)} (also
 {opt id()}), {opt notime}, {opt nopanel}, {opt lag:cutoff(#)},
@@ -440,9 +457,9 @@ inference. It is implied by {opt absorb()}. Without either option, coefficient
 inference uses the normal distribution.
 
 {phang}
-{opt dofminus(#)} subtracts a nonnegative integer from the residual degrees
-of freedom. {opt sdofminus(#)} supplies an additional nonnegative adjustment
-for the small-sample covariance multiplier. {opt nopartialsmall} excludes
+{opt dofminus(#)} subtracts the integer {it:#} (default 0) from the residual
+degrees of freedom. {opt sdofminus(#)} supplies an additional integer adjustment
+(default 0) for the small-sample covariance multiplier. {opt nopartialsmall} excludes
 partialled-out regressors from that multiplier's regressor count.
 
 
@@ -594,12 +611,13 @@ combined with clustering on other variables. The bandwidth may not exceed the ti
 span of the estimation sample (in units of the tsset delta).
 
 {phang}
-{opt kernel(string)} sets the kernel and requires {opt bw()}:
+{opt kernel(string)} sets the kernel and requires {opt bw()}. {it:string} is one
+of these names, with no other abbreviations:
 
-{phang2}{opt bar:tlett} or {opt nwest} - Bartlett (Newey-West), the default{p_end}
-{phang2}{opt par:zen} - Parzen{p_end}
+{phang2}{opt bartlett}, {opt bar} or {opt nwest} - Bartlett (Newey-West), the default{p_end}
+{phang2}{opt parzen} or {opt par} - Parzen{p_end}
 {phang2}{opt qs}, {opt qua} or {opt quadraticspectral} - Quadratic Spectral (uses every lag up to the time span){p_end}
-{phang2}{opt tru:ncated} or {opt trunc} - Truncated{p_end}
+{phang2}{opt truncated}, {opt trunc} or {opt tru} - Truncated{p_end}
 {phang2}{opt thann}, {opt tukey} or {opt tukey-hanning} - Tukey-Hanning{p_end}
 
 {phang2}{opt thamm} or {opt tukey-hamming} - Tukey-Hamming{p_end}
@@ -624,10 +642,11 @@ in {cmd:e(bwchoice)}. {cmd:bw(auto)} is not available with LIML, k-class or
 weighted mean of the moments, in the cluster (and Driscoll-Kraay) S each
 observation's moment is centered before the clusters are summed. It changes the
 efficient GMM weighting matrix ({opt gmm2s}, {opt cue}), the J and C statistics,
-the LIML and k-class sandwich and the first-stage statistics; the 2SLS VCE does
-not change (its moments are orthogonal to the mean), and the homoskedastic
-statistics are unaffected. The underidentification and weak-identification
-statistics are not centered, as in {cmd:ivreg2}. {cmd:e(center)} is 1.
+the LIML and k-class sandwich and the first-stage statistics. The 2SLS VCE
+changes only with aweights or pweights (otherwise its moments are orthogonal to
+the mean), and the homoskedastic statistics are unaffected. The
+underidentification and weak-identification statistics are not centered, as in
+{cmd:ivreg2}. {cmd:e(center)} is 1.
 
 {phang}
 {opt dkraay(#)} requests Driscoll-Kraay standard errors, robust to heteroskedasticity
@@ -664,7 +683,7 @@ HDFE absorption. Default is 1e-8.
 {opt maxiter(#)} specifies the maximum number of solver iterations. Default is
 16000, as in {cmd:reghdfe} and {cmd:ivreghdfe}. {opt iterate(#)} is a synonym.
 A dot sets either limit to 2,147,483,646.
-A limit below 1000 selects iteration (see Methods and Formulas).
+A limit below 1000 selects alternating projections (see Methods and Formulas).
 Both {opt maxiter()} and {opt tolerance()} must be positive. Failure to remove
 fixed effects within the iteration limit returns error 430.
 
@@ -698,7 +717,8 @@ summary of {opt ffirst}, as {cmd:ivreg2} does.
 {opt ffirst} displays {cmd:ivreg2}'s summary of the first-stage statistics: for
 each endogenous regressor the F test of the excluded instruments and the
 Sanderson-Windmeijer chi-squared and F statistics; the underidentification and
-weak-identification tests with the Stock-Yogo critical values; and the
+weak-identification tests with the Stock-Yogo critical values, where available
+(see {help civreghdfe##diagnostic_tests:Diagnostic Tests}); and the
 weak-instrument-robust Anderson-Rubin Wald tests (F and chi-squared) and the
 Stock-Wright LM S statistic of H0: the coefficients of the endogenous regressors
 are zero. See {help civreghdfe##methods_and_formulas:Methods and Formulas}
@@ -905,7 +925,10 @@ error of this prediction. If the fit partialled out terms without
 For {opt xbd}, {opt d}, {opt dresiduals} and for {opt residuals} with
 {opt absorb()}, save the structural residual r at estimation with
 {opt residuals(newvar)} or {opt residuals2} (which uses {cmd:_reghdfe_resid}).
-Keep this variable in the data. Saving fixed effects alone is insufficient.
+Keep this variable, whose name is in {cmd:e(resid)}, in the data under the same
+name. Saving fixed effects alone is insufficient. {opt score} is a synonym for
+{opt residuals}. {helpb suest} is refused after {cmd:civreghdfe}, as after
+{cmd:ivreg2}: its sandwich needs the instruments.
 
 {phang2}
 {opt residuals} with {opt absorb()} returns r on {cmd:e(sample)}.{p_end}
@@ -997,6 +1020,7 @@ sample. It leaves the structural fit unchanged.
 
 
 {pstd}Template for your own county panel: Conley standard errors, 500 km and two years of serial correlation (coordinates {cmd:lat} and {cmd:lon} of each county; time and panel from {cmd:xtset}), then with {cmd:acreg}'s conventions:{p_end}
+{* template}{...}
 {phang2}{cmd:. civreghdfe y (x = z1 z2) w, absorb(county year) vce(conley 500, latitude(lat) longitude(lon) lagcutoff(2))}{p_end}
 {phang2}{cmd:. civreghdfe y (x = z1 z2) w, absorb(county year) vce(conley 500, lat(lat) lon(lon) lag(2) bartlett acreg)}{p_end}
 
@@ -1047,24 +1071,24 @@ Results depend on the estimator and options.
 {synopt:{cmd:e(num_singletons)}, {cmd:e(N_full)}}singletons dropped and observations before they are dropped{p_end}
 {synopt:{cmd:e(nocollin)}}1 if {opt nocollin} was specified{p_end}
 {synopt:{cmd:e(df_r)}}residual degrees of freedom (with {opt small} or {opt absorb()}; not with {cmd:vce(bootstrap)}){p_end}
-{synopt:{cmd:e(df_a)}}absorbed degrees of freedom{p_end}
-{synopt:{cmd:e(K)}}number of regressors{p_end}
+{synopt:{cmd:e(df_a)}}absorbed degrees of freedom, without the effects nested in the clusters{p_end}
+{synopt:{cmd:e(K)}}number of regressors, including any constant{p_end}
 {synopt:{cmd:e(K_endog)}}number of endogenous regressors{p_end}
-{synopt:{cmd:e(K_exog)}}number of exogenous regressors{p_end}
-{synopt:{cmd:e(K_iv)}}expanded count of excluded instruments and included exogenous terms before partialling and rank reductions. For Fuller's correction use {cmd:e(rankzz)}{p_end}
+{synopt:{cmd:e(K_exog)}}number of exogenous regressors, including any constant ({cmd:e(inexog_ct)} leaves it out){p_end}
+{synopt:{cmd:e(K_iv)}}expanded count of excluded instruments and included exogenous terms, with any constant, before partialling and rank reductions. For Fuller's correction use {cmd:e(rankzz)}{p_end}
 {synopt:{cmd:e(G)}}number of absorbed intercepts and slopes{p_end}
 {synopt:{cmd:e(N_hdfe)}}number of absorbed effects{p_end}
 {synopt:{cmd:e(N_hdfe_extended)}}number of absorbed intercepts and slopes (as reghdfe){p_end}
 {synopt:{cmd:e(N_clust)}}number of clusters, the smaller cluster count for two-way clustering and the number of time periods for Driscoll-Kraay{p_end}
-{synopt:{cmd:e(N_clust1)}}number of first-dimension clusters (if two-way clustered){p_end}
+{synopt:{cmd:e(N_clust1)}}number of clusters in the first (or only) dimension{p_end}
 {synopt:{cmd:e(N_clust2)}}number of second-dimension clusters (if two-way clustered){p_end}
 {synopt:{cmd:e(bw)}}bandwidth of a kernel-based VCE (Kiefer: the time span T){p_end}
 {synopt:{cmd:e(F)}}Wald F-statistic (not with {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(chi2)}, {cmd:e(p)}}Wald chi-squared test of the regressors and its p-value (with {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(N_reps)}, {cmd:e(N_misreps)}}bootstrap replicates, and those incomplete (with {cmd:vce(bootstrap)}){p_end}
-{synopt:{cmd:e(fe_N_reps)}, {cmd:e(fe_split_reps)}, {cmd:e(fe_norm_warning)}}as {helpb creghdfe} (with {cmd:fevce(bootstrap)}){p_end}
+{synopt:{cmd:e(fe_N_reps)}, {cmd:e(fe_split_reps)}, {cmd:e(fe_norm_warning)}, {cmd:e(fe_level)}}as {helpb creghdfe} (with {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(wb_reps)}, {cmd:e(wb_misreps)}, {cmd:e(wb_enumerated)}, {cmd:e(wb_N_clust)}, {cmd:e(wb_level)}}as {helpb creghdfe} (with {cmd:wildbootstrap}){p_end}
-{synopt:{cmd:e(r2)}}R-squared{p_end}
+{synopt:{cmd:e(r2)}}R-squared: centered if the model has a constant or absorbs intercepts, otherwise uncentered{p_end}
 {synopt:{cmd:e(r2_a)}}adjusted R-squared{p_end}
 {synopt:{cmd:e(rss)}}residual sum of squares{p_end}
 {synopt:{cmd:e(mss)}}model sum of squares{p_end}
@@ -1107,7 +1131,7 @@ Results depend on the estimator and options.
 {synopt:{cmd:e(arubin)}, {cmd:e(arubin_lin)}, {cmd:e(arubinp)}, {cmd:e(arubin_linp)}, {cmd:e(arubindf)}}LIML's Anderson-Rubin overidentification statistic, its linearized form, p-values and dof (LIML and Fuller){p_end}
 {synopt:{cmd:e(Fp)}}p-value of {cmd:e(F)}{p_end}
 {synopt:{cmd:e(Fdf1)}, {cmd:e(Fdf2)}}numerator and denominator degrees of freedom of {cmd:e(F)} (without {cmd:e(chi2)}){p_end}
-{synopt:{cmd:e(r2c)}}centered R-squared (as {cmd:e(r2)}){p_end}
+{synopt:{cmd:e(r2c)}}centered R-squared, as {cmd:ivreg2}{p_end}
 {synopt:{cmd:e(r2u)}}uncentered R-squared, as {cmd:ivreg2}{p_end}
 {synopt:{cmd:e(yy)}, {cmd:e(yyc)}}uncentered and centered total sums of squares, as {cmd:ivreg2}{p_end}
 {synopt:{cmd:e(endog_ct)}, {cmd:e(exexog_ct)}, {cmd:e(inexog_ct)}, {cmd:e(partial_ct)}}numbers of endogenous regressors, excluded instruments, included exogenous regressors and partialled-out terms{p_end}
@@ -1154,18 +1178,19 @@ Results depend on the estimator and options.
 {synopt:{cmd:e(small)}}{cmd:small} if small-sample statistics are reported ({opt small} or {opt absorb()}){p_end}
 {synopt:{cmd:e(absorb)}}absorbed fixed effects{p_end}
 {synopt:{cmd:e(extended_absvars)}}absorbed intercepts and slopes, as reghdfe names them{p_end}
+{synopt:{cmd:e(resid)}}variable holding the saved residuals (with {opt residuals()} or {opt residuals2}); {cmd:predict} reads it{p_end}
 {synopt:{cmd:e(savefe)}}variables holding the saved fixed effects (with {opt savefe} or {it:newvar}{cmd:=}){p_end}
 {synopt:{cmd:e(dups)}, {cmd:e(collin)}, {cmd:e(ecollin)}}duplicate terms, terms dropped as collinear, endogenous regressors reclassified as exogenous{p_end}
 {synopt:{cmd:e(title)}}{cmd:ivreg2}'s title (or {opt title()}): IV (2SLS) estimation, LIML estimation, ...{p_end}
 {synopt:{cmd:e(model)}}estimator, as {cmd:ivreg2}: iv, ols (no endogenous regressors), liml (also Fuller's), kclass, gmm2s, cue (also {opt b0()}), or gmmw ({opt wmatrix()} GMM){p_end}
-{synopt:{cmd:e(vcetype)}}VCE type: Robust, Cluster, or Two-way Cluster (Robust for Driscoll-Kraay; empty for AC and Kiefer; Conley with {cmd:vce(conley)}; Bootstrap with {cmd:vce(bootstrap)}, Bstrap * with its {opt mse}, and then {cmd:e(mse)} is {cmd:mse}){p_end}
+{synopt:{cmd:e(vcetype)}}{cmd:Robust} with a robust, clustered or Driscoll-Kraay VCE or {cmd:pweight}s, {cmd:Conley} with {cmd:vce(conley)}, {cmd:Bootstrap} with {cmd:vce(bootstrap)} ({cmd:Bstrap *} with its {opt mse}, and then {cmd:e(mse)} is {cmd:mse}), otherwise empty. {cmd:e(vce)} tells one-way from two-way clusters{p_end}
 {synopt:{cmd:e(vce)}}{cmd:ivreg2}'s VCE description: robust, cluster or two-way cluster, hac or ac with the kernel and bandwidth, psd0 or psda (empty for the homoskedastic VCE); {cmd:conley} with {cmd:vce(conley)}{p_end}
 {synopt:{cmd:e(title4)}}{cmd:and spatial correlation (Conley)} or {cmd:and spatial and serial correlation (Conley)} (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_lat)}, {cmd:e(conley_lon)}}coordinate variables (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_time)}, {cmd:e(conley_panel)}}time and panel variables used, if any (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_kernel)}, {cmd:e(conley_method)}}{cmd:uniform} or {cmd:bartlett}; {cmd:hsiang} or {cmd:acreg} (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(vce)}, {cmd:e(prefix)}, {cmd:e(rngstate)}, {cmd:e(draws)}, {cmd:e(cluster_bs)}, {cmd:e(strata_bs)}}{cmd:bootstrap} and the bootstrap's settings, as Stata's {cmd:vce(bootstrap)} posts them (with {cmd:vce(bootstrap)}){p_end}
-{synopt:{cmd:e(fevce)}, {cmd:e(fe_se)}, {cmd:e(fe_nrep)}, {cmd:e(fe_lb)}, {cmd:e(fe_ub)}, {cmd:e(fe_dse)}}as {helpb creghdfe} (with {cmd:fevce(bootstrap)}){p_end}
+{synopt:{cmd:e(fevce)}, {cmd:e(fe_se)}, {cmd:e(fe_nrep)}, {cmd:e(fe_lb)}, {cmd:e(fe_ub)}, {cmd:e(fe_dse)}, {cmd:e(fe_rngstate)}, {cmd:e(fe_draws)}, {cmd:e(fe_cluster_bs)}, {cmd:e(fe_strata_bs)}}as {helpb creghdfe} (with {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(wb_method)}}{cmd:wre}, or {cmd:wue} with {opt nonull} (with {cmd:wildbootstrap}){p_end}
 {synopt:{cmd:e(wb_weighttype)}, {cmd:e(wb_ptype)}, {cmd:e(wb_coefs)}, {cmd:e(wb_bootclust)}, {cmd:e(wb_fe_path)}, {cmd:e(wb_rngstate)}}as {helpb creghdfe} (with {cmd:wildbootstrap}){p_end}
 {synopt:{cmd:e(clustvar)}}cluster variable (if clustered); contains both variable names for two-way clustering{p_end}
@@ -1229,9 +1254,11 @@ It does not establish that the instruments are strong or exogenous.
 
 {pstd}
 The Cragg-Donald Wald F (or Kleibergen-Paap rk Wald F for robust,
-cluster and kernel VCEs) measures instrument strength. Where available,
-the output displays Stock-Yogo critical values for the Cragg-Donald statistic.
-Those values assume independent, homoskedastic errors and do not provide
+cluster and kernel VCEs) measures instrument strength. The output displays
+Stock-Yogo critical values for the Cragg-Donald statistic, read from the library
+installed with {cmd:ivreg2} or {cmd:ivreghdfe}. Without either, it has only the
+maximal IV size values for 2SLS with one endogenous regressor and one to three
+excluded instruments, or two endogenous regressors and three. The critical values assume independent, homoskedastic errors and do not provide
 critical values for the robust Kleibergen-Paap statistic.
 
 {dlgtab:Overidentification Test}
@@ -1258,10 +1285,12 @@ matrix is not unique.
 {cmd:civreghdfe} implements IV estimation with the following steps:
 
 {phang2}1. Absorb fixed effects from all variables (y, endogenous X, exogenous X, instruments Z).
-With two to eight categorical effects and no slopes, the fixed-effect coefficients
-are solved directly, as in {helpb creghdfe}. Slopes, a single effect, an iteration
-limit below 1000 and explicit MAP options select iteration. The default
-sweep uses symmetric Kaczmarz with conjugate-gradient acceleration.
+A single effect is removed in one step, by its level means. With two to eight
+categorical effects and no slopes, the command solves for the effects' coefficients:
+by factorization when they have few levels, otherwise iteratively to {opt tolerance()}.
+Slopes, more than eight effects, an iteration limit below 1000 and explicit MAP options
+select alternating projections, by default symmetric Kaczmarz sweeps with
+conjugate-gradient acceleration.
 As in {cmd:ivreghdfe}, which partials the fixed effects out before it estimates,
 the ranks are those of Stata's {cmd:invsym()} of the partialled (weighted)
 cross-products: a regressor or instrument is dropped when the fixed effects absorb it
@@ -1341,6 +1370,10 @@ Anderson, T. W. and H. Rubin. 1949. Estimation of the parameters of a single
 equation in a complete system of stochastic equations. {it:Annals of Mathematical Statistics} 20: 46-63.
 
 {phang}
+Cameron, A. C., J. B. Gelbach, and D. L. Miller. 2011. Robust inference with
+multiway clustering. {it:Journal of Business & Economic Statistics} 29: 238-249.
+
+{phang}
 Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with
 arbitrary clustering. IZA Discussion Paper 12584.
 
@@ -1351,6 +1384,10 @@ Conley, T. G. 1999. GMM estimation with cross sectional dependence.
 {phang}
 Cragg, J. G. and S. G. Donald. 1993. Testing identifiability and specification
 in instrumental variable models. {it:Econometric Theory} 9: 222-240.
+
+{phang}
+Davidson, R., and J. G. MacKinnon. 2010. Wild bootstrap tests for IV regression.
+{it:Journal of Business & Economic Statistics} 28: 128-144.
 
 {phang}
 Driscoll, J. C. and A. C. Kraay. 1998. Consistent covariance matrix estimation with
@@ -1380,6 +1417,18 @@ singular value decomposition. {it:Journal of Econometrics} 133: 97-126.
 {phang}
 Newey, W. K. and K. D. West. 1987. A simple, positive semi-definite, heteroskedasticity
 and autocorrelation consistent covariance matrix. {it:Econometrica} 55: 703-708.
+
+{phang}
+Newey, W. K. and K. D. West. 1994. Automatic lag selection in covariance matrix
+estimation. {it:Review of Economic Studies} 61: 631-653.
+
+{phang}
+Sanderson, E. and F. Windmeijer. 2016. A weak instrument F-test in linear IV models
+with multiple endogenous variables. {it:Journal of Econometrics} 190: 212-221.
+
+{phang}
+Stock, J. H. and J. H. Wright. 2000. GMM with weak identification.
+{it:Econometrica} 68: 1055-1096.
 
 {phang}
 Stock, J. H. and M. Yogo. 2005. Testing for weak instruments in linear IV regression.

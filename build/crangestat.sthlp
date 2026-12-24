@@ -53,7 +53,7 @@ around the dash ({cmd:(mean) x1 - x3}), as in {cmd:rangestat}.
 {synopt:{opt by(varlist)}}compute statistics within groups{p_end}
 {synopt:{opt excl:udeself}}exclude current observation from calculations{p_end}
 {synopt:{opt excludeb:y(varlist)}}exclude every observation whose {it:varlist} values equal the current observation's{p_end}
-{synopt:{opt casew:ise}}use only the observations with no missing value in the statistic's variables{p_end}
+{synopt:{opt case:wise}}use only the observations with no missing value in the statistic's variables{p_end}
 {synopt:{opt d:escribe}}describe the new variables{p_end}
 {synopt:{opt local(name)}}store the names of the new variables in local {it:name}{p_end}
 {synopt:{opt compat(rangestat)}}reuse Mata results for equal bounds in a group{p_end}
@@ -87,14 +87,16 @@ versions of {cmd:rangestat}.
 {* ctools-credit:end}{...}
 
 {pstd}
-For each observation, {cmd:crangestat} finds all observations where:
+With numeric bounds, {cmd:crangestat} finds for each observation all observations
+where:
 
 {p 8 12 2}
 {it:keyvar}[current] + {it:low} <= {it:keyvar}[other] <= {it:keyvar}[current] + {it:high}
 
 {pstd}
 and computes the specified statistics using the values of the source variables
-from those observations.
+from those observations. A bound given as a variable is not added to the key; it
+is the endpoint itself.
 
 {pstd}
 Applications include:
@@ -274,11 +276,11 @@ total weight W:
 {p2col :{opt mean}}sum(w*x)/W{p_end}
 {p2col :{opt variance}}sum(w*(x-mean)^2)/(W-1); with {cmd:aweight}s sum(w*(x-mean)^2)*(n/W)/(n-1){p_end}
 {p2col :{opt sd}}square root of {opt variance}{p_end}
-{p2col :{opt skewness}, {opt kurtosis}}weighted moments sum(w*(x-mean)^k)/W, as {cmd:summarize, detail}{p_end}
+{p2col :{opt skewness}, {opt kurtosis}}m3/m2^1.5 and m4/m2^2, with m_k = sum(w*(x-mean)^k)/W, as {cmd:summarize, detail}{p_end}
 {p2col :percentiles}the first value whose cumulative weight exceeds W*p/100, or the
 mean of it and the next value when a cumulative weight equals W*p/100, as
 {cmd:_pctile}, including its relative boundary tolerance of 1e-7*W{p_end}
-{p2col :others}{opt min}, {opt max}, {opt first}, {opt last}, {opt firstnm}, {opt lastnm}, {opt obs} and {opt missing} do not use the weight's size, only whether it is positive (see below){p_end}
+{p2col :others}{opt min}, {opt max}, {opt first}, {opt last}, {opt firstnm}, {opt lastnm}, {opt obs} and {opt missing} do not use the weight's size, only whether it is zero or missing (see below){p_end}
 {p2line}
 
 {pstd}
@@ -388,7 +390,10 @@ hours-weighted mean wage:{p_end}
 
 {pstd}
 When the {opt verbose} option is specified, {cmd:crangestat} also stores the
-following in global scalars:
+following in global scalars. They describe the statistics other than
+{cmd:(cov)}, {cmd:(corr)}, {cmd:(reg)} and user-written Mata functions, or one
+{cmd:(cov)}, {cmd:(corr)} or {cmd:(reg)} requested alone. Other requests store
+none.
 
 {synoptset 28 tabbed}{...}
 {p2col 5 28 32 2: Scalars}{p_end}

@@ -16,9 +16,11 @@ predict double fitted if e(sample), xbd
 
 ## Syntax
 
-```stata
-creghdfe depvar indepvars [if] [in] [weight] [, absorb(varlist) options]
+```text
+creghdfe depvar [indepvars] [if] [in] [weight] [, absorb(absvars) options]
 ```
+
+Run `help creghdfe` for the complete option reference.
 
 **Protect existing variables.** A successful fit with the compiled estimator
 drops every variable whose name starts with `__hdfe`, even without `savefe`
@@ -31,7 +33,10 @@ model.
 
 | Option | Description |
 |--------|-------------|
-| `absorb(absvars)` | Categorical fixed effects; without `absorb()`, the model has a constant and no absorbed effects |
+| `absorb(absvars)` | Categorical fixed effects, at most ten intercepts and slopes in all (`compat(reghdfe)` allows more). Without `absorb()`, the model has a constant and no absorbed effects; `noabsorb` says so explicitly and is ignored with `absorb()` |
+| `compat(reghdfe)` | Run the installed `reghdfe` for the entire fit; see [Explicit reference behavior](#explicit-reference-behavior) |
+| `keepsingletons` | Keep singleton groups, with a warning that this can bias inference |
+| `noconstant` | Do not report `_cons`. The first absorbed effect with an intercept then includes the constant, as in reghdfe |
 | `absorb(id##c.x)`, `absorb(id#c.x)`, `absorb(id##c.(x z))`, `absorb(id##(c.x c.z))` | Heterogeneous slopes, with or without the intercept of `id`; with slopes alone the model has no constant, as in reghdfe |
 | `absorb(newvar=absvar)` | Save that effect in `newvar` (its slopes in `newvarSlope1`, ...) |
 | `absorb(absvars, savefe)` | Save the other fixed effects in `__hdfe#__` (slopes in `__hdfe#__Slope1`, ...). `generate` is a synonym |
@@ -40,17 +45,19 @@ model.
 | `residuals(newvar)` (`res()`, `resid()`, `resid2()`) | Save residuals in a new variable |
 | `residuals` (`res`, `resid`) | Save residuals in `_reghdfe_resid`, replacing it, as in reghdfe |
 | `groupvar(newvar)` | Save mobility-group identifiers in a new variable. The shortest abbreviation is `groupv()` |
-| `group(groupid)` | Use an existing group identifier to fit one row per group (a patent). Model variables must be constant within the group |
-| `individual(indvar)`, `aggregation(mean\|sum)` | With `group()`: individual (inventor) fixed effects, `indvar` in `absorb()`, entering each group as the mean (default) or sum of its individuals' effects, as in reghdfe |
+| `group(groupid)` | Use an existing numeric group identifier to fit one row per group (a patent). Model variables must be constant within the group |
+| `individual(indvar)`, `aggregation(mean\|sum)` | With `group()`: numeric identifier for individual (inventor) fixed effects, `indvar` in `absorb()`, entering each group as the mean (default) or sum of its individuals' effects, as in reghdfe |
 | `dofadjustments(string)` | Absorbed degrees-of-freedom adjustments; default `all` |
 | `tolerance(#)` | Projection tolerance; default `1e-8` |
 | `iterate(#)` | Maximum solver iterations, default 16,000. `iterate(.)` sets a cap of 2,147,483,646. Without `individual()`, a limit below 1,000 selects MAP |
+| `nostandardize` | Do not standardize the variables before the projection |
 | `transform(str)`, `acceleration(str)` | reghdfe's MAP variants, with its names and abbreviations: `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`; `cg` (default), `sd`, `aitken`, `none`. Without `individual()`, either option selects MAP, even when it names the default. As in reghdfe, `kaczmarz` with `cg` displays a warning, and `rand_kaczmarz` exits with error 3498 |
-| `technique(map\|lsmr\|lsqr)`, `preconditioner()` | Without `individual()`, `technique(map)` or any `preconditioner()` selects MAP, with the same tolerance. With `individual()`, the compiled solver uses LSMR. `technique(lsmr)` without `individual()` and `technique(lsqr)` run the installed `reghdfe` with its full estimation results and replay; `technique(cg)` exits with error 3498 |
+| `technique(map\|lsmr\|lsqr)`, `preconditioner()` | Without `individual()`, `technique(map)` or any `preconditioner()` selects MAP, with the same tolerance. With `individual()`, the compiled solver uses LSMR, and `technique(map)` exits with error 198. `technique(lsmr)` without `individual()` and `technique(lsqr)` run the installed `reghdfe` with its full estimation results and replay; `technique(cg)` exits with error 3498 |
 | `prune`, `poolsize(#)`, `compact`, `fastregress`, `parallel(#)` | For reference resource controls specify `compat(reghdfe)`. The compiled fit keeps its own memory settings. The pin disables `prune` |
 | `abort(0)` | reghdfe's undocumented solver property: keep the projection after `iterate()` iterations without convergence, `e(converged)` = 0. For `miniter()`, `min_ok()`, `accel_start()` and `accel_freq()` use `compat(reghdfe)` and the solver that consumes the setting |
 | `version(#)` | Use `compat(reghdfe)` for `version(3)` or `version(5)`. A compiled request for a historical estimator returns 198 |
 | `nopartialout`, `noregress`, `keepmata`, `varlist_is_touse` | Use `compat(reghdfe)` for the Mata `HDFE` object. The compiled fit returns 198 |
+| `quad` | Double-double accumulation of sums of squares |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `snapshot`, `fast` | Use a recovery snapshot, or skip recovery; mutually exclusive |
 
@@ -59,22 +66,26 @@ model.
 | Option | Description |
 |--------|-------------|
 | `vce(vcetype)` | Variance-covariance estimator |
+| `cluster(clustvars)` | Same as `vce(cluster clustvars)` |
 
 Where `vcetype` can be:
 - `unadjusted` or `ols` - Standard VCE assuming homoskedasticity
 - `robust` - Heteroskedasticity-robust (HC1) standard errors
-- `cluster clustvars` - Cluster-robust standard errors; with several variables (up to ten), multi-way clustering as in reghdfe (Cameron-Gelbach-Miller inclusion-exclusion over every intersection, one small-sample factor with the fewest clusters, negative eigenvalues set to zero). If the correction leaves e(V) not positive semidefinite, reghdfe can post a zero e(V), depending on the order of the cluster variables; creghdfe then posts a positive semidefinite e(V) with the same coefficient block, in which only the constant's row and column differ
+- `cluster clustvars` - Cluster-robust standard errors; with several variables (up to ten), multi-way clustering as in reghdfe (Cameron-Gelbach-Miller inclusion-exclusion over every intersection, one small-sample factor with the fewest clusters, negative eigenvalues set to zero; for a regressor with a standard deviation below 0.001 reghdfe's correction depends on the regressor's units, creghdfe's does not). If the correction leaves e(V) not positive semidefinite, reghdfe can post a zero e(V), depending on the order of the cluster variables; creghdfe then posts a positive semidefinite e(V) with the same coefficient block, in which only the constant's row and column differ
 - `dkraay [#]` - Driscoll-Kraay standard errors over the `tsset`/`xtset` time variable, bandwidth `#` (lags + 1; reghdfe's default when omitted), `e(dkraay_bw)`
 - `conley # , latitude(var) longitude(var) [conleyopts]` - Conley spatial HAC standard errors with a cutoff of `#` km (a ctools addition; see below)
 - `bootstrap [, bootopts]` - Bootstrap standard errors (a ctools addition; reghdfe has no such option)
 
 `vce(bootstrap)` resamples observations, or clusters with `cluster()`, within
 `strata()` if given, and posts what `vce(bootstrap)` posts after official
-commands, so `estat bootstrap` works. Inference is z-based (no `e(df_r)`); the
-fit's own covariance is `e(V_modelbased)`. Its options are `reps(#)` (default
+commands, so `estat bootstrap` works. Inference is z-based (no `e(df_r)` or
+`e(F)`); the fit's own covariance (unadjusted, or robust with pweights) is
+`e(V_modelbased)`. Its options are `reps(#)` (default
 50), `seed(#)`, `cluster(clustvar)`, `strata(varlist)`, `draws(stata|fast)` (default `stata`),
 `mse`, `level(#)`, `nodots`/`dots(#)` and
-`saving(filename [, replace double every(#)])`. As with `bootstrap`, `mse`
+`saving(filename [, replace double every(#)])`. Missing values of `cluster()` in the
+sample are an error (459); observations with a missing stratum are left out of
+the fit too, with a note. As with `bootstrap`, `mse`
 posts `e(vcetype)` `Bstrap *` and `e(mse)`, and the command's own `level()`
 sets the bootstrap's (the two may not differ); the table at estimation shows
 that level.
@@ -110,13 +121,19 @@ re-estimated in each replicate, as the fit estimates them.
 the model and recovers the effects of the levels in its resample; a level's
 standard error is the standard deviation of its effect over the replicates that
 estimated it, saved in `__fese1__`, `__fese2__`, ... on the estimation sample
-(missing where fewer than two replicates did). With `vce(bootstrap)` both share
-one set of replicates, resampling options given to both must agree, and
+(missing where fewer than two replicates did). Each run replaces these variables
+and the `__fe*` variables of `nreps` and `ci`; names given in `sestub()` or
+`dse()` must be new. With `vce(bootstrap)` both share
+one set of replicates: put the design in `vce()`, as in
+`vce(bootstrap, reps(200) seed(1)) fevce(bootstrap)`. If `fevce()` names any of
+`reps()`, `seed()`, `cluster()`, `strata()` or `draws()`, all five must equal those of
+`vce()`, defaults included (error 198).
 `level()`, `mse` and `dots()` are those of `vce()` (`fevce()` may repeat them). Alone,
-`fevce()` leaves `e(V)` as `vce()` computes it. `feopts` are the `vce(bootstrap)`
+`fevce()` leaves `e(b)`, `e(V)` and the sample unchanged; missing values of its
+`cluster()` or `strata()` in the sample are an error (459). `feopts` are the `vce(bootstrap)`
 options (`saving()` goes in `vce(bootstrap)` when both are given) and:
 
-- `sestub(stub)` - name the standard errors `stub1`, `stub2`, ...
+- `sestub(stub)` - name the standard errors `stub1`, `stub2`, ... (for slopes, `stub1Slope1`, ...)
 - `nreps` - also save each level's count of estimating replicates (`__fenrep#__`, or `stub#_nrep`)
 - `ci` - also save percentile bounds at `level()` (`__felb#__` and `__feub#__`, or `stub#_lb` and `stub#_ub`; `e(fe_lb)`, `e(fe_ub)`, `e(fe_level)`). Every replicate's effects are kept (4 bytes each); `creghdfe` exits with error 909 when they do not fit in memory
 - `dse(newvar)` - save the standard error of the summed fixed effects d
@@ -152,7 +169,8 @@ same `seed()` the weights and the p-values are boottest's. Options:
 `reps(#)` (999), `seed(#)`, `weighttype(rademacher|mammen|webb|normal|gamma)`,
 `nonull` (WCU), `coefs(names)`, `ptype(symmetric|equaltail|lower|upper)`,
 `noenumerate`, `fedgp(full|partialled)`, `noci`, `level(#)`,
-`bootcluster(varname)` and `nodots`/`dots(#)`.
+`bootcluster(varname)` (missing values in the sample are an error, 459) and
+`nodots`/`dots(#)`.
 
 - With Rademacher weights and 2^C <= reps, all 2^C sign vectors are used
   (e(wb_enumerated) = 1; no random draws).
@@ -169,7 +187,8 @@ same `seed()` the weights and the p-values are boottest's. Options:
 
 | Option | Description |
 |--------|-------------|
-| `verbose` | Display progress information and timing |
+| `verbose`, `verbose(#)` | Display progress information and timing (with `#` above 0) |
+| `level(#)`, display options | Confidence level and format of the coefficient table (`noomitted`, `cformat()`, `coeflegend`, ...) |
 | `nowildtable` | Suppress the wild bootstrap table |
 | `noheader` (`nohe`), `notable`, `nofootnote` | Suppress the header, the table, the absorbed degrees of freedom |
 | `nosample` | Do not save `e(sample)` |
@@ -191,7 +210,7 @@ factor is applied (as in both), and `e(df_r)` follows `vce(robust)`.
 | `time(var)`, `panel(var)` (or `id()`) | Period (in its own units) and panel unit; default the `tsset`/`xtset` variables, the time in periods of its delta |
 | `notime`, `nopanel` | Do not use the `tsset`/`xtset` variables |
 | `lagcutoff(#)` | Serial correlation within a unit up to `#` periods apart (default 0) |
-| `bartlett` | Bartlett spatial kernel, 1 - d/`#` (default uniform) |
+| `uniform`, `bartlett` | Spatial kernel: uniform (default), or Bartlett, 1 - d/`#` |
 | `acreg` | `acreg`'s conventions instead of `ols_spatial_HAC`'s |
 | `lagdistcutoff(#)` | With `acreg`: spatial pairs up to `#` periods apart |
 | `hac` | With `acreg`: Bartlett weights in time |
@@ -203,7 +222,7 @@ sqrt((111 dlat)^2 + (111 cos(lat1) dlon)^2); pairs of one unit in different peri
 observation; pairs of different units within the cutoff and at most `lagdistcutoff()` periods apart get weight 1
 (times 1 - |d/`#`| with `bartlett`, times 1 - |dt|/(lagdist + 1) with `hac`); pairs of one unit up to `lagcutoff()`
 periods apart get 1 (Bartlett in time with `hac`), or with `lagcutoff(0)` only those of the same period; V takes the
-lower triangle of acreg's product. See [inference validation](../development/INFERENCE_VALIDATION.md) for comparisons with the reference implementations. The pairs are found
+lower triangle of acreg's product. See [how it is tested](../development/REGRESSION.md#spatial-covariance-vceconley). The pairs are found
 with a latitude-band grid, so the cost grows with the number of pairs within the cutoff, not with N squared.
 With fweights the copies of an observation share its location and are correlated with each other (as in `acreg`).
 Observations with missing coordinates, time or panel are left out; `wildbootstrap()` is not available with `vce(conley)`.
@@ -225,11 +244,13 @@ indicator (`creghdfe 1.foreign x, absorb(id)`) is allowed; `i.foreign` exits wit
 |-------------|-------------|
 | `aweight` | Analytic weights |
 | `fweight` | Frequency weights |
-| `pweight` | Probability weights (forces robust VCE) |
+| `pweight` | Probability weights; the default is `vce(robust)`, and `vce(unadjusted)` is not allowed |
 
 ## Examples
 
-```stata
+These lines are templates: replace the variable names with your own.
+
+```stata template
 * Basic regression with firm and year fixed effects
 creghdfe y x1 x2, absorb(firm year)
 
@@ -268,7 +289,7 @@ creghdfe y x1 x2 [aw=weight], absorb(firm year)
 * With frequency weights
 creghdfe y x1 x2 [fw=freq], absorb(firm year)
 
-* With probability weights (automatically uses robust VCE)
+* With probability weights (robust standard errors by default)
 creghdfe y x1 x2 [pw=sampwt], absorb(firm year)
 
 * Verbose output showing timing breakdown
@@ -282,19 +303,40 @@ creghdfe y x1 x2, absorb(firm year industry)
 
 From 100,000 observations, a model whose results need nothing more than its fit
 posts `e(sample)` while the fit is still running. Stata's post reads every
-observation (about 6.5 ms per million), and it would otherwise come after the
+observation, and it would otherwise come after the
 fit. The results are the same. This applies to models without factor-variable
 or time-series terms, `residuals()`, `groupvar()`, saved fixed effects,
 `fweight`s, bootstrap or wild bootstrap, and with unadjusted, robust or one-way
-clustered standard errors. At 1M to 10M observations such fits took 9-22% less
-time.
+clustered standard errors, and not to `individual()` or `nosample`.
 
-With two to eight absorbed categorical effects and no slopes or `individual()`, `creghdfe` solves for the fixed-effect coefficients directly instead of using reghdfe's iteration; the residuals are those of the same projection, to the same `tolerance()`. Models with `individual()` use LSMR. Without `individual()`, heterogeneous slopes, more than eight effects, or explicit solver options select the method of alternating projections (MAP); `iterate()` below 1,000 also selects MAP.
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times one
+to five absorbed effects, clusters and weights against `reghdfe`; see
+[how it is run](../performance/README.md#run-from-stata).
+
+With two to eight absorbed categorical effects, `creghdfe` solves for the
+fixed-effect coefficients directly instead of using reghdfe's iteration. It does
+so with heterogeneous slopes too, when the sample has 50,000 observations or more
+and at least one effect has an intercept. The residuals are those of the same
+projection, to the same `tolerance()`, but `e(ic)` differs from reghdfe's.
+
+The method of alternating projections (MAP) is used with slopes on smaller
+samples or without any absorbed intercept, with more than eight categorical
+effects, with weights that differ by a factor of more than 1e8, with `iterate()`
+below 1,000, and with explicit solver options. Models with `individual()` use
+LSMR.
 
 ## Prediction
 
 Save residuals during estimation to predict fitted values including the
-absorbed effects. `predict, xb` contains only the covariates' contribution.
+absorbed effects. `predict, xb`, the default, contains only the covariates'
+contribution, and `stdp` is its standard error. After `residuals` or
+`residuals(newvar)`, `predict` also gives `residuals`, `d` (the sum of the
+absorbed effects), `xbd` (the fitted values) and `dresiduals` (the absorbed
+effects plus the residual).
+
+Do not use `suest` after `creghdfe`: as after `reghdfe`, it runs but its
+standard errors are wrong, because the score `predict` supplies is the
+residual, not the residual divided by its variance.
 
 ```stata
 sysuse auto, clear
@@ -305,14 +347,15 @@ predict double residual if e(sample), residuals
 
 ## Stored results
 
-`creghdfe` stores results in `e()` similar to `reghdfe`:
+The main results in `e()` follow; `help creghdfe` lists all of them. `e(sample)`
+marks the estimation sample (not with `nosample`).
 
 ### Scalars
 
 | Result | Description |
 |--------|-------------|
-| `e(N)` | Number of observations |
-| `e(df_r)` | Residual degrees of freedom |
+| `e(N)` | Number of observations (with `fweight`s, the sum of the weights) |
+| `e(df_r)` | Residual degrees of freedom (not with `vce(bootstrap)`) |
 | `e(df_m)` | Model degrees of freedom |
 | `e(df_a)` | Degrees of freedom absorbed by FEs |
 | `e(r2)` | R-squared |
@@ -329,6 +372,7 @@ predict double residual if e(sample), residuals
 | `e(conley_pairs)`, `e(conley_periods)`, `e(conley_units)` | Pairs with nonzero weight (ordered, each observation with itself included), periods, panel units (if `vce(conley)`) |
 | `e(conley_tdelta)` | The delta the `tsset`/`xtset` times were divided by, if not 1 (if `vce(conley)`) |
 | `e(N_hdfe)`, `e(N_hdfe_extended)` | Absorbed effects, and their intercepts and slopes |
+| `e(chi2)`, `e(p)`, `e(N_reps)`, `e(N_misreps)`, `e(level)` | Wald test of the regressors, complete and missing replicates, level of the intervals (if `vce(bootstrap)`) |
 | `e(fe_N_reps)`, `e(fe_split_reps)` | Replicates run, and replicates in which a connected set split (if `fevce(bootstrap)`) |
 | `e(fe_norm_warning)` | 1 with two or more absorbed effects (if `fevce(bootstrap)`) |
 | `e(wb_reps)`, `e(wb_misreps)`, `e(wb_enumerated)`, `e(wb_N_clust)`, `e(wb_level)` | Wild bootstrap replications, infeasible ones, enumeration, clusters, level |
@@ -341,13 +385,14 @@ predict double residual if e(sample), residuals
 | `e(depvar)` | Dependent variable name |
 | `e(indepvars)` | Regressors partialled out, as reghdfe lists them (`2bn.rep78`, ...; base levels left out), and `_cons` when reported |
 | `e(estat_cmd)`, `e(footnote)` | `_creghdfe_estat` (`estat summarize`, `vce`, `ic` with `e(df_m)` + 1 degrees of freedom, `bootstrap`) and `_creghdfe_footnote` (the absorbed degrees of freedom, for prefix displays) |
-| `e(absorb)` | Absorbed fixed effects |
+| `e(absorb)` | Absorbed fixed effects (not set without `absorb()`) |
 | `e(vce)` | VCE type |
 | `e(clustvar)`, `e(clustvar#)` | Cluster variables (if clustered; the time variable with `vce(dkraay)`) |
 | `e(absvars)`, `e(extended_absvars)` | Absorbed effects as specified, and their intercepts and slopes (`id`, `id#c.x`) |
 | `e(title3)`, `e(title4)` | Robustness titles of the header (clustered, Driscoll-Kraay, Conley) |
 | `e(conley_lat)`, `e(conley_lon)`, `e(conley_time)`, `e(conley_panel)` | Variables of `vce(conley)` |
 | `e(conley_kernel)`, `e(conley_method)` | `uniform` or `bartlett`; `hsiang` or `acreg` (if `vce(conley)`) |
+| `e(rngstate)`, `e(draws)`, `e(cluster_bs)`, `e(strata_bs)`, `e(mse)` | RNG state before the first draw, and the settings of `vce(bootstrap)` |
 | `e(fevce)` | `bootstrap` (if `fevce(bootstrap)`) |
 | `e(fe_se)`, `e(fe_nrep)`, `e(fe_dse)` | Variables with the FE standard errors, replicate counts, and d's standard errors |
 | `e(fe_rngstate)`, `e(fe_draws)` | RNG state before the first draw, and `draws()` |
@@ -360,6 +405,8 @@ predict double residual if e(sample), residuals
 | `e(b)` | Coefficient vector |
 | `e(V)` | Variance-covariance matrix |
 | `e(dof_table)` | Per absorbed intercept and slope: categories, redundant, coefficients, inexact, nested; rows `1.id`, `1.a#1.b`, `1.id#c.x` and columns `Categories`, `Redundant`, `Num Coefs`, `Inexact?`, `Nested?`, as reghdfe names them |
+| `e(V_modelbased)`, `e(b_bs)`, `e(reps)`, `e(bias)`, `e(se)`, `e(z0)` | The fit's own covariance; bootstrap means, complete replicates, bias, standard errors, bias-correction constants (if `vce(bootstrap)`) |
+| `e(ci_normal)`, `e(ci_percentile)`, `e(ci_bc)`, `e(boot_status)` | Bootstrap intervals, and the replicates by outcome (if `vce(bootstrap)`) |
 | `e(wb_t)`, `e(wb_p)`, `e(wb_ci)`, `e(wb_cistatus)` | Analytic t, wild bootstrap p-values, intervals and their status (open lower, open upper, disjoint, empty, failed) |
 | `e(fe_bs_table)` | Per effect: levels, never/always estimable, min and median replicate counts (if `fevce(bootstrap)`) |
 
@@ -457,9 +504,9 @@ counts. `abort(0)` on the compiled fit keeps an unconverged projection.
 For a historical fit, use `creghdfe y x, absorb(id) version(5) compat(reghdfe)`
 with `reghdfe5.ado` installed. Version 3 requires `reghdfe3.ado`.
 For staged computations, load the reference class in a clean Mata session
-before accessing the exported object.
+before accessing the exported object. The blocks below are templates.
 
-```stata
+```stata template
 quietly include reghdfe.mata, adopath
 creghdfe y x, absorb(id) noregress compat(reghdfe)
 mata: rows(HDFE.solution.data)
@@ -474,7 +521,7 @@ existing byte sample indicator as the sole variable.
 Use `compat(reghdfe)` for more than ten expanded intercepts and slopes or
 to combine `individual()` with heterogeneous slopes or `groupvar()`.
 
-```stata
+```stata template
 creghdfe y x, group(p) individual(j) absorb(a##c.z j) compat(reghdfe)
 creghdfe y x, group(p) individual(j) absorb(a b j) groupvar(mob) compat(reghdfe)
 ```

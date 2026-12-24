@@ -10,7 +10,7 @@ Quantile regression.
 
 ## Syntax
 
-```stata
+```text
 cqreg depvar [indepvars] [if] [in] [weight] [, options]
 cqreg [, level(#) display_options]
 ```
@@ -24,13 +24,13 @@ Without `indepvars` the constant-only model is fitted. Typed without a variable 
 
 | Option | Description |
 |--------|-------------|
-| `quantile(#)` | Quantile to estimate (0-1, default: 0.5 for median) |
+| `quantile(#)` | Quantile to estimate: a number between 0 and 1 (default 0.5, the median) or a percentage of at least 1 and below 100, so `quantile(25)` is `quantile(.25)` |
 
 ### Variance and standard error options
 
 | Option | Description |
 |--------|-------------|
-| `vce([vcetype] [, vceopts])` | Variance estimation method: `iid` (default; `robust` with `pweight`s), `robust` (or `r`), or `cluster clustvar` (or `qreg`'s `excluster clustvar`). `vceopts` are `qreg`'s density and bandwidth suboptions, e.g. `vce(robust, kernel(gaussian) bofinger)`, `vce(iid, res)`, `vce(, residual)` |
+| `vce([vcetype] [, vceopts])` | Variance estimation method: `iid` (default; `robust` with `pweight`s), `robust` (or `r`), or `cluster clustvar` (or `qreg`'s `excluster clustvar`). `vceopts` are `qreg`'s density and bandwidth suboptions, e.g. `vce(robust, kernel(gaussian) bofinger)`, `vce(iid, res)`, `vce(, residual)`. `vce(bootstrap)` is not available; use `bootstrap: cqreg ...` or `bsqreg` |
 | `denmethod(method)` | Density estimation: `fitted` (default), `residual` or `residuals` (with `vce(iid)` only), or `kernel[(kernel)]`, with `qreg`'s abbreviations (`fit`, `res`, `ker()`); the same as the `vce()` suboptions, with which it must agree |
 | `bwmethod(method)` | Bandwidth selection: `hsheather` (default), `bofinger`, or `chamberlain`, or `qreg`'s `hs`, `bo`, `ch` |
 
@@ -57,13 +57,13 @@ can read any options. Use `qreg` directly with those prefixes. `by:`,
 `statsby:`, `stepwise:`, `nestreg:`, `mi estimate:`, `collect:` and
 `rolling:` can run the compiled estimator where Stata supports the prefix.
 
-If the solver reaches its iteration limit before converging, encounters a numerical failure, or produces nonfinite results, `cqreg` exits with an error and, as `qreg` does, leaves no estimation results (see [Previous results](#previous-results)). Solver nonconvergence gives error 498 with `iterate()` and 430 otherwise. The limit applies separately to preprocessing solves, retries and auxiliary fits.
+If the solver reaches its iteration limit before converging, encounters a numerical failure, or produces nonfinite results, `cqreg` exits with an error and, as `qreg` does, leaves no estimation results. Refusals before the fit (invalid options, qualifiers, weights or factor-variable values, too few observations) keep the previous results, as in `qreg`. Solver nonconvergence gives error 498 with `iterate()` and 430 otherwise. The limit applies separately to preprocessing solves, retries and auxiliary fits.
 
 ### Reporting options
 
 | Option | Description |
 |--------|-------------|
-| `level(#)` | Confidence level (default 95); as in `qreg`, alpha = 1 - #/100 also enters the Hall-Sheather and Chamberlain bandwidths |
+| `level(#)` | Confidence level (default 95); as in `qreg`, alpha = 1 - #/100 also enters the Hall-Sheather and Chamberlain bandwidths. On replay it changes only the displayed intervals |
 | display options | `qreg`'s estimation display options, such as `cformat()` |
 | `nolog` | Hides the iteration log line, `Iteration N:  Sum of abs. weighted deviations = ...` (the interior-point iteration count and the minimized sum, as `qreg`'s last log line); `log` shows it, and `set iterlog off` hides it as in `qreg` |
 | `verbose` | Display a timing breakdown after the results |
@@ -86,11 +86,11 @@ cqreg price mpg weight, quantile(0.75) vce(robust)
 cqreg price mpg weight, quantile(0.90) vce(cluster foreign)
 
 * Quantile regression with fixed effects
-webuse nlswork, clear
-cqreg ln_wage age ttl_exp tenure i.idcode
+webuse grunfeld, clear
+cqreg invest mvalue kstock i.company
 
 * Two-way fixed effects with clustering
-cqreg ln_wage age ttl_exp tenure i.idcode i.year, vce(cluster idcode)
+cqreg invest mvalue kstock i.company i.year, vce(cluster company)
 
 * Using Bofinger bandwidth
 sysuse auto, clear
@@ -113,7 +113,7 @@ where:
 - `uᵢ` represents positive deviations
 - `vᵢ` represents negative deviations
 
-In large samples, the problem is first solved on part of the data (Portnoy and Koenker 1997). From 400,000 observations, `cqreg` fits a subsample and then solves the problem on the observations near that fit; the result is accepted only if it solves the full problem, and otherwise the band is rebuilt or the full problem is solved. From 200,000 observations, the two auxiliary fits used for the fitted density are found the same way. `nopreprocess(1)` turns this off; both ways solve the same linear program.
+In large samples, the problem is first solved on part of the data (Portnoy and Koenker 1997). With at least 400,000 observations and at most about √N/42 coefficients (15 at 400,000 observations, 24 at 1 million, 76 at 10 million), `cqreg` fits a subsample and then solves the problem on the observations near that fit; the result is accepted only if it solves the full problem, and otherwise the band is rebuilt or the full problem is solved. From 200,000 observations, the two auxiliary fits used for the fitted density are found the same way. In all other cases, and with `nopreprocess(1)`, the full problem is solved; both ways solve the same linear program.
 
 ## Standard errors
 
@@ -127,6 +127,9 @@ V = sparsity² * q*(1-q) * (X'X)⁻¹
 Uses the Powell sandwich estimator for heteroskedasticity-robust inference. As in `qreg`, the
 Hessian is inverted with `invsym()`, so directions without density (a level or the constant whose
 observations all have zero fitted density) get zero rows in `e(V)`, and `e(df_r)` is N - `e(rank)`.
+When the Hessian is singular this way, which coefficient gets the zero row is arbitrary. The standard errors
+depend on that choice and can differ from `qreg`'s; `e(rank)` does not. `cqreg` prints a note in that case,
+for robust and cluster-robust standard errors.
 
 ### Density methods
 The sparsity 1/f(0) (or, for robust standard errors, the per-observation densities) is estimated as in `qreg`:
@@ -159,7 +162,10 @@ check loss is not convex and has no well-defined minimum; `cqreg` does not allow
 ### Clustered
 Cluster-robust standard errors clustered on the specified variable. With a single cluster the
 covariance is undefined; as in `qreg`, `cqreg` then posts a zero `e(V)` with `e(rank)` 0, so
-`e(df_r)` is N and no standard errors are displayed.
+`e(df_r)` is N and no standard errors are displayed. The bandwidth is computed from the
+observations in the estimation sample. `qreg`'s `vce(excluster)` without `fweight`s counts all
+observations in memory instead, so its standard errors differ from `cqreg`'s when `if`, `in` or
+missing values leave some out; they agree after `keep if`.
 
 ### Zero sparsity
 When the dependent variable has a mass point at the fitted quantile, both auxiliary fits of the
@@ -181,21 +187,29 @@ solution, so a value of 0 does not establish uniqueness.
 | `bofinger` | Bofinger (1975) |
 | `chamberlain` | Chamberlain (1994) |
 
+The quantile plus and minus the bandwidth must lie between 0 and 1. At extreme
+quantiles they may not, above all in small samples, and `cqreg` then exits with
+error 498, as `qreg` does. Try another `bwmethod()` or use `bsqreg`.
+
 ## Stored results
 
-`cqreg` stores the following in `e()`:
+`cqreg` stores these main results in `e()`. `help cqreg` lists all.
 
 ### Scalars
 
 | Result | Description |
 |--------|-------------|
-| `e(N)` | Number of observations |
+| `e(N)` | Number of observations (the sum of the weights with `fweight`s) |
 | `e(q)` | Quantile estimated |
-| `e(sum_adev)` | Sum of absolute deviations |
+| `e(sum_adev)` | Minimized quantile loss |
+| `e(sum_rdev)` | Quantile loss of the constant-only model |
+| `e(r2_p)` | Pseudo-R², 1 - `e(sum_adev)`/`e(sum_rdev)` |
 | `e(sparsity)` | Estimated sparsity (1/f(0)); missing with a robust or cluster VCE, as in `qreg` |
+| `e(f_r)` | Estimated density, 1/`e(sparsity)`; missing when `e(sparsity)` is missing or zero |
+| `e(nonunique)` | 1 if the check finds other coefficients with the same minimum, 0 if not, missing if it could not be performed |
 | `e(bwidth)` | Bandwidth used for sparsity estimation |
 | `e(kbwidth)` | Kernel bandwidth (kernel method) |
-| `e(iterations)` | Number of IPM iterations (in large samples, the total over the preprocessing solves, each limited by `maxiter()`) |
+| `e(iterations)` | Number of IPM iterations of the main fit (with preprocessing, the total over its solves, each limited by `maxiter()`) |
 | `e(convcode)` | 0 for a successfully converged fit |
 | `e(df_r)` | Residual degrees of freedom, N - `e(rank)` |
 | `e(rank)` | Rank of `e(V)`, assessed in the scaled response units |
@@ -233,7 +247,9 @@ the coefficients' names, where `qreg` uses `_rmcoll`'s compact form for factor v
 
 ### Fixed effects
 `absorb()` returns an error because least-squares partialling does not preserve
-quantile loss. Use explicit indicators when the number of groups permits it.
+quantile loss. Use explicit indicators when the number of groups permits it: they
+enter the solver as dense columns, so a few hundred groups take seconds and
+several thousand take many minutes or more.
 
 ### Scale of the regressors
 `cqreg` rescales the data internally; coefficients and `e(V)` are reported in the original
@@ -252,37 +268,10 @@ solver; a value of 0 does not establish uniqueness.
 ### Solver
 `cqreg` uses the Frisch–Newton interior-point solver.
 
-### Previous results
-`cqreg` releases the previous estimation results before it marks the estimation sample: posting a
-new `e(sample)` while the old one is held costs Stata a pass over the data, about 150 ms at 10
-million observations. Every refusal `qreg` makes before it estimates keeps them, as in `qreg`:
-invalid options; `if`, `in` or weight expressions that do not evaluate; noninteger frequency
-weights; negative weights; negative or noninteger factor-variable values; no observations or too
-few. So the release is skipped whenever one of these could still occur:
-- the expressions are tried on one observation;
-- three observations among the first 1,000 (or of an `in` range of up to 100,000) must pass
-  every rule of the sample;
-- with a weight or factor variables, one pass of the plugin over the data checks their values.
-
-It is also skipped under `by:`, with a weight expression other than a variable, and when the
-command line refers to `e()`, `_b[]`, `_se[]` or `_coef[]`. A fit that fails after the release
-(nonconvergence, a numerical failure) leaves no results, as in `qreg`. `cqreg`'s refusal of
-negative `iweight`s, which `qreg` fits, keeps them.
-
-### Factor-variable information
-With factor variables, `ereturn post`'s `buildfvinfo` computes from the data the matrix that
-`margins` checks estimability against (`get(H)`) and the empty cells. On the whole sample that
-takes about 2 seconds at 10 million observations with a 50-level factor. `cqreg` computes them on
-the observations the plugin picks instead: 2,000 evenly spaced ones and the first two of every
-cell of every factor-variable term. It posts in a temporary frame holding those observations,
-then posts `e(sample)` on the whole sample. The frame's results are kept only when H has a zero
-row exactly for each base or omitted coefficient, the identity on the others and integers
-elsewhere, which makes it the whole sample's H. Otherwise, for example when a regressor is
-omitted as a non-integer combination of others, `buildfvinfo` runs on the whole sample. Time-series
-operators and Stata 15 or earlier keep the whole-sample route.
-
 ## References
 
+- Bofinger, E. 1975. Estimation of a density function using order statistics. *Australian Journal of Statistics* 17: 1-7.
+- Chamberlain, G. 1994. Quantile regression, censoring, and the structure of wages. In *Advances in Econometrics, Vol. 1: Sixth World Congress*, ed. C. A. Sims, 171-209. Cambridge: Cambridge University Press.
 - Koenker, R. 2005. *Quantile Regression*. Cambridge University Press.
 - Chernozhukov, V., I. Fernández-Val, and B. Melly. 2020. Fast algorithms for the quantile regression process. *Empirical Economics* 62: 7-33.
 - Portnoy, S., and R. Koenker. 1997. The Gaussian hare and the Laplacian tortoise. *Statistical Science* 12: 279-300.

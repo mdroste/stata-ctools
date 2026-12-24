@@ -146,11 +146,14 @@ program define _cfuzzyjoin_group, rclass
     if "`verbose'" != "" local flags `flags' verbose
 
     _cfuzzyjoin_plugin
-    quietly gen long `generate' = .
-    _ctools_strw `varlist' `byvars' `generate' `touse'
-    if `timing' quietly _ctools_clock __ct_call
-    capture noisily plugin call ctools_plugin `varlist' `byvars' `generate' `touse', ///
-        "cfuzzyjoin `threadopt' group nby=`nby' normalize=`norm' threshold(`threshold') `flags'"
+    * one block, so that Break at any point of it drops the new variable
+    capture noisily {
+        quietly gen long `generate' = .
+        _ctools_strw `varlist' `byvars' `generate' `touse'
+        if `timing' quietly _ctools_clock __ct_call
+        plugin call ctools_plugin `varlist' `byvars' `generate' `touse', ///
+            "cfuzzyjoin `threadopt' group nby=`nby' normalize=`norm' threshold(`threshold') `flags'"
+    }
     local rc = _rc
     if `rc' {
         capture drop `generate'
@@ -1181,7 +1184,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

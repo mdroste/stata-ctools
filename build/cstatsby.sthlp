@@ -21,13 +21,14 @@
 {synopthdr}
 {synoptline}
 {synopt:{opth by(varlist)}}groups over which to run {it:command}; {cmd:by(}{it:varlist}{cmd:, missing)} keeps groups with missing values{p_end}
-{synopt:{opt total}}add a result for the whole sample{p_end}
-{synopt:{opt subsets}}add results for every subset of the {cmd:by()} variables{p_end}
+{synopt:{opt t:otal}}add a result for the whole sample{p_end}
+{synopt:{opt s:ubsets}}add results for every subset of the {cmd:by()} variables{p_end}
 {synopt:{opt clear}}replace the data in memory, even if they have changed{p_end}
-{synopt:{cmd:saving(}{it:filename}[{cmd:,} {it:suboptions}]{cmd:)}}save the results to {it:filename} and keep the data{p_end}
-{synopt:{opt double}}store the results as {cmd:double}{p_end}
-{synopt:{opt basepop(exp)}}restrict the first call of {it:command} to {it:exp}{p_end}
+{synopt:{cmdab:sa:ving(}{it:filename}[{cmd:,} {it:suboptions}]{cmd:)}}save the results to {it:filename} and keep the data{p_end}
+{synopt:{opt doub:le}}store the results as {cmd:double}{p_end}
+{synopt:{opt base:pop(exp)}}restrict the first call of {it:command} to {it:exp}{p_end}
 {synopt:{opt forcedrop}}run {it:command} as if it took neither {cmd:if} nor {cmd:in}{p_end}
+{synopt:{opt force}}run a {cmd:svy} command, which is otherwise refused (error 199){p_end}
 {synopt:{opt nodots}, {opt dots(#)}}suppress the dots, or show one for every {it:#} groups{p_end}
 {synopt:{opt noi:sily}, {opt tr:ace}}show the output, or the trace, of {it:command}{p_end}
 {synopt:{opt nol:egend}}suppress the legend{p_end}
@@ -63,15 +64,17 @@ dataset, with an {cmd:if} or {cmd:in} range, so the time it takes grows with
 the number of observations times the number of groups. {cmd:cstatsby} runs
 the groups in one of two ways:
 
-{phang2}o  {bf:In the plugin}, for the commands it computes itself:
+{phang2}o  {bf:In the plugin}, for the commands it computes itself, without
+{opt basepop()}:
 {cmd:count}; {cmd:summarize} with {opt detail} or {opt meanonly}, with
 {cmd:aweight}s, {cmd:fweight}s and {cmd:iweight}s, and its {cmd:r()}
-results; {cmd:regress} of plain variable names with {opt noconstant} or
+results; {cmd:regress} of plain variable names (at most 60 regressors) with
+{opt noconstant} or
 {opt level()}, with {cmd:aweight}s, {cmd:fweight}s and {cmd:iweight}s, and
 {cmd:_b}, {cmd:_se}, {cmd:e(N)}, {cmd:e(df_m)}, {cmd:e(df_r)}, {cmd:e(F)},
 {cmd:e(r2)}, {cmd:e(rmse)}, {cmd:e(mss)}, {cmd:e(rss)}, {cmd:e(r2_a)},
 {cmd:e(ll)}, {cmd:e(ll_0)} and {cmd:e(rank)}; {cmd:mean} of plain variable
-names, with {cmd:fweight}s, and {cmd:_b}, {cmd:_se}, {cmd:e(N)} and
+names (at most 60), with {cmd:fweight}s, and {cmd:_b}, {cmd:_se}, {cmd:e(N)} and
 {cmd:e(df_r)}. Every group is computed in one parallel pass over the data,
 without running {it:command}.{p_end}
 
@@ -120,21 +123,28 @@ order of the observations, in double-double precision as {cmd:summarize}
 forms them, so they do not depend on the number of threads.
 
 {pstd}{bf:Commands run in the work frame.} Each group's observations are
-those {cmd:statsby} gives {it:command}, in their order in the dataset, with
-the variables' labels, formats, characteristics and {cmd:tsset} settings.
+those {cmd:statsby} gives {it:command}, with the variables' labels, formats,
+characteristics and {cmd:tsset} settings. They are in the order of the dataset
+or, where {cmd:statsby} sorts {cmd:tsset} data, by panel and time.
 The expressions are evaluated on the data in memory, as in {cmd:statsby}.
-A command that changes the number of observations or variables of a group
-stops {cmd:cstatsby} with error 459; run it with {opt compat(statsby)}.
+A command that changes the number of observations or variables of a group, or
+the order of the variables, stops {cmd:cstatsby} with error 459; run it with
+{opt compat(statsby)}.
 
-{pstd}{bf:When cstatsby runs statsby.} With {opt compat(statsby)}, without
-{cmd:by()}, with {opt noisily} or {opt trace}, with a {cmd:strL}
-{cmd:by()} variable, with {opt subsets} for a command not computed in the
-plugin, and when {it:command} names variables through wildcards that could
-reach {cmd:statsby}'s temporary variables (or names none and would read them
-all), reads observations by number ({cmd:_n}, {cmd:_N}, {it:x}{cmd:[}{it:#}{cmd:]}),
+{pstd}{bf:When cstatsby runs statsby.} {cmd:cstatsby} runs {cmd:statsby}, after
+the note {cmd:(cstatsby: run by Stata's statsby)}, without {cmd:by()} or with
+more than 64 {cmd:by()} variables, above 2,147,483,647 observations, for
+{cmd:statsby}'s old syntax without a colon, with {opt noisily} or {opt trace},
+with {opt subsets} for a command not computed in the plugin, and when
+{it:command} names variables through wildcards that could reach
+{cmd:statsby}'s temporary variables (or names none and would read them all),
+reads observations by number ({cmd:_n}, {cmd:_N}, {it:x}{cmd:[}{it:#}{cmd:]}),
 or uses time-series operators on {cmd:tsset} data, or when an expression
-reads a variable, {cmd:cstatsby} displays {cmd:(cstatsby: run by Stata's statsby)}
-and runs {cmd:statsby}.
+reads a variable. With {opt compat(statsby)} it runs {cmd:statsby} without the
+note.
+
+{pstd}{bf:Long strings.} {cmd:by()} variables cannot be {cmd:strL} (error 109), as in
+{cmd:statsby}. {helpb recast} to {cmd:str2045} converts one whose text fits.
 
 {pstd}{bf:Failures.} Nothing in memory changes before the result dataset is
 complete, apart from what {it:command}'s first call does, as in

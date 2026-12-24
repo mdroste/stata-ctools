@@ -616,7 +616,32 @@ bool cimport_field_looks_numeric_sep(const char *src, int len, char dec_sep, cha
     return cimport_field_looks_unquoted_numeric_sep(src,len,dec_sep,grp_sep);
 }
 
+/* Native also trims the other control characters (0x01-0x1F: a DOS end-of-file
+ * mark, a form feed) around a number. Tried only once a field has failed as it
+ * stands, so ordinary fields pay nothing. False when there is none to trim or
+ * nothing else in the field, which is then text. */
+static inline bool cimport_trim_controls(const char **src, int *len)
+{
+    const char *s = *src;
+    int n = *len;
+    while (n > 0 && *s && (unsigned char)*s <= ' ') { s++; n--; }
+    while (n > 0 && s[n-1] && (unsigned char)s[n-1] <= ' ') n--;
+    if (n == 0 || n == *len) return false;
+    *src = s;
+    *len = n;
+    return true;
+}
+
+static bool cimport_text_looks_numeric(const char *src, int len, char dec_sep, char grp_sep);
+
 bool cimport_field_looks_unquoted_numeric_sep(const char *src, int len, char dec_sep, char grp_sep)
+{
+    return cimport_text_looks_numeric(src, len, dec_sep, grp_sep) ||
+           (cimport_trim_controls(&src, &len) &&
+            cimport_text_looks_numeric(src, len, dec_sep, grp_sep));
+}
+
+static bool cimport_text_looks_numeric(const char *src, int len, char dec_sep, char grp_sep)
 {
     /* Line-ending bytes are not field content; an empty field is missing.
      * Native import reads a field of only spaces/tabs as text. */
@@ -693,8 +718,21 @@ bool cimport_parse_number(const char *src, int len, double *value, double missin
 
 _Thread_local bool cimport_parse_out_of_memory = false;
 
+static bool cimport_parse_text_number(const char *src, int len, double *value, double missing,
+                                      char decimal, char group);
+
 bool cimport_parse_unquoted_number(const char *src, int len, double *value, double missing,
                                    char decimal, char group)
+{
+    if (cimport_parse_text_number(src, len, value, missing, decimal, group)) return true;
+    if (cimport_parse_out_of_memory || !cimport_trim_controls(&src, &len)) return false;
+    /* A padded .a is system missing, as below */
+    if (len == 2 && src[0] == '.' && src[1] >= 'a' && src[1] <= 'z') { *value = missing; return true; }
+    return cimport_parse_text_number(src, len, value, missing, decimal, group);
+}
+
+static bool cimport_parse_text_number(const char *src, int len, double *value, double missing,
+                                      char decimal, char group)
 {
     while (len && (src[len-1] == '\r' || src[len-1] == '\n')) len--;
     int unpadded = len;

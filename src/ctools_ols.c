@@ -745,13 +745,6 @@ static void kahan_cross_xb_block(const ST_double *Z, ST_int N, ST_int L, const S
     }
 }
 
-int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
-                          const ST_double *b, const ST_double *w, ST_int K, ST_double *xtx,
-                          ST_double *xty)
-{
-    return ctools_kahan_cross_xb_same(Z, N, L, B, b, w, K, 0, xtx, xty);
-}
-
 int ctools_kahan_cross_xb_same(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
                                const ST_double *b, const ST_double *w, ST_int K, ST_int same,
                                ST_double *xtx, ST_double *xty)

@@ -100,6 +100,7 @@ ST_retcode creghdfe_read_input(creghdfe_input *input)
     {
         savefe_var_idx = (ST_int)val;
     }
+    input->savefe_cons = SF_scal_use("__creghdfe_savefe_cons", &val) == 0 && val == 1.0;
 
     /* reghdfe judges collinearity with the fixed effects by the tolerance()
      * the user gave, so it is taken before the savefe override below. */

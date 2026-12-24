@@ -20,7 +20,9 @@
 /*
  * Eisel-Lemire: correctly rounded mantissa * 10^exp10 for any 64-bit
  * mantissa, or false when the 128-bit product cannot decide the rounding
- * (or the result is subnormal/infinite). Port of Go's strconv eiselLemire64.
+ * (or the result is subnormal/infinite). A C version of eiselLemire64() in
+ * Go's strconv package, Copyright 2020 The Go Authors, under Go's BSD 3-clause
+ * license; docs/licenses/THIRD_PARTY_NOTICES has the notice.
  */
 static inline bool ctools_eisel_lemire64(uint64_t man, int exp10, bool negative, double *result)
 {

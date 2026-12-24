@@ -103,6 +103,11 @@ def shapefiles(directory):
     body += struct.pack("<6d", 1, 2, 3, 4, 2, 3)
     write("multipart", 3, [body])
     write("nullrecord", 1, [struct.pack("<I", 0), struct.pack("<I2d", 1, 1, 2)])
+    # An empty shape: a record without parts or points
+    for name, kind in (("emptyline", 3), ("emptypolygon", 5)):
+        shape = struct.pack("<I4d3I", kind, 1, 2, 3, 4, 1, 2, 0) + xy
+        empty = struct.pack("<I4d2I", kind, 0, 0, 0, 0, 0, 0)
+        write(name, kind, [empty, shape] if kind == 3 else [shape, empty, shape])
     (directory / "corrupt.sav").write_bytes(b"$FL2" + b"\0" * 30)
     (directory / "corrupt.shp").write_bytes(b"\0" * 100)
     (directory / "corrupt.dbf").write_bytes(b"\x03\0")
@@ -872,6 +877,22 @@ def excel_import_fixtures(directory):
                         '<c r="C1" t="inlineStr"><is><t><![CDATA[&bogus;]]></t></is></c>',
     }.items():
         book(name + ".xlsx", [("Sheet1", row(1, cells))])
+
+    # ISO 8601 date cells, in an ordinary and in a strict workbook.
+    def iso(ref, when):
+        return f'<c r="{ref}" t="d"><v>{when}</v></c>'
+
+    book("iso_dates.xlsx", [("Sheet1", row(1, iso("A1", "2024-03-15") + iso("B1", "2024-03-15T12:30:01Z"))
+                             + row(2, iso("A2", "1999-12-31") + iso("B2", "1999-12-31T00:00:00.500"))
+                             + row(3, iso("A3", "2024-02-30") + value("B3", 1)))])
+    with ZipFile(directory / "iso_dates.xlsx") as source, \
+            ZipFile(directory / "iso_strict.xlsx", "w", ZIP_DEFLATED) as archive:
+        for part in source.namelist():
+            data = source.read(part).decode("utf-8")
+            data = data.replace(NS, "http://purl.oclc.org/ooxml/spreadsheetml/main")
+            data = data.replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                                "http://purl.oclc.org/ooxml/officeDocument/relationships")
+            archive.writestr(part, data)
 
     # Display formats, string-column text and header labels of date and time
     # cells; cells without s= (cellXfs[0] is a date); UTF-16 parts; long text

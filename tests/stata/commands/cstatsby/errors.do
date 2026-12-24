@@ -140,5 +140,55 @@ if `first_call' & _rc test_pass "a command that adds variables: the first call's
 else test_fail "a command that adds variables" "variables left: `left'"
 macro drop CSB_GROW
 
+* a command that puts variables in other places, or drops one and fails, in
+* one group: the later groups' data must not reach the wrong variables, so
+* cstatsby stops. After the last group there is nothing left to misplace.
+capture program drop _csb_move
+program define _csb_move, rclass
+    syntax varlist(max=1) [if] [in], at(integer) how(string)
+    marksample touse
+    quietly summarize g if `touse', meanonly
+    if r(min) == `at' & r(max) == `at' {
+        if "`how'" == "rebuild" {
+            quietly generate double new = z
+            drop z
+            rename new z
+        }
+        if "`how'" == "dropfail" {
+            drop z
+            exit 498
+        }
+        if "`how'" == "tostring" {
+            quietly generate str8 new = string(last)
+            drop last
+            rename new last
+        }
+        if "`how'" == "leave" {
+            quietly generate byte extra = 1
+            exit 498
+        }
+    }
+    capture drop extra
+    quietly summarize z if `touse'
+    return scalar mz = r(mean)
+    quietly summarize w if `touse'
+    return scalar mw = r(mean)
+end
+_csb_edata
+quietly generate double z = 100 + id
+quietly generate double last = id
+quietly replace w = -id
+foreach how in rebuild dropfail tostring {
+    preserve
+    capture cstatsby mz=r(mz) mw=r(mw), by(g) clear : _csb_move y, at(2) how(`how')
+    local rc = _rc
+    capture confirm variable z
+    if `rc' == 459 & !_rc & _N == 400 test_pass "a command that moves variables (`how'): r(459), data left"
+    else test_fail "a command that moves variables (`how')" "r(`rc') instead of r(459), or the data changed"
+    restore
+}
+_csb_pair "a command that moves variables in the last group" generic : mz=r(mz) mw=r(mw), by(g) clear double : _csb_move y, at(10) how(rebuild)
+_csb_pair "a command that leaves a variable behind and fails" generic : mz=r(mz) mw=r(mw), by(g) clear double : _csb_move y, at(2) how(leave)
+
 print_summary "cstatsby errors"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -1164,9 +1164,11 @@ program define cpsmatch, rclass sortpreserve
     * undefined (each outcome's are returned above)
     if "`outcome'" != "" {
         return scalar att = `last_att'
-        return scalar att_se = `last_seatt'
+        * An outcome named se or t keeps psmatch2's r(att_se) or r(att_t),
+        * its ATT
+        if !`: list posof "se" in outcome' return scalar att_se = `last_seatt'
         return scalar seatt = `last_seatt'
-        return scalar att_t = `last_att_t'
+        if !`: list posof "t" in outcome' return scalar att_t = `last_att_t'
         if "`ate'" != "" {
             foreach r in atu ate seatu seate {
                 return scalar `r' = `last_`r''
@@ -1653,7 +1655,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

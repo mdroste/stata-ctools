@@ -13,11 +13,13 @@ import pathlib
 import struct
 import sys
 
-from mpmath import floor, ldexp, log, mp, mpf, nint, pi
+from mpmath import cos, erfc, exp, floor, fsum, ldexp, log, mp, mpf, nint, pi
 
 mp.prec = 200
 OUT = pathlib.Path(__file__).resolve().parents[2] / "src" / "ctools_fastmath_tables.inc"
 EXP_N = 128
+ERFCX_C = 3
+ERFCX_DEG = 24
 
 
 def d(x):
@@ -47,6 +49,33 @@ def pieces(value, count, sig):
         out.append(p)
         rest -= mpf(p)
     out.append(d(rest))
+    return out
+
+
+def erfcx_coefficients():
+    """Coefficients in t, lowest first, of (1 + 2a) exp(a^2) erfc(a) on a >= 0 with
+    t = (a - ERFCX_C) / (a + ERFCX_C): its Chebyshev expansion from 40 nodes, cut at
+    degree ERFCX_DEG (the terms left out sum to under 2e-17)."""
+    nodes = 40
+    points = [cos(pi * (k + mpf(1) / 2) / nodes) for k in range(nodes)]
+    values = []
+    for t in points:
+        a = ERFCX_C * (1 + t) / (1 - t)
+        values.append((1 + 2 * a) * exp(a * a) * erfc(a))
+    cheb = [2 * fsum(values[k] * cos(pi * j * (k + mpf(1) / 2) / nodes) for k in range(nodes)) / nodes
+            for j in range(nodes)]
+    if fsum(abs(c) for c in cheb[ERFCX_DEG + 1:]) > mpf("2e-17"):
+        raise ValueError("erfcx: the truncated terms are too large")
+    out = [mpf(0)] * (ERFCX_DEG + 1)
+    before, now = [mpf(1)], [mpf(0), mpf(1)]
+    out[0] += cheb[0] / 2
+    for j in range(1, ERFCX_DEG + 1):
+        for i, c in enumerate(now):
+            out[i] += cheb[j] * c
+        following = [mpf(0)] + [2 * c for c in now]
+        for i, c in enumerate(before):
+            following[i] -= c
+        before, now = now, following
     return out
 
 
@@ -103,6 +132,17 @@ def generate():
     for name, v in (("pio2", pi / 2), ("pi", pi)):
         lines.append("static const double fm_%s_hi = %s;" % (name, hexd(d(v))))
         lines.append("static const double fm_%s_lo = %s;" % (name, hexd(d(v - mpf(d(v))))))
+    lines += [
+        "",
+        "/* erfcx: (1 + 2a) exp(a^2) erfc(a) for a >= 0 as a polynomial in",
+        "   t = (a - %d) / (a + %d), lowest power first. */" % (ERFCX_C, ERFCX_C),
+        "#define FM_ERFCX_C %d.0" % ERFCX_C,
+        "static const double fm_erfcx_p[%d] = {" % (ERFCX_DEG + 1),
+    ]
+    coefficients = [hexd(d(c)) for c in erfcx_coefficients()]
+    for i in range(0, len(coefficients), 4):
+        lines.append("    " + ", ".join(coefficients[i:i + 4]) + ",")
+    lines.append("};")
     return "\n".join(lines) + "\n"
 
 

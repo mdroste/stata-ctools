@@ -131,13 +131,13 @@ static int capp_local(const char *name, char *buf, size_t cap)
 
 /* The file append opens for the using name in local `local`: .dta
  * added to a name without an extension, a leading ~ read as the home
- * directory in local __cappend_home. 0 for a URL, which the plugin leaves
- * to append, or a name it cannot read. */
+ * directory in local __cappend_home. 1, or 0 for a URL, which the plugin
+ * leaves to append, or a name it cannot read, or -1 without memory. */
 static int capp_path_named(const char *local, char *out, size_t cap)
 {
     char *raw = (char *)malloc(cap), home[CAPP_PATH_BYTES];
     if (!raw)
-        return 0;
+        return -1;
     int ok = capp_local(local, raw, cap);
     if (!capp_local("__cappend_home", home, sizeof(home)))
         home[0] = '\0';
@@ -167,7 +167,7 @@ static int capp_path_named(const char *local, char *out, size_t cap)
 
 static int capp_path(char *out, size_t cap)
 {
-    return capp_path_named("__cappend_path", out, cap);
+    return capp_path_named("__cappend_path", out, cap) > 0;
 }
 
 static ST_retcode capp_local_text(const char *name, const char *value)
@@ -832,7 +832,14 @@ static ST_retcode capp_fill(const char *args)
         double t1 = ctools_timer_seconds();
         char name[32];
         snprintf(name, sizeof(name), nfiles == 1 ? "__cappend_path" : "__cappend_path%d", i + 1);
-        if (!capp_path_named(name, path, CAPP_PATH_BYTES))
+        const int named = capp_path_named(name, path, CAPP_PATH_BYTES);
+        if (named < 0)
+        {
+            ctools_error_alloc(CAPP_MODULE);
+            rc = 920;
+            break;
+        }
+        if (!named)
         {
             ctools_error(CAPP_MODULE, "the file was not given");
             rc = 198;

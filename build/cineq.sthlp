@@ -46,7 +46,7 @@ cut points, shares, cumulative shares and generalized Lorenz ordinates{p_end}
 source{p_end}
 {synopt:{opt nonpos:itive}}keep incomes of zero and below, as {cmd:ineqdec0}{p_end}
 {synopt:{opt s:ummarize}}also display summary statistics{p_end}
-{synopt:{cmd:graph(}{it:type} [{cmd:,} {it:twoway_options}]{cmd:)}}draw the
+{synopt:{cmdab:gr:aph(}{it:type} [{cmd:,} {it:twoway_options}]{cmd:)}}draw the
 Lorenz curve ({cmd:lorenz}), the generalized Lorenz curve ({cmd:glorenz}) or
 Pen's parade ({cmd:pen}) of each group{p_end}
 
@@ -65,9 +65,9 @@ between-group parts, as {cmd:ineqdeco, bygroup()}{p_end}
 {synopt:{opt perc:entile}}percentile confidence intervals instead of normal ones{p_end}
 
 {syntab:Results}
-{synopt:{cmd:saving(}{it:{help filename}}[{cmd:, replace}]{cmd:)}}save a dataset
+{synopt:{cmdab:sav:ing(}{it:{help filename}}[{cmd:, replace}]{cmd:)}}save a dataset
 of the results{p_end}
-{synopt:{cmd:subgroupsaving(}{it:filename}[{cmd:, replace nomatrix}]{cmd:)}}save one row per decomposition subgroup (Stata 16 or later){p_end}
+{synopt:{cmdab:subg:roupsaving(}{it:filename}[{cmd:, replace nomatrix}]{cmd:)}}save one row per decomposition subgroup (Stata 16 or later){p_end}
 {synopt:{opt clear}}replace the data in memory with the results{p_end}
 {synopt:{cmd:frame(}{it:name}[{cmd:, replace}]{cmd:)}}put the results in a
 frame (Stata 16 or later){p_end}
@@ -144,8 +144,8 @@ generalized Lorenz ordinates, named {cmd:glorenz}{it:pct}. {it:#} is between 2
 and 100.
 
 {phang}
-{opt shares(#)} adds the income shares of {it:#} groups of equal population
-size, from the bottom; {cmd:shares(5)} gives quintile shares, {cmd:shares(10)}
+{opt shares(#)} adds the income shares of {it:#} groups (2 to 100) of equal
+population size, from the bottom; {cmd:shares(5)} gives quintile shares, {cmd:shares(10)}
 decile shares.
 
 {phang}
@@ -235,8 +235,9 @@ The separate-group behavior described below applies without {opt compat()}.
 
 {phang}
 {opth by(varlist)} computes every statistic separately for each group of
-observations with the same values of {it:varlist}, numeric or string. Missing
-values form groups of their own. When the results fit within the
+observations with the same values of {it:varlist}, numeric or string but not
+{cmd:strL} (error 109, also in {opt bygroup()}, {opt cluster()} and
+{opt strata()}). Missing values form groups of their own. When the results fit within the
 {help cineq##limits:matrix limits}, {cmd:cineq} displays them in one table
 and stores them in {cmd:r(stats)}. Use {opt clear}, {opt saving()} or
 {opt frame()} to keep a dataset with one observation per group.
@@ -267,7 +268,10 @@ results reproducible. {cmd:cineq} uses its own generator: its replications
 are not those of {cmd:bootstrap}.
 
 {phang}
-{opth cluster(varname)} resamples clusters, with all their observations.
+{opth cluster(varname)} resamples clusters, with all their observations. The same
+value in two strata or by() groups is two clusters. Observations with a missing
+value of the cluster() or strata() variables are left out of all results, the
+estimates included.
 
 {phang}
 {opth strata(varlist)} resamples within the strata defined by {it:varlist}.
@@ -297,7 +301,8 @@ and {it:stat}{cmd:_ub}. They may be combined.
 {cmd:c(max_matdim)} ({cmd:c(matsize)} in older Stata).
 If only the subgroup table exceeds this limit, pooled results and
 decompositions remain available. If the pooled table exceeds it, use
-{opt clear}, {opt saving()} or {opt frame()} to keep the pooled results.
+{opt clear}, {opt saving()} or {opt frame()} to keep the pooled results;
+otherwise {cmd:cineq} exits with error 915.
 
 {phang}
 {cmd:subgroupsaving(}{it:filename}[{cmd:, replace nomatrix}]{cmd:)}

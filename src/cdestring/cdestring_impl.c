@@ -605,11 +605,12 @@ static void cdestring_stat_init(cdestring_stat *st, int nvars)
  * to float here, as storing into a float variable would round them, so that
  * the type chosen from them is exact. Returns -1 on allocation failure.
  */
-/* Round to float as Stata stores it: float subnormals become signed zero. */
+/* Round to float as Stata stores it: magnitudes below 2^-127 become signed
+ * zero (the largest subnormals, 2^-127 to 2^-126, are kept). */
 static inline double cdestring_float_round(double x)
 {
     float f = (float)x;
-    if (f != 0.0f && fabsf(f) < 0x1p-126f)
+    if (f != 0.0f && fabsf(f) < 0x1p-127f)
         f = copysignf(0.0f, f);
     return (double)f;
 }

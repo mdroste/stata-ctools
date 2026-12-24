@@ -220,6 +220,7 @@ need against Stata's matrix limit.
 {p2col:{help cexport}}Export text, Excel, Parquet, dBase, SAS, SPSS, and shapefiles{p_end}
 {p2col:{help csql}}Query data and Parquet, CSV, JSON and .dta files with SQL (DuckDB){p_end}
 {p2col:{help cdistinct}}Report distinct values{p_end}
+{p2col:{help csummarize}}Summary statistics ({cmd:summarize}); {cmd:csu} for short{p_end}
 {p2col:{help cegen}}Extensions to generate{p_end}
 {p2col:{help cgenerate}}Create variables ({cmd:generate}){p_end}
 {p2col:{help creplace}}Replace values (exploratory){p_end}
@@ -232,8 +233,8 @@ need against Stata's matrix limit.
 {p2col:{help cjoinby}}Form all pairwise combinations within groups{p_end}
 {p2col:{help creshape}}Convert data from wide to long form and vice versa{p_end}
 {p2col:{help cfuzzyjoin}}Fuzzy record linkage, similarity joins and groups of similar strings{p_end}
-{p2col:{help csample}}Resampling without replacement{p_end}
-{p2col:{help cbsample}}Resampling with replacement{p_end}
+{p2col:{help csample}}Sample observations without replacement{p_end}
+{p2col:{help cbsample}}Bootstrap samples, drawn with replacement{p_end}
 {p2col:{help cencode}}Recast string as labeled numeric{p_end}
 {p2col:{help cdecode}}Recast labeled numeric as string{p_end}
 {p2col:{help cdestring}}Recast string as numeric type{p_end}
@@ -380,6 +381,8 @@ in){p_end}
 in){p_end}
 {p2col:{help cgenerate##acknowledgments:cgenerate}}Stata's {cmd:generate}
 (built in){p_end}
+{p2col:{help csummarize##acknowledgments:csummarize}}Stata's {cmd:summarize}
+(built in){p_end}
 {p2col:{help cmerge##acknowledgments:cmerge}}Stata's {cmd:merge}
 ({cmd:merge.ado} 3.2.13, September 12, 2023){p_end}
 {p2col:{help cappend##acknowledgments:cappend}}Stata's {cmd:append}
@@ -448,7 +451,9 @@ demeaning).{p_end}
 
 {pstd}
 Versions were recorded on November 25, 2026 (those of {cmd:cineq} on November
-27, 2026).
+27; those of {cmd:cappend}, {cmd:cgenerate}, {cmd:clogistic}, {cmd:cprobit},
+{cmd:cregress} and {cmd:cstatsby} on December 16; that of {cmd:csummarize} on
+December 23, 2026).
 
 {pstd}
 Please report bugs and questions about ctools commands at
@@ -467,7 +472,17 @@ In-place Parallel Super Scalar Samplesort
 {cmd:csort}.{p_end}
 {p 8 10 2}- Sergio Correia for {browse "https://github.com/sergiocorreia/ftools":ftools}
 and Mauricio Caceres Bravo for
-{browse "https://github.com/mcaceresb/gtools":gtools}.{p_end}
+{browse "https://github.com/mcaceresb/stata-gtools":gtools}.{p_end}
+{p 8 10 2}- Patrick Kofod Mogensen, Vincent Arel-Bundock, and the other developers of
+{browse "https://github.com/pkofod/QuantileRegressions.jl":QuantileRegressions.jl},
+whose interior-point code the solver of {cmd:cqreg} adapts, and Daniel
+Morillo, Roger Koenker, and Paul Eilers, who wrote the code it comes
+from.{p_end}
+{p 8 10 2}- Rasmus Kyng and Sushant Sachdeva for the approximate Cholesky factorization
+of graph Laplacians, and Daniel Spielman and the other authors of
+{browse "https://github.com/danspielman/Laplacians.jl":Laplacians.jl}, whose
+version of it the fixed-effects solver adapts for poorly connected
+graphs.{p_end}
 {p 8 10 2}- Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva for
 {browse "https://github.com/reisportela/parqit":parqit}, which also runs
 DuckDB inside Stata and does much of what {cmd:csql} does.{p_end}
@@ -487,7 +502,8 @@ Online: {help cimport}, {help cexport}, {help csql}, {help csort}, {help cmerge}
 {help cprobit}, {help cpsmatch},
 {help cbinscatter}, {help cppmlhdfe}, {help cinterpolate}, {help csplit},
 {help crangejoin}, {help cgeonear}, {help cjoinby}, {help creshape}, {help cfuzzyjoin}, {help cdistinct}, {help chdfe},
-{help ccollapse}, {help cgenerate}, {help cstatsby}, {help creplace}, {help ctsfill}, {help cappend}
+{help ccollapse}, {help cgenerate}, {help cstatsby}, {help creplace}, {help ctsfill}, {help cappend},
+{help csummarize}
 {p_end}
 
 
@@ -2761,6 +2777,108 @@ Developed at SunPro, a Sun Microsystems, Inc. business.
 Permission to use, copy, modify, and distribute this
 software is freely granted, provided that this notice
 is preserved.
+
+QuantileRegressions.jl (interior-point iteration of src/InteriorPoint.jl,
+adapted in src/cqreg/cqreg_fn.c)
+https://github.com/pkofod/QuantileRegressions.jl
+
+Copyright (C) 2006, Jonathan E. Taylor
+All rights reserved.
+
+Copyright (c) 2006-2008 Scipy Developers.
+All rights reserved.
+
+Copyright (c) 2009-2012 Statsmodels Developers.
+All rights reserved.
+
+Copyright (c) 2013 Vincent Arel-Bundock varel@umich.edu.
+All rights reserved.
+
+Copyright (c) 2015 QuantileRegressions.jl Developers
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  a. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+  b. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+  c. Neither the name of Statsmodels nor the names of its contributors
+     may be used to endorse or promote products derived from this software
+     without specific prior written permission.
+
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL QUANTILEREGRESSION.JL OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSE-
+QUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+
+Laplacians.jl (approximate Cholesky factorization of src/approxChol.jl, adapted
+in src/hdfe/hdfe_coef_lap.c)
+https://github.com/danspielman/Laplacians.jl
+
+Laplacians.jl is licensed under the MIT "Expat" License:
+
+Copyright (c) 2015-2016 Daniel A. Spielman and other contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Go standard library (eiselLemire64() of src/strconv/eisel_lemire.go, adapted in
+src/ctools_eisel_lemire.h; Copyright 2020 The Go Authors)
+https://go.dev
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 DuckDB 2.0.1 C API header (src/vendor/duckdb/duckdb.h), used by csql
 https://github.com/duckdb/duckdb/tree/v2.0.1

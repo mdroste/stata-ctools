@@ -26,6 +26,12 @@
 {weight}
 [{cmd:,} {it:options}]
 
+{pstd}Replay
+
+{p 8 14 2}
+{cmd:cqreg}
+[{cmd:,} {opt l:evel(#)} {it:display_options}]
+
 
 {synoptset 25 tabbed}{...}
 {synopthdr}
@@ -103,8 +109,8 @@ with its own syntax, solver and inference, even for a smaller selection.
 
 {phang}
 {opt quantile(#)} specifies the quantile to be estimated. The quantile must be
-a number strictly between 0 and 1, or, as in {cmd:qreg}, a percentage from 1
-to 99 ({cmd:quantile(25)} is {cmd:quantile(.25)}). The default is
+a number strictly between 0 and 1, or, as in {cmd:qreg}, a percentage of at
+least 1 and below 100 ({cmd:quantile(25)} is {cmd:quantile(.25)}). The default is
 {cmd:quantile(0.5)}, which corresponds to the median.
 
 {pstd}
@@ -137,6 +143,8 @@ method, {opt fit:ted}, {opt res:idual} (or {opt residuals}) or
 are the same as {opt denmethod()} and {opt bwmethod()}, which take the same
 names and abbreviations; given in both places, they must agree. A missing
 {it:vcetype} is the default ({cmd:iid}, or {cmd:robust} with {opt pweight}s).
+{cmd:vce(bootstrap)} is not available; use {cmd:bootstrap: cqreg} {it:...} or
+{helpb bsqreg}.
 
 {phang2}
 {opt vce(iid)} (the default without {opt pweight}s) computes standard errors
@@ -145,7 +153,12 @@ method in {opt denmethod()}.
 
 {phang2}
 {opt vce(robust)} computes heteroskedasticity-robust standard errors using the
-Powell sandwich estimator.
+Powell sandwich estimator. When the density is zero in some direction (for
+example a factor level whose observations all have zero fitted density), the
+Hessian is singular and a generalized inverse is used, as in {cmd:qreg}. The
+standard errors then depend on which coefficient gets a zero row, an arbitrary
+choice that can differ from {cmd:qreg}'s; {cmd:e(rank)} does not. {cmd:cqreg}
+prints a note in that case, also for {opt vce(cluster)}.
 
 {phang2}
 {cmd:vce(cluster} {it:clustvar}{cmd:)} computes cluster-robust standard errors
@@ -156,7 +169,10 @@ displays no standard errors. As in {cmd:qreg}, observations whose residual is
 to the residuals of the internally scaled response (see {opt tolerance()}),
 so the covariance scales exactly with {it:depvar}. {cmd:qreg} applies it in
 the units of {it:depvar}, so for a response measured on a very small scale
-(around 1e-7 or below) the two can differ slightly.
+(around 1e-7 or below) the two can differ slightly. The bandwidth is computed
+from the estimation sample. {cmd:qreg}'s {cmd:vce(excluster)} without
+{cmd:fweight}s counts all observations in memory instead, so its standard
+errors differ when {cmd:if}, {cmd:in} or missing values leave some out.
 
 {phang}
 {opt denmethod(method)} specifies the density estimation method for computing
@@ -193,12 +209,18 @@ density estimation used in computing standard errors.
 {phang2}
 {opt bwmethod(chamberlain)} uses the Chamberlain (1994) bandwidth.
 
+{pmore}
+The quantile plus and minus the bandwidth must lie between 0 and 1. At extreme
+quantiles they may not, above all in small samples, and {cmd:cqreg} then exits with
+error 498, as {cmd:qreg} does. Try another {opt bwmethod()} or use {helpb bsqreg}.
+
 {dlgtab:Reporting}
 
 {phang}
 {opt level(#)} sets the confidence level of the reported intervals. As in
 {cmd:qreg}, it also enters the Hall-Sheather and Chamberlain bandwidths, and
-so the standard errors, through alpha = 1 - {it:#}/100.
+so the standard errors, through alpha = 1 - {it:#}/100. On replay it changes
+only the displayed intervals.
 
 {phang}
 {opt verbose} displays a timing breakdown after the results.
@@ -311,7 +333,7 @@ the linear prediction. {cmd:if} and {cmd:in} may restrict the predictions.
 {synopt:{cmd:e(q_v)}}unconditional sample quantile of the dependent variable
 (weighted: the first value in sort order whose cumulative weight reaches q
 times the total, as in {cmd:qreg}){p_end}
-{synopt:{cmd:e(f_r)}}estimated density, 1/e(sparsity){p_end}
+{synopt:{cmd:e(f_r)}}estimated density, 1/e(sparsity); missing when {cmd:e(sparsity)} is missing or zero{p_end}
 {synopt:{cmd:e(sum_w)}}sum of the weights (the number of observations when unweighted){p_end}
 {synopt:{cmd:e(sparsity)}}estimated sparsity (1/f(0)); missing with
 {cmd:vce(robust)} or {cmd:vce(cluster)}, as in {cmd:qreg}; zero when the
@@ -319,7 +341,7 @@ dependent variable has a mass point at the fitted quantile, as in {cmd:qreg},
 which then gives a zero covariance{p_end}
 {synopt:{cmd:e(bwidth)}}bandwidth used for sparsity estimation{p_end}
 {synopt:{cmd:e(kbwidth)}}kernel bandwidth (kernel method){p_end}
-{synopt:{cmd:e(iterations)}}number of IPM iterations (in large samples, the total over the preprocessing solves){p_end}
+{synopt:{cmd:e(iterations)}}number of IPM iterations of the main fit (with preprocessing, the total over its solves){p_end}
 {synopt:{cmd:e(convcode)}}0 for a successfully converged fit{p_end}
 {synopt:{cmd:e(nonunique)}}1 if the check finds other coefficients with the same minimum;
 0 if it does not; missing if the check could not be performed. A value of 0
@@ -388,17 +410,18 @@ then moves to a vertex of the linear program: the fit through K observations
 
 {pstd}
 In large samples the linear program is first solved on part of the data
-(Portnoy and Koenker 1997). From 400,000 observations a subsample is fitted;
-the fit of all observations is then found on the observations whose residuals
+(Portnoy and Koenker 1997). With at least 400,000 observations and at most
+about sqrt(N)/42 coefficients (15 at 400,000 observations, 24 at 1 million, 76 at 10
+million), a subsample is fitted; the fit of all observations is then found on the observations whose residuals
 from that fit lie near zero, with the observations above and below them
 entering as two sums. The solution is accepted only when every observation
 that was summed has the sign it was given, which makes it a solution of the
 full problem; otherwise the band of observations is rebuilt, and if that does
 not succeed the full problem is solved. From 200,000 observations the two
 auxiliary fits behind the fitted density are found the same way, starting from
-the main fit. {cmd:e(iterations)} is then the total over these solves, each
-limited by {cmd:maxiter()}. {cmd:nopreprocess(1)} solves the full problem
-instead.
+the main fit. {cmd:maxiter()} limits each solve, and {cmd:e(iterations)} counts
+those of the main fit. In all other cases, and with {cmd:nopreprocess(1)}, the full
+problem is solved.
 
 {pstd}
 The optimum need not be unique, which is common with indicator regressors (a
@@ -445,6 +468,15 @@ cluster scores are weighted by w_i.
 {title:References}
 
 {phang}
+Bofinger, E. 1975. Estimation of a density function using order statistics.
+{it:Australian Journal of Statistics} 17: 1-7.
+
+{phang}
+Chamberlain, G. 1994. Quantile regression, censoring, and the structure of wages.
+In {it:Advances in Econometrics, Vol. 1: Sixth World Congress}, ed. C. A. Sims,
+171-209. Cambridge: Cambridge University Press.
+
+{phang}
 Koenker, R. 2005. {it:Quantile Regression}. Cambridge University Press.
 
 {phang}
@@ -475,9 +507,10 @@ Michael Droste{break}
 
 {pstd}
 {cmd:cqreg} replaces {cmd:qreg}, an official Stata command, and follows its
-syntax and results. The solver, clustered standard errors, and check for
-non-unique solutions are implemented in ctools, based on the references in its
-help file.
+syntax and results. The solver is adapted from the interior-point code of
+{browse "https://github.com/pkofod/QuantileRegressions.jl":QuantileRegressions.jl}.
+The clustered standard errors and the check for non-unique solutions are
+ctools' own, based on the references in its help file.
 
 {pstd}
 {cmd:cqreg} is pinned to this version of {cmd:qreg}:

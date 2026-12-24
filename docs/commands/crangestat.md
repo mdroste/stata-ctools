@@ -4,12 +4,13 @@
 within groups, and stores them in new variables. Window bounds are inclusive.
 
 ```stata
-crangestat (mean) mean_price=price (sd) sd_price=price, ///
-    interval(date -30 0) by(firm)
+webuse grunfeld, clear
+crangestat (mean) mean_invest=invest (sd) sd_invest=invest, ///
+    interval(year -2 0) by(company)
 ```
 
-For a row with key `date`, this example uses observations in the same firm whose
-keys lie between `date - 30` and `date`. A bound is a number (added to the key),
+For a row with key `year`, this example uses observations of the same company
+whose keys lie between `year - 2` and `year`. A bound is a number (added to the key),
 `.` for an unbounded endpoint, or a numeric variable holding the bound itself for
 each observation, as in `rangestat`.
 Without an explicit output name, `(mean) price` creates `price_mean`.
@@ -19,10 +20,10 @@ Supported statistics include `count`, `obs`, `missing`, `mean`, `sum`, `min`,
 and the percentiles listed in [the help file](../../build/crangestat.sthlp).
 Percentiles, `median` and `iqr` use Stata's `_pctile` definition. `if` and `in`
 restrict the observations that enter windows and receive results, as in
-`rangestat`. For `(cov)` and `(corr)`, the plugin reuses the moments of complete
-pairs as the window moves. It uses Mata for variable bounds, exclusions,
-strL grouping keys and cases where rounding could affect the result.
-`(reg)` and user-written functions run in Mata. All use `rangestat`'s output names. With
+`rangestat`. `(cov)`, `(corr)` and `(reg)` run in the plugin, also with variable
+bounds, exclusions and strL keys; windows where rounding could affect the result
+are recomputed in Mata. User-written functions run in Mata. All use `rangestat`'s
+output names. With
 `casewise`, observations with a missing value in any variable of a statistic
 are left out of that statistic's windows, as in `rangestat`; this applies to
 every statistic. `describe`,
@@ -42,7 +43,7 @@ list mpg price nearby_price in 1/5
 
 ## Syntax
 
-```stata
+```text
 crangestat (stat) [newvar=]varname [...] [if] [in] [weight], interval(key low high) [options]
 ```
 
@@ -84,16 +85,17 @@ statistic list.
 Two ctools additions:
 
 ```stata
-crangestat (mean) peer_wage=wage (sum) peer_employment=employment, ///
-    interval(year 0 0) by(market) excludeby(firm_id)
-crangestat (mean) wpeer_wage=wage [aw=employment], ///
-    interval(year 0 0) by(market) excludeby(firm_id)
+webuse nlswork, clear
+crangestat (mean) peer_wage=ln_wage (sum) peer_hours=hours, ///
+    interval(year 0 0) by(ind_code) excludeby(occ_code)
+crangestat (mean) wpeer_wage=ln_wage [aw=hours], ///
+    interval(year 0 0) by(ind_code) excludeby(occ_code)
 ```
 
 `excludeby(varlist)` leaves out of each window the current row and every row
 with the same values of `varlist`. Here each row gets
-the mean wage and total employment of the other firms in its market and year,
-however many rows its own firm has there. Values compare as `by()` groups them
+the mean log wage and total hours of the other occupations in its industry and
+year, however many rows its own occupation has there. Values compare as `by()` groups them
 (each missing code equals only itself); string and strL variables are allowed.
 Left-out rows are treated as `excludeself` treats the current row: `obs` counts
 them, `missing` counts them as missing, and `first`/`last` are missing at a
@@ -115,7 +117,7 @@ left-out endpoint. With a unique variable the results are those of
 - `skewness` and `kurtosis` use weighted moments, as `summarize, detail` does,
   and allow only aweights and fweights (error 135).
 - `min`, `max`, `first`, `last`, `firstnm`, `lastnm`, `obs` and `missing` do
-  not use the size of the weight, only whether it is positive (see below).
+  not use the size of the weight, only whether it is zero or missing (see below).
 
 An observation with a missing or zero weight is treated in every window as if
 its values were missing, but still gets its own results. As in `collapse`,

@@ -34,7 +34,8 @@
  *   5. Collinearity as regress judges it: the sweep generalized inverse of
  *      the regressors' cross products, pivoting on the largest remaining
  *      diagonal (ctools_invsym), or in order when the model has factor
- *      variables (ctools_invsym_ordered, as _rmcoll); a regressor whose
+ *      variables (as _rmcoll) or an absorbed variable (as areg), with
+ *      CREG_ORDERED_TOL (creg_invsym_ordered()); a regressor whose
  *      diagonal of the inverse is zero is omitted. The kept block of that
  *      inverse is (X'WX)^-1.
  *   6. Coefficients, residuals and the sums of squares; then the covariance:
@@ -59,6 +60,7 @@
 #include "cregress_cross.h"
 #include "cregress_factor.h"
 #include "../ctools_config.h"
+#include "../ctools_invsym.h"
 #include "../ctools_matrix.h"
 #include "../ctools_ols.h"
 #include "../ctools_parse.h"
@@ -70,6 +72,7 @@
 #include "../hdfe/hdfe_missing.h"
 #include "../hdfe/hdfe_remap.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,6 +101,17 @@
 /* regress sets a residual sum of squares at most this share of the total
  * sum of squares to zero (between 9e-15 and 1.6e-14 in regress 19.5) */
 #define CREG_RSS_FLOOR 1e-14
+/* regress with factor variables, and areg, omit a regressor when the share of
+ * its (within-group) sum of squares that the earlier ones leave is below
+ * this; regress without factor variables uses invsym()'s 1e-9 */
+#define CREG_ORDERED_TOL 1e-8
+/* hc2 and hc3: one less the leverage is in doubt at or below the first
+ * bound; the row is then taken as fitted exactly when it is at most the
+ * second, or when the residual is at most CREG_EXACT_E roundings of the
+ * outcome */
+#define CREG_LEVER_DOUBT 1e-8
+#define CREG_LEVER_ONE (64 * DBL_EPSILON)
+#define CREG_EXACT_E (16 * DBL_EPSILON)
 /* Indicator columns (i.f) at least, for their cross products by level
  * (cregress_factor.h) in place of the dense ones */
 #define CREG_STRUCT_MIN 3
@@ -151,7 +165,7 @@ typedef struct
                        * varlist has once; 0: none is */
     int mse1;         /* the variance of the errors set to one */
     int absorbtest;   /* areg's F test of the absorbed indicators */
-    int ordered;      /* collinearity by an ordered sweep (factor variables present) */
+    int ordered;      /* collinearity by an ordered sweep (factor variables or absorb()) */
     int projection;   /* areg's alternating-projections route (clusters other than absvar) */
     int screen;       /* CREG_SCREEN_*: rows with a missing value left to the load */
     int levelcheck;   /* the i.f levels were found before that screen: check they remain */
@@ -436,7 +450,7 @@ static ST_retcode creg_xte(const ST_double *const *D, ST_int N, const ST_int *ke
 }
 
 /*
- * creg_leverage() for a structured design: h_i = w_i (z_i' A z_i + c0) over
+ * Leverages of a structured design: h_i = w_i (z_i' A z_i + c0) over
  * the kept columns keep[0..Kk-1], where z_i holds the dense columns of D
  * and the indicators, each indicator less mean[k] (mean NULL: none). With
  * u the dense part, o the indicators of the row's levels and mu the
@@ -580,6 +594,20 @@ done:
     free(dcol);
     free(dk);
     return rc;
+}
+
+/* The generalized inverse of the regressors' cross products swept in their
+ * order with CREG_ORDERED_TOL. Returns 0, or -1 without memory. */
+static int creg_invsym_ordered(const ST_double *A, ST_int K, ST_double *inv)
+{
+    ST_double *W = (ST_double *)malloc((size_t)K * K * sizeof(ST_double));
+    ST_int *swept = (ST_int *)calloc((size_t)K, sizeof(ST_int));
+    const int ok = W && swept;
+    if (ok)
+        ctools_invsym_sweep_tol(A, K, W, inv, swept, 1, 0, CREG_ORDERED_TOL);
+    free(W);
+    free(swept);
+    return ok ? 0 : -1;
 }
 
 /* Rank of a symmetric matrix as Stata's rowsof(V) - diag0cnt(invsym(V)), and
@@ -739,102 +767,45 @@ static ST_retcode creg_store_matrix(const char *name, const ST_double *M, ST_int
 /* With __cregress_levelcheck the ado found the levels of its i.f terms on
  * the marker before this plugin dropped the rows with a missing value. 1
  * when every level a column indicates, and every base level in
- * __cregress_cover, still has a row; otherwise regress (which marks out the
- * missing values first) would name other levels, and the ado builds the
- * terms again on the marker as it now is. One table per factor variable,
- * level -> found; the scan stops when every level has been seen. */
+ * __cregress_cover, still has a row; otherwise 0: regress (which marks out
+ * the missing values first) would name other levels, and the ado builds the
+ * terms again on the marker as it now is. -1 on failure. */
 static int creg_levels_remain(const ctools_filtered_data *fd, const creg_input *in, ST_int N)
 {
     ST_double v;
     ST_int ncover = 0;
     if (SF_scal_use("__cregress_ncover", &v) == 0 && v >= 1 && v <= 1e7)
         ncover = (ST_int)v;
-    const ST_int nsrc = in->nsrc;
-    ST_int *maxlev = (ST_int *)calloc((size_t)nsrc, sizeof(ST_int));
-    unsigned char **seen = (unsigned char **)calloc((size_t)nsrc, sizeof(unsigned char *));
-    int ok = 1;
-    ST_int pending = 0;
-    if (!maxlev || !seen)
+    const ST_int n = in->K + ncover;
+    const ST_double **cols = (const ST_double **)malloc((size_t)n * sizeof(ST_double *));
+    ST_double *level = (ST_double *)malloc((size_t)n * sizeof(ST_double));
+    int ok = cols && level ? 1 : -1;
+    for (ST_int k = 0; k < n && ok == 1; k++)
     {
-        ok = -1;
-        goto done;
-    }
-    /* pass 1: the largest level per variable; pass 2: mark the wanted ones */
-    for (int pass = 0; pass < 2 && ok == 1; pass++)
-    {
-        for (ST_int k = 1; k < in->K + ncover && ok == 1; k++)
+        ST_double src = 0, lv = -1;
+        if (k > 0 && k < in->K)
         {
-            ST_int src;
-            ST_double lv;
-            if (k < in->K)
-            {
-                if (in->level[k] < 0)
-                    continue;
-                src = in->src[k];
-                lv = in->level[k];
-            }
-            else
-            {
-                ST_double sv;
-                if (SF_mat_el("__cregress_cover", 1, k - in->K + 1, &sv) != 0 ||
-                    SF_mat_el("__cregress_cover", 2, k - in->K + 1, &lv) != 0 ||
-                    !(sv >= 1 && sv <= nsrc) || sv != floor(sv))
-                {
-                    ok = -1;
-                    break;
-                }
-                src = (ST_int)sv - 1;
-            }
-            if (!(lv >= 0 && lv <= CREG_HROWS_MAXLEV) || lv != floor(lv))
-            {
+            src = in->src[k];
+            lv = in->level[k];
+        }
+        else if (k >= in->K)
+        {
+            if (SF_mat_el("__cregress_cover", 1, k - in->K + 1, &src) != 0 ||
+                SF_mat_el("__cregress_cover", 2, k - in->K + 1, &lv) != 0 ||
+                !(src >= 1 && src <= in->nsrc) || src != floor(src) || !(lv >= 0))
                 ok = -1;
-                break;
-            }
-            if (pass == 0)
-            {
-                if ((ST_int)lv + 1 > maxlev[src])
-                    maxlev[src] = (ST_int)lv + 1;
-            }
-            else if (seen[src][(ST_int)lv] == 0)
-            {
-                seen[src][(ST_int)lv] = 1; /* wanted, not found yet */
-                pending++;
-            }
+            src -= 1;
         }
-        if (pass == 0)
+        if (ok == 1)
         {
-            for (ST_int j = 0; j < nsrc && ok == 1; j++)
-            {
-                if (!maxlev[j])
-                    continue;
-                seen[j] = (unsigned char *)calloc((size_t)maxlev[j], 1);
-                if (!seen[j])
-                    ok = -1;
-            }
+            cols[k] = fd->data.vars[(ST_int)src].data.dbl;
+            level[k] = lv;
         }
     }
-    for (ST_int r = 0; r < N && pending > 0 && ok == 1; r++)
-    {
-        for (ST_int j = 0; j < nsrc; j++)
-        {
-            if (!seen[j])
-                continue;
-            const ST_double x = fd->data.vars[j].data.dbl[r];
-            if (x >= 0 && x < maxlev[j] && x == floor(x) && seen[j][(ST_int)x] == 1)
-            {
-                seen[j][(ST_int)x] = 2;
-                pending--;
-            }
-        }
-    }
-    if (ok == 1 && pending > 0)
-        ok = 0;
-done:
-    if (seen)
-        for (ST_int j = 0; j < nsrc; j++)
-            free(seen[j]);
-    free(seen);
-    free(maxlev);
+    if (ok == 1)
+        ok = creg_levels_present(cols, level, n, N);
+    free(cols);
+    free(level);
     return ok;
 }
 
@@ -1113,6 +1084,12 @@ static ST_retcode creg_load(creg_job *j)
         stata_retcode lrc = ctools_data_load(fd, j->var_idx, (size_t)nload, 0, 0, flags);
         if (lrc != STATA_OK)
             return ctools_stata_rc(lrc);
+    }
+    /* A dataset without observations loads no columns (data.vars is NULL) */
+    if (fd->data.nobs == 0)
+    {
+        SF_error("no observations\n");
+        return 2000;
     }
     for (ST_int c = 0; c < nload; c++)
     {
@@ -1528,11 +1505,12 @@ cross:
         for (ST_int j = 0; j < Kx; j++)
             for (ST_int k = 0; k < Kx; k++)
                 Sxx[(size_t)j * Kx + k] = S[(size_t)(j + 1) * K + k + 1];
-        /* regress: with factor variables the regressors are swept in
-         * order and a later collinear one is omitted (as _rmcoll); without,
-         * the sweep pivots on the largest remaining diagonal */
+        /* regress with factor variables, and areg: the regressors are
+         * swept in order and a later collinear one is omitted (as
+         * _rmcoll); otherwise the sweep pivots on the largest remaining
+         * diagonal */
         ST_int rank = 0;
-        const int irc = in.ordered ? ctools_invsym_ordered(Sxx, Kx, ginv, &rank)
+        const int irc = in.ordered ? creg_invsym_ordered(Sxx, Kx, ginv)
                                    : ctools_invsym(Sxx, Kx, ginv, &rank);
         free(Sxx);
         if (irc)
@@ -1709,7 +1687,7 @@ cross:
     ST_double df_m = (ST_double)Kk - ((hascons || in.tsscons) && !cons ? 1 : 0);
     if (df_m < 0)
         df_m = 0;
-    ST_double rmse = df_r_ols > 0 ? sqrt(rss / df_r_ols) : SV_missval;
+    ST_double rmse = df_r_ols > 0 ? sqrt(rss / df_r_ols) : 0.0;
     ST_double s2 = df_r_ols > 0 ? rss / df_r_ols : 0.0;
     if (in.mse1)
     {
@@ -1886,14 +1864,23 @@ cross:
                                                cons ? 1.0 / W : 0.0, h)))
                     goto cleanup;
                 const int hc2 = in.vce == CREG_VCE_HC2;
+                /* the outcome as D holds it (less its mean with a constant,
+                 * whose rounding the residuals carry too) */
+                const ST_double *y = D[0];
+                const ST_double ybar = cons ? fabs(means[0]) : 0.0;
                 ST_int i;
 #pragma omp parallel for schedule(static) if (N > 200000)
                 for (i = 0; i < N; i++)
                 {
                     const ST_double one_h = 1.0 - h[i];
                     /* a row with leverage one (a singleton factor level) is
-                     * fitted exactly: regress gives it no contribution */
-                    if (e[i] == 0.0 || !(one_h > 1e-8))
+                     * fitted exactly: regress gives it no contribution. In an
+                     * ill-conditioned design its one_h can be as large as
+                     * that of a very influential row, which counts; its
+                     * residual is then rounding, the other row's is not. */
+                    if (e[i] == 0.0 || !(one_h > CREG_LEVER_ONE) ||
+                        (one_h <= CREG_LEVER_DOUBT &&
+                         fabs(e[i]) <= CREG_EXACT_E * (fabs(y[i]) + fabs(y[i] - e[i]) + ybar)))
                         scaled_e[i] = 0.0;
                     else
                         scaled_e[i] = hc2 ? e[i] / sqrt(one_h) : e[i] / one_h;
@@ -2045,7 +2032,10 @@ cross:
         const int last_is_cons = in.tsscons && !cons && !multiway;
         const ST_int q_n = Kk - (last_is_cons ? 1 : 0);
         const int c_adj = cons || last_is_cons;
-        if (!in.absorb && !multiway && vrank < rank_b && rss > 0)
+        /* (with hascons regress tests all the regressors and reports F also
+         * when V's rank is one short of them) */
+        const int hascons_short = hascons && !cons && !multiway && vrank == rank_b - 1;
+        if (!in.absorb && !multiway && vrank < rank_b && !hascons_short && rss > 0)
         {
             df_m_post = (ST_double)(vrank - c_adj > 0 ? vrank - c_adj : 0);
         }
@@ -2073,7 +2063,7 @@ cross:
                 goto cleanup;
             }
             df_m_post = (ST_double)q;
-            if (q == q_n && q > 0 && df_r > 0)
+            if ((q == q_n || (hascons_short && q == q_n - 1)) && q > 0 && df_r > 0)
                 F = wald / q;
             /* areg's projection route (clusters other than the absorbed
              * variable): e(rank) from a pivoted QR of V, tolerance 1e-9 */
@@ -2505,7 +2495,8 @@ static ST_retcode cregress_check(const char *args)
     }
     const ST_int N = (ST_int)fd.data.nobs;
     int bad = 0;
-    for (ST_int j = 0; j < k && !bad; j++)
+    /* (a dataset without observations loads no columns) */
+    for (ST_int j = 0; N > 0 && j < k && !bad; j++)
     {
         if (fd.data.vars[j].type != STATA_TYPE_DOUBLE)
         {

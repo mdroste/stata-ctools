@@ -18,10 +18,12 @@ stata_retcode ctools_data_store_sorted(stata_data *data, size_t obs1);
 stata_retcode ctools_data_store_selective(stata_data *data, int *var_indices, size_t nvars,
                                           size_t obs1);
 
-// Unified store with auto-dispatch: row-parallel for nvars==1, column-parallel for nvars>=2
+// Store with the transport chosen from the columns and rows: row-parallel for one variable, row
+// tiles where every column can be tiled, else one column per worker
 // var_indices == NULL → sequential 1..data->nvars
 stata_retcode ctools_data_store_ex(stata_data *data, int *var_indices, size_t nvars, size_t obs1);
 
+// Only the transport tests call this; commands write staged rows (ctools_rowstage.h).
 // Write specific output variable values to Stata using a source row mapping
 // For each output row i, reads from source_rows[i] (0-based, -1 = missing)
 // var_idx: 1-based Stata variable index
@@ -102,12 +104,12 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
     - "Load all" mode when var_indices is NULL
     - If/in filtering at load time (or skip with CTOOLS_LOAD_SKIP_IF)
 
-    Performs two-pass loading:
-    1. Count observations passing SF_ifobs() and build obs_map
-    2. Load only filtered observations (memory = O(N_filtered × K))
+    Only the selected observations take memory (O(N_filtered × K)). They are
+    counted and mapped first, then loaded; with a marker both can happen in
+    one pass over Stata's records.
 
     Special modes:
-    - If var_indices is NULL: loads ALL variables (equivalent to old ctools_data_load)
+    - If var_indices is NULL: loads ALL variables
     - If CTOOLS_LOAD_SKIP_IF flag is set: skips SF_ifobs() checks entirely
     - If CTOOLS_LOAD_MARKER is set (without SKIP_IF): the last plugin variable,
       SF_nvars(), is a numeric sample marker such as the ado's touse, passed
@@ -126,7 +128,9 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
     @param obs_start    [in]  First observation (1-based), 0 = use SF_in1()
     @param obs_end      [in]  Last observation (1-based), 0 = use SF_in2()
     @param flags        [in]  CTOOLS_LOAD_CHECK_IF (0), CTOOLS_LOAD_SKIP_IF or
-                              CTOOLS_LOAD_MARKER, with CTOOLS_LOAD_NO_SORT_ORDER
+                              CTOOLS_LOAD_MARKER, with any of
+                              CTOOLS_LOAD_NO_SORT_ORDER, CTOOLS_LOAD_ROW_TILES
+                              and CTOOLS_LOAD_FILL_MARKER
 
     @return STATA_OK on success, or:
             STATA_ERR_INVALID_INPUT if result is NULL
@@ -134,6 +138,33 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
 */
 stata_retcode ctools_data_load(ctools_filtered_data *result, int *var_indices, size_t nvars,
                                size_t obs_start, size_t obs_end, int flags);
+
+/*
+    How a load chooses its rows while it reads them: pick() writes the numbers
+    of the observations first .. first + len - 1 that count, ascending, to sel
+    and returns how many, or -1 when a read failed. The loading threads call
+    it, each with a work space of its own from begin() (NULL: no memory),
+    which end() frees. ctools_condition.h has one for an if condition.
+*/
+typedef struct
+{
+    const void *what;
+    void *(*begin)(const void *what);
+    ptrdiff_t (*pick)(const void *what, void *space, int first, size_t len, perm_idx_t *sel);
+    void (*end)(void *space);
+} ctools_row_picker;
+
+/*
+    ctools_data_load() with the sample given by picker in place of a marker
+    variable: each tile of observations picks its rows and then reads their
+    variables. The in-range is the plugin call's. No sort order.
+
+    STATA_ERR_UNSUPPORTED_TYPE, with nothing loaded and no message, when a
+    string column has no width hint or is a strL: mark the sample and load
+    with CTOOLS_LOAD_MARKER.
+*/
+stata_retcode ctools_data_load_picked(ctools_filtered_data *result, int *var_indices, size_t nvars,
+                                      const ctools_row_picker *picker);
 
 /*
     Resolve the if/in selection without loading variables.
@@ -194,7 +225,6 @@ stata_retcode ctools_store_filtered_report(stata_retcode rc);
 
 /*
     Row-parallel store for a single numeric variable.
-    Counterpart to ctools_data_load_single_var_rowpar().
     Skips per-element bounds checks (obs_map is trusted).
 
     @param values       [in] Array of values to store (length n_filtered)

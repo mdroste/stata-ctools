@@ -214,6 +214,271 @@ void cbinscatter_normal_equations(
 }
 
 /* ========================================================================
+ * Ill-conditioned controls
+ *
+ * The normal equations square the condition of the design. Two kinds of
+ * controls are too much for them: a control whose level dwarfs its spread, and
+ * controls that nearly repeat each other. year, year^2 and year^3 over a few
+ * decades are both. Such a design is centered, and the controls that the
+ * reference regression omits are taken out by its own rule. If the others are
+ * still too much, they are orthogonalized column by column, twice, which loses
+ * only the condition itself. The normal equations then do the rest.
+ * ======================================================================== */
+
+/* Least share of a control that the others may leave for the normal equations:
+ * their rounding (about 1e-15) then moves the residuals by about 1e-10. It is
+ * far above the shares at which a regression omits a control. */
+#define CBS_MIN_SHARE 1e-5
+
+/* 1 when the other columns of the design leave less than the limit of a column
+ * from first on, whatever the order of the columns, 0 when they do not, -1
+ * without memory. The share left is 1 over the diagonal of the inverse of the
+ * correlation matrix. A column whose sum of squares is below least is fragile
+ * too. Columns of zeros, such as base levels, do not count: the solver leaves
+ * them out. */
+static int design_is_fragile(const ST_double *XtX, ST_int K, ST_int first, ST_double least)
+{
+    ST_double *L = ctools_safe_malloc3((size_t)K, (size_t)K, sizeof(*L));
+    ST_double *inv = ctools_safe_malloc2((size_t)K, sizeof(*inv));
+    int fragile = 0;
+    if (!L || !inv) {
+        fragile = -1;
+        goto done;
+    }
+    for (ST_int i = 0; i < K; i++) {
+        const ST_double di = XtX[(size_t)i * K + i];
+        ST_double *Li = L + (size_t)i * K;
+        ST_double left = 1.0;
+        for (ST_int k = 0; k < i; k++) {
+            const ST_double dk = XtX[(size_t)k * K + k], *Lk = L + (size_t)k * K;
+            ST_double sum = di > 0 && dk > 0 ? XtX[(size_t)i * K + k] / sqrt(dk) / sqrt(di) : 0.0;
+            for (ST_int j = 0; j < k; j++) sum -= Li[j] * Lk[j];
+            Li[k] = sum / Lk[k];
+            left -= Li[k] * Li[k];
+        }
+        if (!(di == 0 || di >= least) || !(left >= CBS_MIN_SHARE)) {
+            fragile = 1;
+            goto done;
+        }
+        Li[i] = sqrt(left);
+    }
+    /* Column j of the inverse of L; its sum of squares is the diagonal element */
+    for (ST_int j = first; j < K; j++) {
+        ST_double diagonal = 0.0;
+        for (ST_int i = j; i < K; i++) {
+            const ST_double *Li = L + (size_t)i * K;
+            ST_double sum = i == j ? 1.0 : 0.0;
+            for (ST_int k = j; k < i; k++) sum -= Li[k] * inv[k];
+            inv[i] = sum / Li[i];
+            diagonal += inv[i] * inv[i];
+        }
+        if (!(diagonal * CBS_MIN_SHARE <= 1.0)) {
+            fragile = 1;
+            break;
+        }
+    }
+done:
+    free(L);
+    free(inv);
+    return fragile;
+}
+
+/* Mark the controls that a sweep of their cross products S (K x K, overwritten)
+ * keeps in keep[], leaving out those with gone[j], and return their number. A
+ * control is omitted when the others leave less than tolerance of its sum of
+ * squares, or less than CBS_MIN_PIVOT. The sweep takes the controls in order or
+ * always the one with the most left, as Mata's invsym(). */
+#define CBS_MIN_PIVOT 1e-19
+static ST_int sweep_controls(ST_double *S, ST_int K, int in_order, ST_double tolerance,
+                             const int *gone, ST_double *total, int *keep)
+{
+    ST_int kept = 0;
+    for (ST_int j = 0; j < K; j++) {
+        total[j] = S[(size_t)j * K + j];
+        keep[j] = gone[j] ? 0 : -1; /* -1: not yet looked at */
+    }
+    for (;;) {
+        ST_int p = -1;
+        for (ST_int j = 0; j < K; j++) {
+            if (keep[j] >= 0) continue;
+            if (p < 0 || S[(size_t)j * K + j] > S[(size_t)p * K + p]) p = j;
+            if (in_order) break;
+        }
+        if (p < 0) return kept;
+        const ST_double d = S[(size_t)p * K + p];
+        keep[p] = d >= tolerance * total[p] && d >= CBS_MIN_PIVOT;
+        if (!keep[p]) continue;
+        kept++;
+        for (ST_int i = 0; i < K; i++) {
+            if (keep[i] >= 0) continue;
+            const ST_double c = S[(size_t)i * K + p] / d;
+            for (ST_int j = 0; j < K; j++)
+                if (keep[j] < 0) S[(size_t)i * K + j] -= c * S[(size_t)p * K + j];
+        }
+    }
+}
+
+/* Weighted sum of a (b NULL) or of a * b, in blocks that do not depend on the
+ * number of threads */
+static ST_double block_sum(const ST_double *a, const ST_double *b, const ST_double *weights,
+                           ST_int N)
+{
+    enum { ROWS = 8192, MAX_BLOCKS = 512 };
+    ST_double part[MAX_BLOCKS];
+    ST_int blocks = N / ROWS + (N % ROWS != 0);
+    if (blocks > MAX_BLOCKS) blocks = MAX_BLOCKS;
+    ST_int t;
+    #pragma omp parallel for schedule(static) if (N > 200000)
+    for (t = 0; t < blocks; t++) {
+        const ST_int i0 = (ST_int)((long long)N * t / blocks);
+        const ST_int i1 = (ST_int)((long long)N * (t + 1) / blocks);
+        ST_double sum = 0.0;
+        for (ST_int i = i0; i < i1; i++) {
+            const ST_double wa = weights ? weights[i] * a[i] : a[i];
+            sum += b ? wa * b[i] : wa;
+        }
+        part[t] = sum;
+    }
+    ST_double total = 0.0;
+    for (t = 0; t < blocks; t++) total += part[t];
+    return total;
+}
+
+/* v[i] -= c * q[i] (q NULL: a column of ones) */
+static void block_subtract(ST_double *v, const ST_double *q, ST_double c, ST_int N)
+{
+    ST_int i;
+    #pragma omp parallel for schedule(static) if (N > 200000)
+    for (i = 0; i < N; i++) v[i] -= q ? c * q[i] : c;
+}
+
+/* Take the mean and the n_kept orthonormal columns out of v, twice: what the
+ * first pass leaves of them is rounding on the scale of v itself */
+static void project_out(ST_double *v, const ST_double *Q, ST_int n_kept, const ST_double *weights,
+                        ST_double sw, ST_int N)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        block_subtract(v, NULL, block_sum(v, NULL, weights, N) / sw, N);
+        for (ST_int k = 0; k < n_kept; k++) {
+            const ST_double *q = Q + (size_t)k * N;
+            block_subtract(v, q, block_sum(v, q, weights, N), N);
+        }
+    }
+}
+
+/* Cross products S (K x K) of the columns of Q (N x K), in double-double: the
+ * shares that decide on a control are as small as 1e-9 */
+static ST_retcode precise_cross(const ST_double *Q, ST_int N, ST_int K, const ST_double *weights,
+                                ST_double *S)
+{
+    const ST_double **cols = ctools_safe_malloc2((size_t)K, sizeof(*cols));
+    dd_real *sums = ctools_safe_malloc2((size_t)K, sizeof(*sums));
+    ST_retcode rc = cols && sums ? CBINSCATTER_OK : CBINSCATTER_ERR_MEMORY;
+    for (ST_int j = 0; j < K && rc == CBINSCATTER_OK; j++) cols[j] = Q + (size_t)j * N;
+    for (ST_int j = 0; j < K && rc == CBINSCATTER_OK; j++) {
+        if (dd_dot_weighted_multi_blocked(cols[j], cols + j, K - j, weights, N, sums) != 0)
+            rc = CBINSCATTER_ERR_MEMORY;
+        for (ST_int k = j; k < K && rc == CBINSCATTER_OK; k++) {
+            const ST_double c = sums[k - j].hi + sums[k - j].lo;
+            if (!isfinite(c)) rc = CBINSCATTER_ERR_SINGULAR;
+            S[(size_t)j * K + k] = S[(size_t)k * K + j] = c;
+        }
+    }
+    free(cols);
+    free(sums);
+    return rc;
+}
+
+/* Replace the K controls in Q (N x K) by *kept columns, first in Q, that span
+ * the same space as the centered controls that the reference regression keeps:
+ * those controls themselves, or orthonormal columns when they are still too much
+ * for the normal equations. norm scales the weights as that regression does. */
+static ST_retcode condition_controls(ST_double *Q, ST_int N, ST_int K, const ST_double *weights,
+                                     ST_double sw, ST_double norm, cbinscatter_reference reference,
+                                     const int *absorbed, ST_int *kept)
+{
+    const size_t cells = (size_t)K * (size_t)K;
+    ST_double *S = ctools_safe_malloc3((size_t)K, (size_t)K, sizeof(*S));
+    ST_double *work = ctools_safe_malloc3((size_t)K, (size_t)K, sizeof(*work));
+    ST_double *total = ctools_safe_malloc2((size_t)K, sizeof(*total));
+    int *keep = ctools_safe_malloc2((size_t)K, sizeof(*keep));
+    int *gone = ctools_safe_malloc2((size_t)K, sizeof(*gone));
+    ST_retcode rc = S && work && total && keep && gone ? CBINSCATTER_OK : CBINSCATTER_ERR_MEMORY;
+    if (rc != CBINSCATTER_OK) goto done;
+    for (ST_int j = 0; j < K; j++) project_out(Q + (size_t)j * N, NULL, 0, weights, sw, N);
+    rc = precise_cross(Q, N, K, weights, S);
+    if (rc != CBINSCATTER_OK) goto done;
+    ST_int present = 0;
+    for (ST_int j = 0; j < K; j++) {
+        gone[j] = !(S[(size_t)j * K + j] > 0) || (absorbed && absorbed[j]);
+        present += !gone[j];
+        /* reghdfe divides by the unweighted standard deviation, at least 1e-3 */
+        total[j] = 1.0;
+        if (reference == CBS_AS_REGHDFE && N > 1) {
+            const ST_double *q = Q + (size_t)j * N;
+            const ST_double sum = block_sum(q, NULL, NULL, N);
+            const ST_double sd = sqrt((block_sum(q, q, NULL, N) - sum * sum / N) / (N - 1));
+            total[j] = sd > 1e-3 ? sd : 1e-3;
+        }
+    }
+    for (ST_int j = 0; j < K; j++)
+        for (ST_int k = 0; k < K; k++) S[(size_t)j * K + k] *= norm / total[j] / total[k];
+    memcpy(work, S, cells * sizeof(*S));
+    if (reference == CBS_AS_REGRESS) {
+        *kept = sweep_controls(work, K, 0, 1e-9, gone, total, keep);
+    } else if (reference == CBS_AS_AREG) {
+        *kept = sweep_controls(work, K, 1, 1e-8, gone, total, keep);
+    } else {
+        *kept = sweep_controls(work, K, 1, 1e-9, gone, total, keep);
+        if (*kept < present) {
+            /* reghdfe then goes by the most left if that omits another number */
+            memcpy(work, S, cells * sizeof(*S));
+            if (sweep_controls(work, K, 0, 1e-9, gone, total, keep) == *kept) {
+                memcpy(work, S, cells * sizeof(*S));
+                sweep_controls(work, K, 1, 1e-9, gone, total, keep);
+            }
+        }
+    }
+    for (ST_int j = 0; j < K; j++)
+        for (ST_int k = 0; k < K; k++)
+            if (!keep[j] || !keep[k]) S[(size_t)j * K + k] = 0.0;
+    const int orthogonalize = design_is_fragile(S, K, 0, 0.0);
+    if (orthogonalize < 0) {
+        rc = CBINSCATTER_ERR_MEMORY;
+        goto done;
+    }
+    *kept = 0;
+    for (ST_int j = 0; j < K; j++) {
+        ST_double *v = Q + (size_t)j * N, *q = Q + (size_t)*kept * N;
+        if (!orthogonalize) {
+            if (!keep[j]) continue;
+            if (q != v) memcpy(q, v, (size_t)N * sizeof(*Q));
+        } else {
+            /* In order, the pivots of such controls compound the rounding of
+             * the sweep; the columns themselves tell what areg omits. (reghdfe
+             * sweeps in double, with the same rounding.) */
+            const int decide = reference == CBS_AS_AREG && !gone[j];
+            if (!keep[j] && !decide) continue;
+            const ST_double before = block_sum(v, v, weights, N);
+            project_out(v, Q, *kept, weights, sw, N);
+            const ST_double left = block_sum(v, v, weights, N);
+            if (decide && !(left >= 1e-8 * before && left * norm >= CBS_MIN_PIVOT)) continue;
+            if (!(left > 0)) continue;
+            const ST_double length = sqrt(left);
+            for (ST_int i = 0; i < N; i++) q[i] = v[i] / length;
+        }
+        (*kept)++;
+    }
+done:
+    free(S);
+    free(work);
+    free(total);
+    free(keep);
+    free(gone);
+    return rc;
+}
+
+/* ========================================================================
  * OLS Residualization
  * ======================================================================== */
 
@@ -224,7 +489,9 @@ ST_retcode ols_residualize(
     ST_int N,
     ST_int K,
     const ST_double *weights,
-    ST_int weight_type
+    ST_int weight_type,
+    cbinscatter_reference reference,
+    const int *absorbed
 ) {
     ST_double *X_full = NULL;  /* Controls + constant */
     ST_double *XtX = NULL;
@@ -236,8 +503,6 @@ ST_retcode ols_residualize(
     ST_int i, j;
     ST_double w, xj;
     ST_int K_full = K + 1;  /* K controls + 1 constant */
-
-    (void)weight_type;  /* Currently unused, reserved for future */
 
     /* Allocate working arrays (with overflow-safe multiplication)
      * Include an extra column for the constant term */
@@ -300,6 +565,31 @@ ST_retcode ols_residualize(
     rc = compute_xtx_weighted(X_full, N, K_full, weights, XtX);
     if (rc != CBINSCATTER_OK) goto cleanup;
 
+    /* regress, areg and reghdfe scale aweights and pweights to sum to N */
+    ST_double sw = (ST_double)N;
+    if (weights) {
+        sw = 0.0;
+        for (i = 0; i < N; i++) sw += weights[i];
+    }
+    const ST_double norm = weight_type == 1 || weight_type == 3 ? N / sw : 1.0;
+    const ST_double least = CBS_MIN_PIVOT / CBS_MIN_SHARE / norm *
+                            (reference == CBS_AS_REGHDFE ? 1e-6 : 1.0);
+    int fragile = design_is_fragile(XtX, K_full, 1, least);
+    /* A control that the absorbed effects took out whole is all rounding, which
+     * the shares cannot see */
+    for (j = 0; absorbed && j < K && !fragile; j++) fragile = absorbed[j];
+    if (fragile > 0) {
+        rc = condition_controls(X_full + N, N, K, weights, sw, norm, reference, absorbed, &K);
+        if (rc != CBINSCATTER_OK) goto cleanup;
+        K_full = K + 1;
+        rc = compute_xtx_weighted(X_full, N, K_full, weights, XtX);
+        if (rc != CBINSCATTER_OK) goto cleanup;
+    }
+    if (fragile < 0) {
+        rc = CBINSCATTER_ERR_MEMORY;
+        goto cleanup;
+    }
+
     /* Compute X'y and X'x: one independent pair of sums per column */
     #pragma omp parallel for schedule(static) private(i, w, xj) if (K_full > 1 && (size_t)N * (size_t)K_full > 200000)
     for (j = 0; j < K_full; j++) {
@@ -317,17 +607,23 @@ ST_retcode ols_residualize(
         Xtx[j] = sum_x;
     }
 
-    /* Solve for beta_y and beta_x, handling collinear controls */
-    if (ctools_solve_cholesky(XtX, Xty, K_full, beta_y) != 0) {
-        /* Singular matrix - detect and drop collinear columns */
-        if (cbinscatter_solve_with_collinearity(XtX, Xty, K_full, beta_y) != 0 ||
-            cbinscatter_solve_with_collinearity(XtX, Xtx, K_full, beta_x) != 0) {
-            rc = CBINSCATTER_ERR_SINGULAR;
+    /* Solve for beta_y and beta_x. Columns of zeros stop the first solver. */
+    const ST_int solved = ctools_solve_cholesky(XtX, Xty, K_full, beta_y);
+    if (solved == STATA_ERR_MEMORY) {
+        rc = CBINSCATTER_ERR_MEMORY;
+        goto cleanup;
+    }
+    if (solved != 0) {
+        rc = cbinscatter_solve_with_collinearity(XtX, Xty, K_full, beta_y);
+        if (rc == CBINSCATTER_OK)
+            rc = cbinscatter_solve_with_collinearity(XtX, Xtx, K_full, beta_x);
+        if (rc != CBINSCATTER_OK) goto cleanup;
+    } else {
+        const ST_int solved_x = ctools_solve_cholesky(XtX, Xtx, K_full, beta_x);
+        if (solved_x != 0) {
+            rc = solved_x == STATA_ERR_MEMORY ? CBINSCATTER_ERR_MEMORY : CBINSCATTER_ERR_SINGULAR;
             goto cleanup;
         }
-    } else if (ctools_solve_cholesky(XtX, Xtx, K_full, beta_x) != 0) {
-        rc = CBINSCATTER_ERR_SINGULAR;
-        goto cleanup;
     }
 
     /* Compute residuals: y - X*beta_y, x - X*beta_x. Each fitted value
@@ -609,12 +905,11 @@ static ST_retcode demean_one_factor(
  * creghdfe and chdfe use, partial_out_columns() (hdfe_solver.h): two or more
  * factors are solved for their coefficients on every thread (hdfe_coef.h),
  * one factor is a single exact projection, and the iteration on the rows
- * remains for what that solver declines. Until this was the entry point, the
- * columns went one per thread through the iteration on the rows, which with
- * the two columns of a plot left all but two threads idle: the
- * residualization of 10M rows on two factors took 540 ms, and takes 110. The
+ * remains for what that solver declines. The iteration alone would run one
+ * column per thread, and the two columns of a plot would leave all but two
+ * threads idle: on 10M rows and two factors it takes 540 ms against 110. The
  * residuals agree with that iteration's to its tolerance, not to the last
- * bit (bin means moved by 1e-16 to 1e-12 of their size). Results do not
+ * bit. Results do not
  * depend on the thread
  * count. fe_vars is G x N column-major with levels 1..L. Returns
  * CBINSCATTER_OK, CBINSCATTER_ERR_HDFE when a column does not converge
@@ -725,6 +1020,8 @@ static ST_retcode partial_out_shared(
         if (verbose && !solved.status)
             (void)SF_scal_save("__cbinscatter_hdfe_iterations", (ST_double)solved.iterations);
         if (solved.status == 920) rc = CBINSCATTER_ERR_MEMORY;
+        else if (solved.status == 1) rc = CBINSCATTER_ERR_BREAK;
+        else if (solved.status == 498) rc = CBINSCATTER_ERR_NUMERIC;
         else if (solved.status) rc = CBINSCATTER_ERR_HDFE;
     }
 
@@ -824,16 +1121,39 @@ ST_retcode combined_residualize(
     /* Strategy: first partial the absorbed effects out of y, x and every
      * control together, then OLS on the residuals (FWL) */
     ST_double **cols = (ST_double **)malloc(((size_t)K_ctrl + 2) * sizeof(ST_double *));
-    if (!cols) return CBINSCATTER_ERR_MEMORY;
+    ST_double *before = ctools_safe_malloc2((size_t)K_ctrl, sizeof(*before));
+    int *absorbed = ctools_safe_malloc2((size_t)K_ctrl, sizeof(*absorbed));
+    if (!cols || !before || !absorbed) {
+        free(cols);
+        free(before);
+        free(absorbed);
+        return CBINSCATTER_ERR_MEMORY;
+    }
+    for (ST_int k = 0; k < K_ctrl; k++) {
+        const ST_double *c = &controls[(size_t)k * N];
+        before[k] = block_sum(c, c, NULL, N);
+    }
     cols[0] = y;
     cols[1] = x;
     for (ST_int k = 0; k < K_ctrl; k++) cols[2 + k] = &controls[(size_t)k * N];
     rc = partial_out_factors(cols, K_ctrl + 2, fe_vars, N, G, weights, maxiter, tolerance, verbose);
     free(cols);
-    if (rc != CBINSCATTER_OK) return rc;
-
-    /* OLS residualize partialled y,x on partialled controls */
-    return ols_residualize(y, x, controls, N, K_ctrl, weights, weight_type);
+    if (rc == CBINSCATTER_OK) {
+        /* The effects take a control out whole when they leave no more than
+         * rounding (areg, one effect) or 1e-9 of its uncentered sum of squares
+         * (reghdfe, several) */
+        const ST_double share = G > 1 ? 1e-9 : 1e-24;
+        for (ST_int k = 0; k < K_ctrl; k++) {
+            const ST_double *c = &controls[(size_t)k * N];
+            absorbed[k] = !(block_sum(c, c, NULL, N) > share * before[k]);
+        }
+        /* OLS residualize partialled y,x on partialled controls */
+        rc = ols_residualize(y, x, controls, N, K_ctrl, weights, weight_type,
+                             G > 1 ? CBS_AS_REGHDFE : CBS_AS_AREG, absorbed);
+    }
+    free(before);
+    free(absorbed);
+    return rc;
 }
 
 /* ========================================================================

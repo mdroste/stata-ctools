@@ -39,10 +39,6 @@
 ST_retcode creg_cross_cols(const ST_double *const *cols, const ST_double *w, ST_int N, ST_int K,
                            int precise, ST_double *S);
 
-/* creg_cross_cols() of the K columns of D (N x K, column-major) */
-ST_retcode creg_cross_dense(const ST_double *D, const ST_double *w, ST_int N, ST_int K,
-                            int precise, ST_double *S);
-
 /*
  * out[k] = sum_i w_i (v_ik - center[k])^power, power 1 or 2, for nc
  * columns: v_ik is cols[k][i], or with level[k] >= 0 the indicator

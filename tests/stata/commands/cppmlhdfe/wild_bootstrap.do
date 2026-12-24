@@ -201,6 +201,25 @@ restore
 if mreldif(fw_p, ex_p) < 1e-7 & mreldif(fw_ci, ex_ci) < 1e-6 test_pass "robust wild bootstrap with fweights equals expanded data"
 else test_fail "robust wild bootstrap with fweights equals expanded data" "p `=mreldif(fw_p, ex_p)' ci `=mreldif(fw_ci, ex_ci)'"
 
+* HDF-04: a resampling variable with missing values in the sample is an
+* error, not another sample for the fit; rows outside the sample do not count
+clear
+set obs 400
+set seed 9
+gen id = 1 + mod(_n, 10)
+gen z = rnormal()
+gen x = z + rnormal()
+gen y = rpoisson(exp(0.3*x))
+gen hd_g = ceil(_n/8)
+quietly replace hd_g = . in 1/2
+foreach spec in "wildbootstrap(bootcluster(hd_g) reps(19) seed(1) nodots)" {
+    capture cppmlhdfe y x, absorb(id) vce(robust) `spec'
+    local rc_in = _rc
+    capture cppmlhdfe y x if _n > 2, absorb(id) vce(robust) `spec'
+    if `rc_in' == 459 & _rc == 0 test_pass "missing resampling values: `spec'"
+    else test_fail "missing resampling values: `spec'" "rc `rc_in' and `=_rc'"
+}
+
 noi print_summary "cppmlhdfe_wild"
 }
 

@@ -150,16 +150,18 @@ static char *read_local(const char *name, size_t length)
     return text;
 }
 
-/* The numbers of local cegen_list, as Stata wrote them */
-static int parse_list(cegen_job *job, size_t length)
+/* The numbers of local cegen_list, as Stata wrote them: 0, 198 for text that
+ * is no list, or 920 */
+static ST_retcode parse_list(cegen_job *job, size_t length)
 {
     char *text = read_local("cegen_list", length);
     if (!text)
-        return 0;
+        return 920;
     size_t cap = 16, n = 0;
     double *list = (double *)malloc(cap * sizeof(double));
     char *p = text;
     int ok = list != NULL;
+    ST_retcode failure = ok ? 198 : 920;
     while (ok)
     {
         while (*p == ' ')
@@ -179,6 +181,7 @@ static int parse_list(cegen_job *job, size_t length)
             double *grown = (double *)realloc(list, cap * sizeof(double));
             if (!grown)
             {
+                failure = 920;
                 ok = 0;
                 break;
             }
@@ -191,11 +194,11 @@ static int parse_list(cegen_job *job, size_t length)
     if (!ok)
     {
         free(list);
-        return 0;
+        return failure;
     }
     job->list = list;
     job->nlist = n;
-    return 1;
+    return 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -441,8 +444,9 @@ static ST_retcode job_parse(const char *args, cegen_job *job)
 
     if (ctools_parse_int_option(args, "listlen", &value) == CTOOLS_PARSE_OK)
     {
-        if (value < 0 || !parse_list(job, (size_t)value))
-            return 198;
+        ST_retcode rc = value < 0 ? 198 : parse_list(job, (size_t)value);
+        if (rc)
+            return rc;
     }
     /* xtile percentiles(): the text as typed, for _pctile's own values */
     value = 0;
@@ -589,7 +593,10 @@ static ST_retcode cegen_compute(const char *args)
     if (rc)
     {
         job_free(&job);
-        ctools_error(CEGEN_MODULE, "invalid request");
+        if (rc == 920)
+            ctools_error_alloc(CEGEN_MODULE);
+        else
+            ctools_error(CEGEN_MODULE, "invalid request");
         return rc;
     }
 

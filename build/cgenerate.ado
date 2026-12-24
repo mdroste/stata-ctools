@@ -11,7 +11,8 @@
 * Routes to Stata's generate, silently, as creplace does: datasets below the
 * size crossover, expressions outside the C grammar (other functions,
 * abbreviated variable names, user scalars, strL), by: with in, version
-* control before 14.1 and compat(generate). A refused expression is refused
+* control before 14.1, compat(generate), and e(sample) set in a dataset
+* without variables (_cgenerate_undo). A refused expression is refused
 * before anything is written; a numeric statement whose new variable already
 * exists is dropped again (data and c(changed) as before) and generate runs.
 *
@@ -35,19 +36,59 @@
 * texts of decimal, exponent and 16-digit or longer literals, once each).
 * Names followed by "(" must be functions of the C grammar; compound quotes,
 * macro characters, abbreviations, scalars and strL variables are refused.
+* _cgenerate_minimum(): the size crossover of the caller's command line
+* (local 0) in local minimum, and in __cg_comma whether it has a comma.
+* _cgenerate_native(): the caller's local native, the statement without
+* cgenerate's own options, from what syntax left in its locals.
+* These read the statement through st_local(): its string literals can hold a
+* dollar sign or left quote, which would be expanded again, or start with an
+* apostrophe, which would end a compound-quoted copy. For the same reason the
+* ado code copies it with : copy local and passes it on through macval().
 * _cgenerate_strvar(): __cg_hasstr is 1 when a name in the caller's
 * command line (local 0, outside string literals and not followed by "(")
 * is a string variable. Cheaper than the full parse, for statements below
 * their minimum size that only strings would put in C.
+capture mata: mata drop _cgenerate_minimum()
+capture mata: mata drop _cgenerate_native()
 capture mata: mata drop _cgenerate_strvar()
 capture mata: mata drop _cgenerate_parse()
-capture mata: mata drop _cgenerate_scan()
+capture mata: mata drop _cgenerate_isvar()
 mata:
-void _cgenerate_strvar()
+// Whether name is a variable, unabbreviated. Not _st_varindex() or st_nvar():
+// where a variable was created after e(sample), which Stata keeps as a hidden
+// variable, those first move e(sample) to the end and so rewrite every
+// observation.
+real scalar _cgenerate_isvar(string scalar name)
+{
+    return(!_stata("confirm variable " + name + ", exact", 1))
+}
+void _cgenerate_minimum(real scalar by)
 {
     string scalar s
+    real scalar minimum
+    s = st_local("0")
+    minimum = 120000
+    if (sum(strpos(s, ("rnormal", "runiformint", "rexponential", "rlogistic", char(34)))))
+        minimum = 20000
+    else if (strpos(s, "runiform")) minimum = 30000
+    else if (by) minimum = 300000
+    else if (sum(strpos(s, ("[", "sum(", " if ")))) minimum = 35000
+    else if (strpos(s, "(")) minimum = 50000
+    st_local("minimum", strofreal(minimum))
+    st_local("__cg_comma", strofreal(strpos(s, ",") > 0))
+}
+void _cgenerate_native()
+{
+    string scalar options
+    options = st_local("options")
+    st_local("native", st_local("anything") + " " + st_local("if") + " " +
+        st_local("in") + (options == "" ? "" : ", " + options))
+}
+void _cgenerate_strvar()
+{
+    string scalar s, token
     real rowvector c
-    real scalar i, j, k, n, index, found
+    real scalar i, j, k, n, found
     s = st_local("0")
     n = strlen(s)
     c = ascii(s)
@@ -65,8 +106,8 @@ void _cgenerate_strvar()
             }
             for (k = j; k <= n; k++) if (c[k] != 32) break
             if (k > n | c[min((k, n))] != 40) {
-                index = _st_varindex(substr(s, i, j - i), 0)
-                if (index < .) found = st_isstrvar(index)
+                token = substr(s, i, j - i)
+                if (_cgenerate_isvar(token)) found = st_isstrvar(token)
             }
             i = j
         }
@@ -80,7 +121,7 @@ void _cgenerate_parse()
     string scalar all, s, token, type, name, lbl, vtype, functions, random
     real rowvector c
     real scalar eq, colon, f, i, j, k, n, ok, scan, strings, quotes, rng
-    real scalar index, fraction, exponent, strtype
+    real scalar fraction, exponent, strtype
     all = st_local("anything")
     eq = strpos(all, "=")
     lhs = tokens(strtrim(substr(all, 1, eq - 1)))
@@ -110,8 +151,9 @@ void _cgenerate_parse()
         else if (type == "str") strtype = 1
         else ok = anyof(("byte", "int", "long", "float", "double"), type)
     }
-    // a storage type alone is not a name (generate: too few variables)
-    if (ok) ok = !regexm(name, "^(byte|int|long|float|double|str[0-9]*|strL)$")
+    // a storage type alone is not a name (generate: too few variables), and
+    // generate refuses _all and _se, which st_addvar would create
+    if (ok) ok = !regexm(name, "^(byte|int|long|float|double|str[0-9]*|strL|_all|_se)$")
     st_local("type", type)
     st_local("name", name)
     st_local("lbl", lbl)
@@ -152,20 +194,20 @@ void _cgenerate_parse()
                         (c[j] >= 48 & c[j] <= 57) | c[j] == 95)) break
                 }
                 token = substr(s, i, j - i)
-                for (k = j; k <= n; k++) if (c[k] != 32) break
-                if (k <= n & c[min((k, n))] == 40) {
+                // (a blank before the parenthesis is an error in generate)
+                if (j <= n & c[min((j, n))] == 40) {
                     if (!strpos(functions, " " + token + " ")) scan = 0
                     else if (strpos(random, " " + token + " ")) rng = 1
                 }
-                else if (token != "_n" & token != "_N" & token != "_pi") {
-                    index = _st_varindex(token, 0)
-                    if (index >= .) scan = 0
+                else if (token != "_n" & token != "_N" & token != "_pi" &
+                    !anyof(sources, token)) {
+                    if (!_cgenerate_isvar(token)) scan = 0
                     else {
-                        vtype = st_vartype(index)
+                        vtype = st_vartype(token)
                         if (vtype == "strL") scan = 0
                         else {
                             if (substr(vtype, 1, 3) == "str") strings = 1
-                            if (!anyof(sources, token)) sources = sources, token
+                            sources = sources, token
                         }
                     }
                 }
@@ -240,23 +282,15 @@ program define cgenerate, byable(onecall)
     * its minimum then runs generate. Below 20,000, generate runs without
     * parsing unless options must be removed.
     local route "$CTOOLS_cgenerate_route"
-    local minimum 120000
-    if strpos(`"`0'"', "rnormal") | strpos(`"`0'"', "runiformint") | ///
-        strpos(`"`0'"', "rexponential") | strpos(`"`0'"', "rlogistic") | ///
-        strpos(`"`0'"', `"""') local minimum 20000
-    else if strpos(`"`0'"', "runiform") local minimum 30000
-    else if _by() local minimum 300000
-    else if strpos(`"`0'"', "[") | strpos(`"`0'"', "sum(") | strpos(`"`0'"', " if ") ///
-        local minimum 35000
-    else if strpos(`"`0'"', "(") local minimum 50000
-    if "`route'" == "" & !strpos(`"`0'"', ",") & (_N < min(`minimum', 20000) | `caller' < 14.1) {
-        version `caller': `by' generate `0'
+    mata: _cgenerate_minimum(`=_by()')
+    if "`route'" == "" & !`__cg_comma' & (_N < min(`minimum', 20000) | `caller' < 14.1) {
+        version `caller': `by' generate `macval(0)'
         exit
     }
-    if "`route'" == "" & !strpos(`"`0'"', ",") & _N < `minimum' {
+    if "`route'" == "" & !`__cg_comma' & _N < `minimum' {
         mata: _cgenerate_strvar()
         if !`__cg_hasstr' {
-            version `caller': `by' generate `0'
+            version `caller': `by' generate `macval(0)'
             exit
         }
         local minimum 20000
@@ -265,14 +299,14 @@ program define cgenerate, byable(onecall)
     * and records the route taken in CTOOLS_cgenerate_used; "native" runs
     * generate.)
     if "`route'" != "" global CTOOLS_cgenerate_used generate
-    local original `"`0'"'
+    local original : copy local 0
     capture syntax anything(equalok) [if] [in] ///
         [, Verbose THReads(integer 0) COMPat(string) EXact *]
     if _rc {
-        version `caller': `by' generate `original'
+        version `caller': `by' generate `macval(original)'
         exit
     }
-    if !inlist(`"`compat'"', "", "generate") {
+    if !inlist(`"`macval(compat)'"', "", "generate") {
         di as error "cgenerate: compat() must be compat(generate)"
         exit 198
     }
@@ -285,16 +319,15 @@ program define cgenerate, byable(onecall)
     * Otherwise ctools' own kernels compute exp(), ln(), sin() and the like
     * within 2 ulp (src/ctools_fastmath.h).
     local __cg_exact = "`exact'" != "" | "$CTOOLS_EXACT" == "on"
-    local nativeopts
-    if `"`options'"' != "" local nativeopts `", `options'"'
-    local native `"`anything' `if' `in'`nativeopts'"'
+    mata: _cgenerate_native()
     local timing = "`verbose'" != ""
     if `timing' quietly _ctools_clock __cg_c0
     if `"`compat'"' != "" | "`route'" == "native" | `caller' < 14.1 | _N > 2147483647 | ///
         _N == 0 | ("`route'" != "c" & _N < min(`minimum', 20000)) | ///
-        ("`by'" != "" & `"`in'"' != "") {
-        version `caller': `by' generate `native'
-        if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+        ("`by'" != "" & `"`in'"' != "") | (c(k) == 0 & "`: e(functions)'" != "") {
+        if `timing' quietly _ctools_clock __cg_c1
+        version `caller': `by' generate `macval(native)'
+        if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
         exit
     }
 
@@ -312,8 +345,8 @@ program define cgenerate, byable(onecall)
     local inrange `"`in'"'
     local before
     local after
-    if `__cg_ok' & `"`options'"' != "" {
-        local 0 `", `options'"'
+    if `__cg_ok' & `"`macval(options)'"' != "" {
+        local 0 `", `macval(options)'"'
         capture syntax [, Before(varname) After(varname)]
         local __cg_ok = !_rc & ("`before'" == "" | "`after'" == "")
     }
@@ -321,8 +354,9 @@ program define cgenerate, byable(onecall)
     if `__cg_strings' local minimum = min(`minimum', 20000)
     if !`__cg_ok' | !`__cg_scan' | (`__cg_rng' & "`c(rng_current)'" != "mt64") | ///
         ("`route'" != "c" & _N < `minimum') {
-        version `caller': `by' generate `native'
-        if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+        if `timing' quietly _ctools_clock __cg_c1
+        version `caller': `by' generate `macval(native)'
+        if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
         exit
     }
     local __cg_rngstate
@@ -334,8 +368,9 @@ program define cgenerate, byable(onecall)
         tempname s
         capture version `caller': scalar `s' = `literal'
         if _rc {
-            version `caller': `by' generate `native'
-            if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+            if `timing' quietly _ctools_clock __cg_c1
+            version `caller': `by' generate `macval(native)'
+            if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
             exit
         }
         local __cg_scalars `__cg_scalars' `s'
@@ -350,8 +385,9 @@ program define cgenerate, byable(onecall)
         foreach v of local _byvars {
             local vtype : type `v'
             if "`vtype'" == "strL" {
-                version `caller': `by' generate `native'
-                if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+                if `timing' quietly _ctools_clock __cg_c1
+                version `caller': `by' generate `macval(native)'
+                if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
                 exit
             }
             if substr("`vtype'", 1, 3) == "str" local strby 1
@@ -372,8 +408,9 @@ program define cgenerate, byable(onecall)
             if ``bound'' < 0 local `bound' = _N + ``bound'' + 1
         }
         if missing(`first', `last') | `first' < 1 | `last' > _N | `first' > `last' {
-            version `caller': `by' generate `native'
-            if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+            if `timing' quietly _ctools_clock __cg_c1
+            version `caller': `by' generate `macval(native)'
+            if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
             exit
         }
         local __cg_in1 `first'
@@ -389,7 +426,7 @@ program define cgenerate, byable(onecall)
     * the variable is created.)
     local fault "$CTOOLS_cgenerate_fault"
     local faultopt = cond("`fault'" == "write", "fault", "")
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     capture plugin call ctools_plugin, "version"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -405,8 +442,9 @@ program define cgenerate, byable(onecall)
             local __cg_kind
             capture plugin call ctools_plugin `plugvars', "cgenerate probe"
             if _rc | "`__cg_kind'" == "" {
-                version `caller': `by' generate `native'
-                if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+                if `timing' quietly _ctools_clock __cg_c1
+                version `caller': `by' generate `macval(native)'
+                if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
                 exit
             }
             local numeric = "`__cg_kind'" == "num"
@@ -414,10 +452,8 @@ program define cgenerate, byable(onecall)
     }
     local changed0 = c(changed)
     local __cg_done 0
-    if `timing' {
-        foreach t in groups rand sums main store {
-            local __cg_t_`t' 0
-        }
+    foreach t in setup load eval store free groups rand sums create order {
+        local __cg_t_`t'
     }
     if `numeric' {
         if "`type'" == "" local type = c(type)
@@ -437,24 +473,22 @@ program define cgenerate, byable(onecall)
         if `timing' quietly _ctools_clock __cg_c1
         local rc 0
         nobreak {
-            capture mata: (void) st_addvar(st_local("type"), st_local("name"), 1)
-            if !_rc {
+            _cgenerate_create `type' `name' `timing'
+            if `created' {
                 capture noisily plugin call ctools_plugin `name' `plugvars', ///
                     "cgenerate `threadopt' fill `verb' `faultopt'"
                 local rc = _rc
                 if "`fault'" == "break" local rc 1
-                if `rc' | !`__cg_done' {
-                    drop `name'
-                    mata: st_updata(`changed0')
-                }
+                if `rc' | !`__cg_done' _cgenerate_undo `name' `changed0'
                 else if `__cg_rng' set rngstate `__cg_rngstate'
             }
+            else mata: st_updata(`changed0')
         }
         if `rc' exit `rc'
-        if `timing' quietly _ctools_clock __cg_c2
         if !`__cg_done' {
-            version `caller': `by' generate `native'
-            if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+            if `timing' quietly _ctools_clock __cg_c1
+            version `caller': `by' generate `macval(native)'
+            if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
             exit
         }
     }
@@ -473,8 +507,9 @@ program define cgenerate, byable(onecall)
         capture noisily plugin call ctools_plugin `plugvars', "cgenerate `threadopt' eval `verb'"
         if _rc exit _rc
         if !`__cg_done' {
-            version `caller': `by' generate `native'
-            if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+            if `timing' quietly _ctools_clock __cg_c1
+            version `caller': `by' generate `macval(native)'
+            if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
             exit
         }
         if "`__cg_kind'" == "str" {
@@ -485,19 +520,17 @@ program define cgenerate, byable(onecall)
         local __cg_done 0
         local rc 0
         nobreak {
-            capture mata: (void) st_addvar(st_local("type"), st_local("name"), 1)
-            if !_rc {
+            _cgenerate_create `type' `name' `timing'
+            if `created' {
                 capture noisily plugin call ctools_plugin `name', ///
-                    "cgenerate `threadopt' store `faultopt'"
+                    "cgenerate `threadopt' store `verb' `faultopt'"
                 local rc = _rc
                 if "`fault'" == "break" local rc 1
-                if `rc' | !`__cg_done' {
-                    drop `name'
-                    mata: st_updata(`changed0')
-                }
+                if `rc' | !`__cg_done' _cgenerate_undo `name' `changed0'
                 else if `__cg_rng' set rngstate `__cg_rngstate'
                 if !`rc' & !`__cg_done' local rc 198
             }
+            else mata: st_updata(`changed0')
         }
         if `rc' {
             capture plugin call ctools_plugin, "cgenerate discard"
@@ -505,15 +538,22 @@ program define cgenerate, byable(onecall)
         }
         if !`__cg_done' {
             capture plugin call ctools_plugin, "cgenerate discard"
-            version `caller': `by' generate `native'
-            if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+            if `timing' quietly _ctools_clock __cg_c1
+            version `caller': `by' generate `macval(native)'
+            if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
             exit
         }
-        if `timing' quietly _ctools_clock __cg_c2
     }
     if "`lbl'" != "" & "`__cg_kind'" != "str" label values `name' `lbl', nofix
-    if "`before'" != "" order `name', before(`before')
-    if "`after'" != "" order `name', after(`after')
+    if "`before'`after'" != "" {
+        if `timing' quietly _ctools_clock __cg_c2
+        if "`before'" != "" order `name', before(`before')
+        else order `name', after(`after')
+        if `timing' {
+            quietly _ctools_clock __cg_c3
+            local __cg_t_order = `__cg_c3' - `__cg_c2'
+        }
+    }
     if `__cg_nmiss' {
         local count : display %20.0gc `__cg_nmiss'
         local count = strtrim("`count'")
@@ -523,32 +563,118 @@ program define cgenerate, byable(onecall)
     if "`route'" != "" global CTOOLS_cgenerate_used c
     if `timing' {
         local math = cond(`__cg_exact', "exact", "fast, `__cg_lanes' lanes")
-        _cgenerate_timing, start(`__cg_c0') route(c) c1(`__cg_c1') c2(`__cg_c2') ///
-            groups(`__cg_t_groups') rand(`__cg_t_rand') sums(`__cg_t_sums') ///
-            main(`__cg_t_main') store(`__cg_t_store') threads(`__cg_threads') ///
-            math(`math')
+        if "`__cg_t_free'" != "" local __cg_t_setup = `__cg_t_setup' + `__cg_t_free'
+        if "`sources'" == "" local __cg_t_load
+        _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1') ///
+            setup(`__cg_t_setup') groups(`__cg_t_groups') load(`__cg_t_load') ///
+            rand(`__cg_t_rand') sums(`__cg_t_sums') eval(`__cg_t_eval') ///
+            store(`__cg_t_store') create(`__cg_t_create') order(`__cg_t_order') ///
+            threads(`__cg_threads') math(`math')
     }
 end
 
-* verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's
-* steps; the Stata rows are the rest of the wall clock. Display only.
+* Create the variable for the plugin to fill; the caller's local created says
+* whether Stata did. st_addvar leaves the new variable unfilled, which costs
+* next to nothing. But Stata keeps e(sample) as a hidden variable behind the
+* others, and st_addvar rewrites every observation to put the new variable
+* before it. generate leaves e(sample) where it is; with in 1 it evaluates one
+* observation and only fills the others. At 1 million observations that takes
+* 2 ms with 5 doubles and 5 with 40, the rewrite 5 and up to 25
+* (benchmarks/cgenerate.do, case esample, times the command). The last
+* argument asks for the seconds verbose shows. Called inside nobreak.
+program define _cgenerate_create
+    version 14.1
+    args type name timing
+    local esample : e(functions)
+    if `timing' quietly _ctools_clock t0
+    local created 0
+    if `: list posof "sample" in esample' {
+        if substr("`type'", 1, 3) == "str" capture generate `type' `name' = "" in 1
+        else capture generate `type' `name' = . in 1
+        local created = !_rc
+    }
+    if !`created' {
+        capture mata: (void) st_addvar(st_local("type"), st_local("name"), 1)
+        local created = !_rc
+    }
+    c_local created `created'
+    if `timing' {
+        quietly _ctools_clock t1
+        c_local __cg_t_create = `t1' - `t0'
+    }
+end
+
+* Drop the variable _cgenerate_create made and put c(changed) back. Stata
+* discards the observations, the data label and the dataset's characteristics
+* (its notes) along with the last variable, so a dataset that had none gets
+* them back here. e(sample) goes too and is not restored: with it, cgenerate
+* leaves such a dataset to generate. Called inside nobreak.
+program define _cgenerate_undo
+    version 14.1
+    args name changed
+    if c(k) > 1 drop `name'
+    else {
+        local n = _N
+        local label : data label
+        local chars : char _dta[]
+        local i 0
+        foreach c of local chars {
+            local ++i
+            mata: st_local("char`i'", st_global("_dta[`c']"))
+        }
+        drop `name'
+        quietly set obs `n'
+        label data `"`macval(label)'"'
+        * Stata lists the characteristic set last first
+        forvalues j = `i'(-1)1 {
+            local c : word `j' of `chars'
+            mata: st_global("_dta[`c']", st_local("char`j'"))
+        }
+    }
+    mata: st_updata(`changed')
+end
+
+* verbose: the timing breakdown (_ctools_timing). start() and parsed() are
+* clock readings, before and after the statement is parsed; the others are
+* seconds, empty for a step this statement does not have, which is not shown;
+* nor are setup and creating the variable when they round to 0.0000. Without
+* setup() Stata's generate ran the statement. The plugin loads, evaluates and
+* stores in one pass and divides that pass's wall time in proportion to its
+* threads' work (cg_share in src/cgenerate). The last Stata row is what the
+* others leave of the wall clock. Display only.
 program define _cgenerate_timing
     version 14.1
-    syntax, start(real) route(string) [c1(real -1) c2(real -1) groups(real 0) ///
-        rand(real 0) sums(real 0) main(real 0) store(real 0) threads(integer 1) ///
-        math(string)]
     quietly _ctools_clock now
-    if "`route'" == "generate" {
-        _ctools_timing cgenerate, stata("Stata's generate" `=`now' - `start'') ///
-            wall(`=`now' - `start'') info("Route" "generate")
+    syntax, start(real) parsed(real) [setup(string) groups(string) ///
+        load(string) rand(string) sums(string) eval(string) store(string) ///
+        create(string) order(string) threads(string) math(string)]
+    local wall = `now' - `start'
+    local parse = `parsed' - `start'
+    local stata `""Parse statement" `parse'"'
+    if "`setup'" == "" {
+        _ctools_timing cgenerate, stata(`stata' "Stata's generate" `=`now' - `parsed'') ///
+            wall(`wall') info("Route" "generate")
         exit
     }
-    local ctotal = `c2' - `c1'
-    local inner = `groups' + `rand' + `sums' + `main' + `store'
-    _ctools_timing cgenerate, c("By-groups" `groups' "Random draws" `rand' "Running sums" `sums' ///
-        "Evaluate" `main' "Store" `store' "Other plugin work" `=max(`ctotal' - `inner', 0)') ///
-        ctotal(`ctotal') stata("Parse and setup" `=`c1' - `start'' ///
-        "Label, order and message" `=`now' - `c2'') wall(`=`now' - `start'') ///
+    local rows
+    local total 0
+    foreach row in `""Setup and cleanup" setup"' `""Find by-groups" groups"' ///
+        `""Data load" load"' `""Random draws" rand"' `""Running sums" sums"' ///
+        `""Evaluate" eval"' `""Data store" store"' {
+        gettoken label step : row
+        local step = strtrim("`step'")
+        if "``step''" == "" continue
+        local total = `total' + ``step''
+        if "`step'" != "setup" | ``step'' >= .00005 local rows `"`rows' "`label'" ``step''"'
+    }
+    local rest = `wall' - `parse' - `total' - `create'
+    if `create' >= .00005 local stata `"`stata' "Create variable" `create'"'
+    if "`order'" != "" {
+        local rest = `rest' - `order'
+        local stata `"`stata' "Order variables" `order'"'
+    }
+    _ctools_timing cgenerate, c(`rows') ctotal(`total') ///
+        stata(`stata' "Plugin call, message" `=max(`rest', 0)') wall(`wall') ///
         info("Route" "C" "Math" "`math'") threads(`threads')
 end
 
@@ -628,7 +754,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

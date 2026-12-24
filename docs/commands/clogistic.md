@@ -17,7 +17,7 @@ clogistic, or
 
 ## Syntax
 
-```stata
+```text
 clogistic depvar [indepvars] [if] [in] [weight] [, options]
 clogistic [, display_options]
 ```
@@ -40,11 +40,14 @@ and `pweight`s are accepted as in `logit`. `by`, `bootstrap`, `jackknife`, `mi e
 
 These requests run Stata's own `logit`, with a note: `from()`, `technique()`, `difficult`,
 `constraints()`, `collinear`, `gtolerance()`, `qtolerance()`, `ml`'s trace and tolerance-display
-options, `crittype()`, `score()`, clusters in more than one variable, and a time-series
-operator on the outcome. So do models where `logit` itself would take another path: a regressor within a factor
-of four of `_rmcoll`'s collinearity bound, a negative Hessian `ml` would call not concave, or a
-final Hessian too nearly singular for seven digits of the covariance. Datasets of more than
-2,147,483,647 observations also run `logit`.
+options, `crittype()`, `score()`, a negative tolerance, and a time-series operator on the outcome.
+So do datasets of more than 2,147,483,647 observations, a cluster variable with a single value, a
+regressor listed twice, and models where `logit` itself would take another path: a regressor within a
+factor of four of `_rmcoll`'s collinearity bound, a negative Hessian `ml` would call not concave, or a
+final Hessian too nearly singular for seven digits of the covariance. The results are then
+`logit`'s own, without `e(ctools_cmd)`.
+
+As in `logit`, `vce(cluster)` takes one variable; more give error 198.
 
 ## Postestimation
 
@@ -60,11 +63,20 @@ Typing `clogistic` or `logit` alone replays the results.
   terms, `ml`'s step search can take an extra eighth of a step on a rise of rounding; `clogistic`'s
   search treats changes below 64 machine epsilons of the log likelihood as none. The estimates
   then differ by about 1e-7 of a standard error.
+- An observation far on the wrong side (a linear prediction beyond 18 against its outcome)
+  enters with its exact log likelihood and derivatives. `logit` bounds them, so with such an
+  outlier its estimates differ from the maximum of the likelihood, and it may stop with r(430)
+  where `clogistic` converges.
 - The `(backed up)` marks of the iteration log can differ where the halving is decided by
   rounding (zero tolerances, at the maximum); the values agree.
 - With fewer clusters than parameters the clustered covariance is singular in exact
   arithmetic; its rank, and whether the Wald test is reported, are decided by rounding and can
   differ.
+- An `if` or a weight that names stored results (`r()`, `s()`, `e()`, `_b[]`, `_se[]`) uses the
+  results as they were when the command was called. `logit` itself loses some of them before it
+  reads them: `r()` in an `if` when a weight, `vce()`, `robust`, `cluster()` or `technique()` is
+  given (`if x < r(mean)` is then `if x < .`), `s()`, and any result in a weight. With
+  `vce(bootstrap)` and `vce(jackknife)` `clogistic` loses `r()` too, as `logit` does.
 - The `bayes:` prefix does not accept `clogistic`.
 
 ## Algorithm
@@ -86,18 +98,9 @@ log likelihood and otherwise continued by an eighth, a quarter, ... of it while 
 likelihood rises, and `ml`'s stopping rule. Each evaluation is one pass over fixed blocks of rows
 for the linear predictor, the log likelihood (a compensated sum, as `ml`'s quad-precision sum),
 the gradient and the Hessian; with `i.` indicators the Hessian's cross products are taken by
-level, as in [cregress](cregress.md). Block sums are added in a fixed order, so the results do
-not depend on the number of threads. The covariance is the inverse of the negative Hessian, of
+level. Block sums are added in a fixed order, so the results do not depend on the number of threads. The covariance is the inverse of the negative Hessian, of
 the outer product of the scores, or the sandwich of the scores (robust and one-way clusters,
 with `logit`'s N/(N-1) and G/(G-1)).
-
-Without factor variables, from 250,000 observations times terms, Stata posts `e(sample)` while
-the plugin computes (the checks and the sample marker come first), and `ereturn repost` puts the
-results in place.
-
-With factor variables, `e(b)` is posted with `buildfvinfo` on a few thousand rows the plugin
-picks (every cell among them) in a frame, and `e(sample)` reposted, as `cqreg` and `cppmlhdfe`
-do; when that post would not equal the whole sample's, it is made on the whole sample.
 
 ## Performance
 
@@ -109,7 +112,7 @@ outcome on its 20-variable data at 1M, 10M and 25M observations:
 | `logit` | `logit treat x1 x2 x3 z` |
 | `logit_robust` | the same with `vce(robust)` |
 | `logit_cluster` | the same with `vce(cluster firm)`, 200 observations per cluster |
-| `logit_fe` | `logit treat x1 x2 x3 z i.category i.group`, 104 indicators |
+| `logit_fe` | `logit treat x1 x2 x3 z i.category i.group`, 104 levels |
 
 After each pair, the number of observations and a coefficient and its standard error are checked
 against Stata's.

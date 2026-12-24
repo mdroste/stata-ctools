@@ -33,8 +33,27 @@ caller's view of the file when it is given one
 handler after any error, so messages and return codes come from the ordinary
 path.
 
+Two further reader changes match Stata, each marked `ctools:`. In
+`readstat_convert.c` a byte that is invalid in the source encoding, or a
+character cut off at the end of the text, becomes U+FFFD instead of failing the
+file or being dropped. In `sas/readstat_xport_read.c` the trailing blank rows of
+a version 5 file are observations, except those that start in its last 80
+bytes, which are padding.
+
+In `sas/ieee.c` the bytes `7F FF .. FF`, which the XPORT writer stores for
+numbers too large for the format, are read as the IBM number they spell (about
+7.2e75), as Stata reads them, and not as infinity.
+
+Allocations in the SAS, XPORT and SPSS `.sav` readers and writers are checked
+(marked `ctools`), so a failed one returns `READSTAT_ERROR_MALLOC` or NULL. A
+label set that lost a label for lack of memory is marked (`ctools_failed` in
+`readstat.h`) and stops the export. `tests/c/formats/readstat_allocations.c`
+fails each allocation in turn. The portable-format (`.por`) code, the
+`.sas7bcat` and `.zsav` writers and the string references and notes, which
+ctools does not use, are unchanged.
+
 `zlib/zlib.h` maps the zlib functions used by ReadStat's SPSS `.zsav` reader to
-miniz, the MIT-licensed library in `miniz/` also used for XLSX files. zlib
+miniz 3.0.2 (its `MZ_VERSION` is 11.0.2), the MIT-licensed library in `miniz/` also used for XLSX files. zlib
 itself is not bundled.
 
 [libdeflate 1.25](https://github.com/ebiggers/libdeflate/tree/v1.25) (MIT)
@@ -52,10 +71,15 @@ and the same Windows adapter as ReadStat. Integer type names have `XLS` prefixes
 to avoid collisions with `windows.h`. The locale and endian headers have
 `xls_` prefixes so the compiler can distinguish them from system headers.
 
-One local change, marked `ctools:` in `src/xls.c`: `xls_preparseWorkSheet` and
+Two local changes are marked `ctools:`. In `src/xls.c`, `xls_preparseWorkSheet` and
 `xls_parseWorkSheet` skip a BOF..EOF substream nested in a worksheet (an
 embedded chart), so its cached series values are not read as worksheet cells
 and its EOF does not end the sheet. Native Stata reads such sheets the same way.
+And a failed allocation is an error: `include/libxls/xls_alloc.h`, included last
+by `ole.c`, `xls.c` and `xlstool.c`, maps the allocation functions to versions
+that set a flag, the open and parse functions return `LIBXLS_ERROR_MALLOC` when
+it is set, and the unchecked sites check their pointers. Counts such as a row's
+number of cells are set only once their array exists.
 
 ## Character encoding detection
 

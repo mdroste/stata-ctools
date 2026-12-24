@@ -29,14 +29,15 @@ This includes the reshape settings stored with the data, so `reshape` and
 
 ## Syntax
 
-```stata
+```text
 creshape long stubnames, i(varlist) [j(varname [values]) string atwl(chars) ///
     favor(speed|memory) compat(reshape) verbose threads(#)]
 creshape wide stubnames, i(varlist) [j(varname [values]) string atwl(chars) ///
     favor(speed|memory) compat(reshape) verbose threads(#)]
 
-creshape long [, verbose threads(#)]     // back to long, settings from the data
-creshape wide [, verbose threads(#)]     // back to wide, settings from the data
+* back to long or wide, with the settings stored in the data
+creshape long [, compat(reshape) verbose threads(#)]
+creshape wide [, compat(reshape) verbose threads(#)]
 
 creshape i varlist                       // advanced syntax, as in reshape
 creshape j varname [values] [, string]
@@ -122,7 +123,7 @@ carried out by `reshape` itself.
 ## What is checked
 
 A request that would lose information exits with `reshape`'s message and
-return code, and the data are not changed:
+return code, and the observations and variables are not changed:
 
 | Condition | Return code |
 |-----------|-------------|
@@ -137,8 +138,13 @@ return code, and the data are not changed:
 | A value of `j` makes an invalid variable name (a fraction, a negative number) | 198 |
 | `j` takes on more values than `c(maxvar)` (`creshape wide`) | 134 |
 | The result would have more variables than `c(maxvar)` | 900 |
+| `creshape long` would give more than 2,147,483,647 observations | 920 |
 
-`creshape error` then lists the problem observations.
+`creshape error` then lists the problem observations. As with `reshape`, the
+settings of the failed request replace earlier ones.
+
+As with `reshape`, `mi set` data are not allowed (error 119); use `mi reshape`.
+Nor are frame alias variables (error 109); use `frunalias` first.
 
 **If something fails.** `creshape` does not respond to Break once its checks
 have run. If Stata cannot build the new form (for lack of memory, for
@@ -155,7 +161,8 @@ speed method can lose information in these cases.
 
 - **`strL` and very wide strings.** A dataset with a `strL` variable, a
   `str2045` variable, or a string variable whose values would take more than
-  2 GB is reshaped by `reshape`.
+  2 GB is reshaped by `reshape`. So is one with more than 2,147,483,647
+  observations.
 - **Large values of `j`.** `creshape long` stores `j` in the smallest type
   that holds its values. `reshape` with `favor(speed)` stores values beyond
   2,147,483,620 as missing.
@@ -163,12 +170,21 @@ speed method can lose information in these cases.
   `reshape wide` with `favor(speed)` reports "no data" for every value listed
   after one that has no observations, and leaves out their variables.
   `creshape` leaves out only the values that have no observations.
+- **Listed values with leading zeros.** Numeric values listed in `j()` name the
+  variables as they are typed: `j(t 07 08)` stands for `v07` and `v08`, as in
+  `reshape` with `favor(memory)`. `reshape` with `favor(speed)`, the default,
+  looks for `v7` and `v8`.
+- **Very long lists of variables.** When the wide names of a stub take more
+  than 67,784 bytes, the longest a characteristic can be, `creshape` leaves out
+  `_dta[ReS_Xij_n]`, `_dta[ReS_Xij_wide#]` and `_dta[ReS_Xij_long#]`. `reshape`
+  exits with error 1004 after it has reshaped the data.
 - **Failed checks.** When a check fails, `reshape` leaves the data sorted by
   `i`; `creshape` leaves them as they were.
-- **Data that are already wide.** `creshape wide` on data that are already
-  wide displays "(data are already wide)" and returns 0, as `reshape` with
-  `favor(memory)` does; `reshape` with `favor(speed)`, the default, exits with
-  error 111.
+- **Data that are already wide.** `creshape wide` without arguments, on data
+  that are already wide, displays "(data are already wide)" and returns 0, as
+  `reshape` with `favor(memory)` does; `reshape` with `favor(speed)`, the
+  default, exits with error 111. With stubs, `i()` and `j()`, both commands
+  exit with error 111.
 - **`if`, `in` and weights** are not allowed (error 101), and no settings are
   recorded. `reshape` records them in `_dta[ReS_Xij]` as if they were stubs
   and then exits with error 110 or 101.
@@ -189,28 +205,21 @@ speed method can lose information in these cases.
 | `r(N_before)`, `r(k_before)` | Observations and variables before |
 | `r(time_load)` | Seconds copying the data into the plugin |
 | `r(time_plan)` | Seconds ordering and checking the data |
+| `r(time_levels)`, `r(time_sort)`, `r(time_groups)` | Parts of `r(time_plan)` with `wide`: finding the values of `j`, ordering by `i` and `j`, finding the groups and cells |
 | `r(time_schema)` | Seconds describing the result |
 | `r(time_store)` | Seconds writing the result |
 | `r(threads_max)` | Maximum number of threads |
 | `r(cmd)` | `creshape` |
 
+It stores nothing when the data are already in the requested form, or when it
+runs `reshape` for `strL` or very wide string variables.
+
 ## Performance
 
-Seconds for wide data of 100,000 and 1,000,000 observations with ten values
-of `j` (1M and 10M observations in long form): one `long` id, three stubs
-(`double`, `long`, `str8`) and three other variables, in random order.
-StataNow 19.5 MP on a Ryzen 9 9950X under Windows 11, measured while other
-jobs were running; `creshape` is the best of three runs, `reshape` one run.
-
-| Long observations | Command | `reshape`, `favor(speed)` | `reshape`, `favor(memory)` | `creshape` | Speedup |
-|---:|---|---:|---:|---:|---:|
-| 1M | `long` | 0.50 | 0.88 | 0.023 | 22× / 38× |
-| 1M | `wide` | 0.50 | 1.41 | 0.024 | 21× / 59× |
-| 10M | `long` | 5.77 | 9.72 | 0.135 | 43× / 72× |
-| 10M | `wide` | 4.71 | 12.96 | 0.126 | 37× / 103× |
-
-`favor(speed)` is `reshape`'s default in StataNow 19.5. With `threads(1)` the
-10M cases took 0.80 and 0.92 seconds, with `threads(4)` 0.26 and 0.29.
+The [README benchmark profile](../benchmarks/readme_profile/results.md) reshapes its data in both
+directions against `reshape`, `greshape` and `fastreshape`; see
+[how it is run](../performance/README.md#run-from-stata). `reshape` is timed with `favor(speed)`,
+its default in StataNow 19.5; `favor(memory)` is slower.
 
 `creshape` builds the output without a separate Stata call for each variable.
 

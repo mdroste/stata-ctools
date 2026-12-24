@@ -647,6 +647,8 @@ program define _cegen_impl
     else if "`fcn'" == "group" {
         local src ""
         if trim(`"`args'"') != "" unab src : `args'
+        * (egen, where it takes over, must not expand _all to the marker)
+        if "`src'" != "" local args "`src'"
         local 0 `", `fopts'"'
         capture syntax [, Missing Label(string) LName(name) Truncate(numlist max=1 integer >=1) AUTOTYPE]
         local label1 ""
@@ -712,6 +714,7 @@ program define _cegen_impl
     }
     else if "`fcn'" == "tag" {
         unab src : `args', min(1)
+        local args "`src'"
         local 0 `", `fopts'"'
         syntax [, Missing]
         local fnopts "`missing'"
@@ -727,10 +730,15 @@ program define _cegen_impl
     else if "`fcn'" == "cut" {
         capture unab src : `args', min(1) max(1)
         if _rc {
-            di as error `"cut(`args') invalid, variable name expected"'
-            exit 198
+            * A time-series operator is egen's
+            capture tsunab src : `args', min(1) max(1)
+            if _rc {
+                di as error `"cut(`args') invalid, variable name expected"'
+                exit 198
+            }
+            local needs_egen 1
         }
-        confirm numeric variable `src'
+        else confirm numeric variable `src'
         local 0 `", `fopts'"'
         syntax [, AT(numlist ascending) Group(real 0) ICodes Label]
         if "`at'" == "" & `group' == 0 {
@@ -900,7 +908,7 @@ program define _cegen_impl
             if "`byvars'" != "" & `"`inrange'"' == "" & `bysensitive' {
                 _cegen_byeval `byvars' : byte `touse' = ((`ifexp') != 0)
             }
-            else mark `touse' if `ifexp' `inrange'
+            else _ctools_mark `touse' if `macval(ifexp)' `inrange'
             local marker `touse'
         }
     }
@@ -932,11 +940,23 @@ program define _cegen_impl
     * from inside a loop
     local plugin_rc 0
     local use_egen 0
+    * strL by-values the plugin cannot read (binary, or over 2,045 bytes) are
+    * grouped through stand-in ranks in their sort order
+    local plugin_by `byvars'
+    if "`byvars'" != "" {
+        local stubs
+        foreach v of local byvars {
+            tempvar stub
+            local stubs `stubs' `stub'
+        }
+        _ctools_strlkey `byvars', generate(`stubs')
+        local plugin_by `__ctools_keys'
+    }
     forvalues attempt = 1/2 {
         local nsrc : word count `src'
         local nby : word count `byvars'
         * xtile's cutpoints() variable comes before the sample marker
-        local plugvars `src' `byvars' `cutvar' `marker'
+        local plugvars `src' `plugin_by' `cutvar' `marker'
         if "`cutvar'" != "" local fnopts "`fnopts' cutvar"
         local __ctools_strw ""
         local anystrl 0
@@ -1078,6 +1098,12 @@ program define _cegen_impl
             exit
         }
         local ftype "str`=max(1, `cegen_strlen')'"
+        * mode() of a sample without a nonempty value (or without
+        * observations) keeps the source's type, as egen's does
+        if "`fcn'" == "mode" & "`missing'" == "" & (`cegen_n' == 0 | `cegen_allmiss') {
+            local srctype : type `src'
+            if "`srctype'" != "strL" local ftype "`srctype'"
+        }
         local stype "str"
     }
     else {
@@ -1139,54 +1165,57 @@ program define _cegen_impl
     if `setlabel' label variable `dummy' `"`varlabel'"'
     if `"`varnote'"' != "" note `dummy' : `varnote'
 
-    * Like egen, attach no value label when no group was labeled (an empty
-    * sample or no variables)
-    if "`fcn'" == "group" & "`lname'" != "" & "`cegen_reps'" != "" & "`src'" != "" {
-        mata: _cegen_group_label(st_local("src"), st_local("cegen_reps"), st_local("lname"), ///
-            `truncate', `unicode', `subnull')
-        capture label values `dummy' `lname'
-    }
-    if "`fcn'" == "cut" & "`label'" != "" {
-        * A value label named after the variable, or the next free name
-        local vlbl "`name'"
-        capture label list `vlbl'
-        if _rc == 0 {
-            local stem = usubstr("`vlbl'", 1, ustrlen("`vlbl'") - 1)
-            local tails "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            forvalues j = 1/62 {
-                local vlbl = "`stem'" + substr("`tails'", `j', 1)
-                capture label list `vlbl'
-                if _rc continue, break
+    * Break waits here: a value label must not stay without its variable
+    nobreak {
+        * Like egen, attach no value label when no group was labeled (an empty
+        * sample or no variables)
+        if "`fcn'" == "group" & "`lname'" != "" & "`cegen_reps'" != "" & "`src'" != "" {
+            mata: _cegen_group_label(st_local("src"), st_local("cegen_reps"), st_local("lname"), ///
+                `truncate', `unicode', `subnull')
+            capture label values `dummy' `lname'
+        }
+        if "`fcn'" == "cut" & "`label'" != "" {
+            * A value label named after the variable, or the next free name
+            local vlbl "`name'"
+            capture label list `vlbl'
+            if _rc == 0 {
+                local stem = usubstr("`vlbl'", 1, ustrlen("`vlbl'") - 1)
+                local tails "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                forvalues j = 1/62 {
+                    local vlbl = "`stem'" + substr("`tails'", `j', 1)
+                    capture label list `vlbl'
+                    if _rc continue, break
+                }
             }
-        }
-        local cuts "`at'"
-        if "`cuts'" == "" {
-            local cuts "`cegen_cuts'"
-            if `"`ifexp'`inrange'"' != "" & "`cuts'" != "" {
-                * egen's first cut point is the minimum over all observations
-                quietly summarize `src', meanonly
-                local lowest = r(min)
-                if "`c(type)'" == "float" local lowest = float(`lowest')
-                gettoken first cuts : cuts
-                local cuts "`lowest' `cuts'"
+            local cuts "`at'"
+            if "`cuts'" == "" {
+                local cuts "`cegen_cuts'"
+                if `"`ifexp'`inrange'"' != "" & "`cuts'" != "" {
+                    * egen's first cut point is the minimum over all observations
+                    quietly summarize `src', meanonly
+                    local lowest = r(min)
+                    if "`c(type)'" == "float" local lowest = float(`lowest')
+                    gettoken first cuts : cuts
+                    local cuts "`lowest' `cuts'"
+                }
             }
+            local code 0
+            foreach cutp of local cuts {
+                local text = string(`cutp')
+                label define `vlbl' `code' "`text'-", add
+                local ++code
+            }
+            label values `dummy' `vlbl'
         }
-        local code 0
-        foreach cutp of local cuts {
-            local text = string(`cutp')
-            label define `vlbl' `code' "`text'-", add
-            local ++code
-        }
-        label values `dummy' `vlbl'
-    }
 
-    if "`fcn'" == "rank" & `"`suffix'"' != "" {
-        _getnewlabelname vlbl
-        mata: _cegen_rank_label(st_local("dummy"), st_local("suffix"), st_local("vlbl"))
+        if "`fcn'" == "rank" & `"`suffix'"' != "" {
+            _getnewlabelname vlbl
+            mata: _cegen_rank_label(st_local("dummy"), st_local("suffix"), st_local("vlbl"))
+        }
+        rename `dummy' `name'
+        * Plugin stores do not mark the data changed; generate does
+        mata: st_updata(1)
     }
-    rename `dummy' `name'
-    * Plugin stores do not mark the data changed; generate does
-    mata: st_updata(1)
 
     if `cegen_nmiss' > 0 {
         local shown : display %11.0fc `cegen_nmiss'
@@ -1344,7 +1373,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1400,6 +1429,186 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc {
+            * the plugin's first use; the command reports a load that fails
+            capture _ctools_load
+            if !_rc {
+                capture program ctools_plugin, plugin using("`__ctools_plugin'")
+                capture plugin call ctools_plugin, "mark scan"
+            }
+            if _rc local _ctm_ok
+        }
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" mark `touse' `macval(0)'
+end
+
+* _ctools_strlkey — numeric stand-ins for strL keys the plugin cannot read
+* 
+* Usage:  _ctools_strlkey varlist, generate(namelist) [missing]
+* _ctools_strlkey varlist, check
+* 
+* The plugin reads strL text of at most 2,045 bytes and no binary values.
+* Each strL variable of varlist that holds another value anywhere in the
+* data gets a stand-in: the corresponding name of generate() becomes a long
+* holding the rank of the value among the variable's distinct values, in
+* Stata's sort order. Grouping by the ranks, ordering by them and counting
+* their distinct values give what the strL values give. With missing, ""
+* (a missing string) gets a missing rank, so that commands that leave out
+* missing keys still leave it out; otherwise "" ranks first, as it sorts.
+* 
+* Sets local __ctools_keys in the caller: varlist with each such variable
+* replaced by its stand-in. Variables the plugin can read stay as they are.
+* The order of the observations, the sort marker and r() are left alone.
+* check only sets local __ctools_strl_bad in the caller: the variables of
+* varlist that would get a stand-in.
+
+program define _ctools_strlkey
+    version 14.1
+    syntax varlist, [GENerate(namelist) MISSing CHECK]
+    if "`check'" == "" & `: word count `generate'' != `: word count `varlist'' exit 198
+
+    local strl
+    foreach v of local varlist {
+        if "`: type `v''" == "strL" local strl `strl' `v'
+    }
+    local strl : list uniq strl
+    if "`strl'" == "" | _N == 0 {
+        c_local __ctools_keys `varlist'
+        c_local __ctools_strl_bad
+        exit
+    }
+
+    * strlcheck reads lengths and binary flags only. If the plugin cannot
+    * answer, every strL key gets a stand-in, which is exact anyway.
+    local bad `strl'
+    capture _ctools_load
+    if !_rc {
+        capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        if !_rc | _rc == 110 {
+            local ctools_strl_bad ""
+            capture plugin call ctools_plugin `strl', "strlcheck"
+            if !_rc & `: word count `ctools_strl_bad'' == `: word count `strl'' {
+                local bad
+                local i = 0
+                foreach v of local strl {
+                    local ++i
+                    if `: word `i' of `ctools_strl_bad'' local bad `bad' `v'
+                }
+            }
+        }
+    }
+
+    if "`check'" != "" {
+        c_local __ctools_strl_bad `bad'
+        exit
+    }
+
+    local keys
+    local made
+    local i = 0
+    foreach v of local varlist {
+        local ++i
+        if !`: list v in bad' {
+            local keys `keys' `v'
+            continue
+        }
+        * A variable named twice shares one stand-in
+        local at : list posof "`v'" in made
+        if `at' {
+            local keys `keys' `: word `at' of `madeid''
+            continue
+        }
+        local id : word `i' of `generate'
+        _ctools_strlkey_rank `v' `id' `missing'
+        local made `made' `v'
+        local madeid `madeid' `id'
+        local keys `keys' `id'
+    }
+    c_local __ctools_keys `keys'
+end
+
+* Rank the values of v in Stata's sort order (sortpreserve puts the
+* observations, and the sort marker, back; on Break as well).
+program define _ctools_strlkey_rank, sortpreserve
+    args v id missing
+    sort `v'
+    quietly by `v': generate long `id' = _n == 1
+    quietly replace `id' = sum(`id')
+    if "`missing'" != "" quietly replace `id' = . if `v' == ""
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

@@ -15,7 +15,9 @@ on:
       - 'scripts/**'
       - 'tests/**'
       - 'benchmarks/**'
-      - 'config/release.json'
+      - 'config/**'
+      - 'tools/**'
+      - 'pyproject.toml'
       - 'README.md'
       - 'docs/**'
       - 'LICENSE'
@@ -34,7 +36,9 @@ on:
       - 'scripts/**'
       - 'tests/**'
       - 'benchmarks/**'
-      - 'config/release.json'
+      - 'config/**'
+      - 'tools/**'
+      - 'pyproject.toml'
       - 'README.md'
       - 'docs/**'
       - 'LICENSE'
@@ -47,7 +51,7 @@ on:
         required: false
         default: false
   release:
-    types: [created]
+    types: [published]
 
 # Superseded branch builds must not publish binaries from an older source tree.
 concurrency:

@@ -266,13 +266,20 @@ void csql_scan_function(duckdb_function_info info, duckdb_data_chunk output)
         atomic_fetch_add(&g->nlocal, 1);
     }
     if (l->serve >= l->npre) {
+        /* A chunk without rows ends the table: after a Break the statement
+         * must fail instead, or it completes on the rows read so far and
+         * replaces a file or a table with them. */
+        if (atomic_load(&ctx->cancelled)) {
+            DK(function_set_error)(info, "cancelled");
+            return;
+        }
         ctools_persistent_pool *pool = NULL;
         size_t batch = 1;
         if (atomic_load(&g->nlocal) == 1 && ctx->threads > 1 && (pool = scan_pool(ctx)) != NULL)
             batch = CSQL_BATCH;
         long long r0 = atomic_fetch_add(&g->next, (long long)(batch * l->cap));
         l->npre = l->serve = 0;
-        if (r0 >= def->nrows || atomic_load(&ctx->cancelled)) {
+        if (r0 >= def->nrows) {
             DK(data_chunk_set_size)(output, 0);
             return;
         }

@@ -247,7 +247,7 @@ cqreg_state *cqreg_state_create(ST_int N, ST_int K)
 
     /*
      * Data arrays (y, X) are NOT allocated here.
-     * They will be set up by ctools_data_load in cqreg_main.c:
+     * They will be set up by ctools_data_load in cqreg_regress.c:
      * - state->y points to data->vars[0].data.dbl (view, not owned)
      * - state->X is allocated contiguously and populated from data->vars[1..K-1]
      */

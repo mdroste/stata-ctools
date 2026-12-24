@@ -1,7 +1,7 @@
 /*
  * cimport_impl.h
  *
- * High-performance CSV import for Stata
+ * Delimited text and Excel import for Stata
  * Part of the ctools suite
  *
  * Replaces "import delimited" with a C-accelerated implementation
@@ -17,9 +17,13 @@
  * Main entry point for cimport command.
  *
  * Arguments passed via args string:
- *   "scan filename delimiter [noheader] [verbose]"
- *   "load filename delimiter [noheader] [verbose]"
- *   "writedta filename delimiter output=path [noheader] [verbose]"
+ *   "scan filename delimiter [options]"  - reads the file, reports its columns
+ *   "load filename delimiter [options]"  - stores the scanned values
+ *   "fulldta", "strldta"                 - write them as a .dta file instead
+ *   "blobs", "blobmem", "blob ...",
+ *   "blobfill #", "blobtext # # #"       - text longer than str2045
+ *   "clear"                              - frees the scanned file
+ * cimport_main() lists the options.
  *
  * Returns:
  *   0 on success, Stata error code on failure

@@ -20,6 +20,20 @@ foreach density in fitted kernel(gaussian) {
     if _rc test_fail "cqreg vce(cluster) denmethod(`density'): e(V) as qreg's vce(excluster)" "r(`=_rc')"
     else test_pass "cqreg vce(cluster) denmethod(`density'): e(V) as qreg's vce(excluster)"
 }
+* the bandwidth counts the estimation sample, not the rows outside it (which
+* qreg's vce(excluster) does count): if and keep if agree
+capture noisily {
+    quietly cqreg y x if x>0, vce(cluster cl)
+    matrix actual=e(V)
+    preserve
+    quietly keep if x>0
+    quietly qreg y x, vce(excluster cl)
+    matrix expected=e(V)
+    restore
+    assert mreldif(actual,expected)<1e-7
+}
+if _rc test_fail "cqreg vce(cluster) with if: e(V) as qreg's after keep if" "r(`=_rc')"
+else test_pass "cqreg vce(cluster) with if: e(V) as qreg's after keep if"
 gen double duplicate=x
 gen category=mod(_n,3)
 foreach rhs in "x duplicate" "x i.category" {

@@ -15,15 +15,23 @@ static readstat_error_t readstat_convert_impl(char *dst, size_t dst_len, const c
     } else if (converter) {
         size_t dst_left = dst_len - 1;
         char *dst_end = dst;
-        size_t status = iconv(converter, (readstat_iconv_inbuf_t)&src, &src_len, &dst_end, &dst_left);
-        if (status == (size_t)-1) {
+        while (iconv(converter, (readstat_iconv_inbuf_t)&src, &src_len, &dst_end, &dst_left) == (size_t)-1) {
             if (errno == E2BIG) {
                 return READSTAT_ERROR_CONVERT_LONG_STRING;
-            } else if (errno == EILSEQ) {
-                return READSTAT_ERROR_CONVERT_BAD_STRING;
-            } else if (errno != EINVAL) { /* EINVAL indicates improper truncation; accept it */
+            } else if (errno != EILSEQ && errno != EINVAL) {
                 return READSTAT_ERROR_CONVERT;
             }
+            /* ctools: an invalid or truncated byte becomes U+FFFD in the
+             * UTF-8 output, as in Stata's readers, and conversion goes on */
+            if (src_len == 0)
+                break;
+            if (dst_left < 3)
+                return READSTAT_ERROR_CONVERT_LONG_STRING;
+            memcpy(dst_end, "\xEF\xBF\xBD", 3);
+            dst_end += 3;
+            dst_left -= 3;
+            src++;
+            src_len--;
         }
         dst[dst_len - dst_left - 1] = '\0';
     } else if (src_len + 1 > dst_len) {

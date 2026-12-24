@@ -36,28 +36,20 @@
     #define CTOOLS_HAS_AVX2 1
     #define CTOOLS_HAS_SSE2 1       /* AVX2 implies SSE2 */
     #define CTOOLS_HAS_NEON 0
-    #define CTOOLS_SIMD_WIDTH 4     /* doubles per vector */
-    #define CTOOLS_SIMD_BYTES 32    /* bytes per vector */
 #elif defined(__SSE2__)
     #include <emmintrin.h>
     #define CTOOLS_HAS_AVX2 0
     #define CTOOLS_HAS_SSE2 1
     #define CTOOLS_HAS_NEON 0
-    #define CTOOLS_SIMD_WIDTH 2     /* doubles per vector */
-    #define CTOOLS_SIMD_BYTES 16    /* bytes per vector */
 #elif defined(__aarch64__) || defined(_M_ARM64)
     #include <arm_neon.h>
     #define CTOOLS_HAS_AVX2 0
     #define CTOOLS_HAS_SSE2 0
     #define CTOOLS_HAS_NEON 1
-    #define CTOOLS_SIMD_WIDTH 2     /* doubles per vector */
-    #define CTOOLS_SIMD_BYTES 16    /* bytes per vector */
 #else
     #define CTOOLS_HAS_AVX2 0
     #define CTOOLS_HAS_SSE2 0
     #define CTOOLS_HAS_NEON 0
-    #define CTOOLS_SIMD_WIDTH 1
-    #define CTOOLS_SIMD_BYTES 8
 #endif
 
 /* Minimum elements to use SIMD path (below this, scalar is faster) */
@@ -533,83 +525,6 @@ static inline double ctools_simd_dot_weighted(const double *w,
     }
 
     return sum;
-}
-
-/*
- * ctools_simd_axpy - SIMD-accelerated y += alpha * x
- *
- * Performs y[i] += alpha * x[i] for all i.
- */
-static inline void ctools_simd_axpy(double *y, const double *x,
-                                    double alpha, size_t n)
-{
-    size_t i = 0;
-
-#if CTOOLS_HAS_AVX2
-    if (n >= CTOOLS_SIMD_THRESHOLD) {
-        __m256d valpha = _mm256_set1_pd(alpha);
-
-        for (; i + 8 <= n; i += 8) {
-            __m256d vy0 = _mm256_loadu_pd(&y[i]);
-            __m256d vx0 = _mm256_loadu_pd(&x[i]);
-            __m256d vy1 = _mm256_loadu_pd(&y[i + 4]);
-            __m256d vx1 = _mm256_loadu_pd(&x[i + 4]);
-
-            #ifdef __FMA__
-            vy0 = _mm256_fmadd_pd(valpha, vx0, vy0);
-            vy1 = _mm256_fmadd_pd(valpha, vx1, vy1);
-            #else
-            vy0 = _mm256_add_pd(vy0, _mm256_mul_pd(valpha, vx0));
-            vy1 = _mm256_add_pd(vy1, _mm256_mul_pd(valpha, vx1));
-            #endif
-
-            _mm256_storeu_pd(&y[i], vy0);
-            _mm256_storeu_pd(&y[i + 4], vy1);
-        }
-
-        for (; i + 4 <= n; i += 4) {
-            __m256d vy = _mm256_loadu_pd(&y[i]);
-            __m256d vx = _mm256_loadu_pd(&x[i]);
-
-            #ifdef __FMA__
-            vy = _mm256_fmadd_pd(valpha, vx, vy);
-            #else
-            vy = _mm256_add_pd(vy, _mm256_mul_pd(valpha, vx));
-            #endif
-
-            _mm256_storeu_pd(&y[i], vy);
-        }
-    }
-#elif CTOOLS_HAS_NEON
-    if (n >= 4) {
-        float64x2_t valpha = vdupq_n_f64(alpha);
-
-        for (; i + 4 <= n; i += 4) {
-            float64x2_t vy0 = vld1q_f64(&y[i]);
-            float64x2_t vx0 = vld1q_f64(&x[i]);
-            float64x2_t vy1 = vld1q_f64(&y[i + 2]);
-            float64x2_t vx1 = vld1q_f64(&x[i + 2]);
-
-            vy0 = vfmaq_f64(vy0, valpha, vx0);
-            vy1 = vfmaq_f64(vy1, valpha, vx1);
-
-            vst1q_f64(&y[i], vy0);
-            vst1q_f64(&y[i + 2], vy1);
-        }
-
-        for (; i + 2 <= n; i += 2) {
-            float64x2_t vy = vld1q_f64(&y[i]);
-            float64x2_t vx = vld1q_f64(&x[i]);
-            vy = vfmaq_f64(vy, valpha, vx);
-            vst1q_f64(&y[i], vy);
-        }
-    }
-#endif
-
-    /* Scalar tail */
-    for (; i < n; i++) {
-        y[i] += alpha * x[i];
-    }
 }
 
 /*

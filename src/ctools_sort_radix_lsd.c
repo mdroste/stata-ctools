@@ -46,10 +46,8 @@
     - Aligned memory allocation for better cache/SIMD performance
     - Pre-cached string lengths for string sorting
 
-    Post-Sort Permutation:
-    - After sorting, applies permutation to all variables in parallel
-    - One thread per variable for cache-friendly access pattern
-    - Data becomes physically sorted (sequential access for store phase)
+    The sort computes the order (data->sort_order) only: the variables stay
+    where they are, and the caller applies the permutation.
 */
 
 #include <stdlib.h>

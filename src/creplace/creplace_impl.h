@@ -1,5 +1,23 @@
 #ifndef CREPLACE_IMPL_H
 #define CREPLACE_IMPL_H
 #include "stplugin.h"
+#include "ctools_expr.h"
+
+/* A statement that one loop can evaluate and store row by row (op < 0:
+ * none): one source variable and up to two constants. */
+typedef struct
+{
+    int op, source;
+    double b, c;
+} cr_stream;
+
 ST_retcode creplace_main(const char *args);
+/* The scanner on local 0 = "if exp [in range]", for ctools_mark.c: sets locals
+ * _ctm_if, _ctm_vars, _ctm_literals, _ctm_in1, _ctm_in2 and _ctm_ok (1), or
+ * leaves _ctm_ok alone when Stata must evaluate the condition. */
+ST_retcode creplace_scan_condition(void);
+cr_stream creplace_stream_plan(const ce_parser *p, int root, int target);
+/* Run it for the rows first..last of variable target. */
+int creplace_stream(cr_stream plan, int target, int is_float, int first, int last,
+                    long long *changes, long long *to_missing);
 #endif

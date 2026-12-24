@@ -74,6 +74,36 @@ static int counting_range_ok(double min_val, double max_val)
            max_val - min_val < (double)COUNTING_SORT_MAX_RANGE;
 }
 
+/*
+    The threads a counting pass over nobs rows uses.
+*/
+static int counting_threads(size_t nobs)
+{
+    int num_threads = ctools_get_openmp_threads();
+    if (num_threads > COUNTING_MAX_THREADS) num_threads = COUNTING_MAX_THREADS;
+    if (nobs < COUNTING_PARALLEL_THRESHOLD || num_threads < 2) return 1;
+    if (nobs < (size_t)MIN_OBS_PER_THREAD * (size_t)num_threads) {
+        num_threads = (int)(nobs / MIN_OBS_PER_THREAD);
+        if (num_threads < 2) num_threads = 2;
+    }
+    return num_threads;
+}
+
+/*
+    Whether a counting pass should beat the radix sort. Every thread keeps two
+    arrays of the range (its counts and its offsets), which one thread clears
+    and sums: steps in proportion to range * threads. The radix sort needs
+    about three more passes over the rows, shared by the threads: steps in
+    proportion to nobs / threads. On 1M rows and 12 threads counting wins at
+    100,000 keys, radix at 300,000 and more
+    (benchmarks/sorting.do csort_integer_range).
+*/
+static int counting_range_worth(double min_val, double max_val, size_t nobs)
+{
+    const double range = max_val - min_val + 1, threads = (double)counting_threads(nobs);
+    return range * threads * threads <= 15.0 * (double)nobs;
+}
+
 /* ============================================================================
    Sequential Counting Sort (for small datasets)
    ============================================================================ */
@@ -496,17 +526,9 @@ static stata_retcode counting_sort_by_numeric_var(stata_data *data, int var_idx)
     const double *dbl_data = data->vars[var_idx].data.dbl;
     int num_threads;
 
-    /* Determine thread count */
-    num_threads = ctools_get_openmp_threads();
-    if (num_threads > COUNTING_MAX_THREADS) num_threads = COUNTING_MAX_THREADS;
-
-    if (data->nobs < COUNTING_PARALLEL_THRESHOLD || num_threads < 2) {
+    num_threads = counting_threads(data->nobs);
+    if (num_threads < 2) {
         return counting_sort_numeric_seq(data->sort_order, dbl_data, data->nobs);
-    }
-
-    if (data->nobs < (size_t)MIN_OBS_PER_THREAD * (size_t)num_threads) {
-        num_threads = (int)(data->nobs / MIN_OBS_PER_THREAD);
-        if (num_threads < 2) num_threads = 2;
     }
 
     return counting_sort_numeric_parallel(data->sort_order, dbl_data,
@@ -575,7 +597,8 @@ stata_retcode ctools_sort_counting_order_only(stata_data *data, int *sort_vars, 
                 if (v < min_val) min_val = v;
                 if (v > max_val) max_val = v;
             }
-            if (!counting_range_ok(min_val, max_val)) {
+            if (!counting_range_ok(min_val, max_val) ||
+                !counting_range_worth(min_val, max_val, data->nobs)) {
                 return STATA_ERR_UNSUPPORTED_TYPE;
             }
         }

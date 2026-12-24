@@ -15,36 +15,52 @@ creplace price = price * 1.05 if foreign == 1
 
 ## Syntax
 
-```stata
+```text
 creplace varname = exp [if] [in] [, nopromote]
 ```
 
-The `by:` prefix is allowed. There are no added options; the number of threads
-is the session setting (`ctools, threads(#)`).
+The `by:` prefix is allowed. `nopromote` keeps the storage type of `varname`, as
+in `replace`: values that do not fit are truncated or become missing. There are
+no added options; the number of threads is the session setting
+(`ctools, threads(#)`).
 
 ## What runs in C
 
-`creplace` runs a statement itself when all of these hold:
+`creplace` runs a statement itself when the dataset, and the range of `in`, are
+large enough for C to pay:
 
-- the dataset, and the range of `in`, have at least 500,000 observations
-  (1,000,000 for a `double` target);
-- the target is not one of the variables the data are sorted by;
-- no storage type has to change: a `float` or `double` target, an integer
-  target given a literal constant that fits, or a fixed-width string target
-  given a quoted literal that fits;
-- a numeric expression, and the `if` condition, use only variable names,
-  numbers and missing values, `_n`, `_N`, parentheses, `+ - * /`, `!`,
-  comparisons, `&`, `|`, and `abs()`, `sqrt()`, `floor()`, `ceil()`, `int()`,
-  `sign()`, `missing()`, `min()`, `max()`, `inrange()` and `cond()`.
+| Target | Observations |
+|---|---:|
+| integer types, `str#` | 10,000 |
+| `float`, `double` with a function or an `if` condition | 50,000 |
+| `float`, `double` with plain arithmetic | 150,000 |
+| `float`, `double` with `by:` | 20,000 |
 
-Anything else (other functions, subscripts, `by:`, string expressions, `strL`,
-storage promotion, user scalars) is passed to `replace` unchanged, under the
-caller's version. Those statements are no faster: in development timings they
-ran at 0.8 to 1.1 times the speed of `replace`.
+and the expression and condition use only
+
+- variables (the target may be abbreviated), numbers, missing values, `_n`, `_N`,
+  scalars, and results such as `r(mean)`;
+- arithmetic, comparisons, `&`, `|` and `!`;
+- the [functions of `cgenerate`](cgenerate.md), except random numbers;
+- subscripts such as `x[_n-1]`, also of the target itself after an `if`, and with
+  `by:`;
+- strings, for a `str#` target or in comparisons.
+
+A quotient below about -1.8e308 is missing at once in C, where `replace` carries
+it through the rest of the expression as minus infinity
+(see [`cgenerate`](cgenerate.md#what-runs-in-c)).
+
+`replace` runs everything else, under the caller's version: a result that needs a
+wider storage type, a `strL`, random numbers, time-series operators and other
+functions. Results are those of `replace` to the last bit: `ctools, exact()` does
+not apply. On Linux and Windows a few functions also run in `replace`, because
+Stata's own versions cannot be called there.
 
 ## Examples
 
-```stata
+Replace the variable names in these templates with your own.
+
+```stata template
 creplace income = income * 1.025
 creplace income = sqrt(abs(income)) if !missing(income)
 creplace flag = 0 if eligible == 1
@@ -56,7 +72,7 @@ creplace region = "Other" if category == 4
 The [README benchmark profile](../benchmarks/readme_profile/results.md) times
 five statements that `creplace` runs in C, on the 20-variable datasets at 1M,
 10M and 25M observations. Statements it passes to `replace` are not timed
-there and are no faster.
+there.
 
 | Case | Statement |
 |---|---|
@@ -70,17 +86,6 @@ One statement takes milliseconds at 1M observations, so each of these cases
 times ten identical statements in a row. Afterwards every variable is checked
 against the result of `replace`.
 
-Measured speedups at 1M to 25M observations (Ryzen 9 9950X, StataNow/MP 19.5
-with 4 processors):
-
-| Case | Speedup |
-|---|---:|
-| `replace` | 1.4 to 1.6 |
-| `replace_if` | 2.2 to 3.1 |
-| `replace_float` | 2.0 to 2.3 |
-| `replace_int` | 7.0 to 8.7 |
-| `replace_str` | 8.5 to 18 |
-
 ## How it works
 
 The ado file checks the statement and hands only the target and the referenced
@@ -89,7 +94,8 @@ anything (with the expression engine it shares with
 [`cgenerate`](cgenerate.md)). It evaluates and stores in parallel over separate observations,
 without temporary variables or a copy of the data. Decimal constants are parsed
 by Stata, so they have the same bits as in `replace`. Break is held while the
-values are written.
+values are written. If a write fails, `creplace` stops with an error and some
+observations may already have their new values.
 
 ## Stored results
 

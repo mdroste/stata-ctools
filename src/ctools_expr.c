@@ -402,6 +402,8 @@ static int ce_function(ce_parser *p, const char *name, size_t len)
         if (p->failed || count < 2)
             return ce_fail(p);
         int s = ce_is_str(p, args[0]);
+        if (s && count > 10) /* Stata's limit for strings: r(130) */
+            return ce_fail(p);
         int result = -1;
         for (int i = 1; i < count; i++)
         {
@@ -578,8 +580,22 @@ static int ce_primary(ce_parser *p)
         while (isalnum((unsigned char)*p->p) || *p->p == '_')
             p->p++;
         size_t len = (size_t)(p->p - start);
-        ce_space(p);
-        if (*p->p == '(')
+        /* No blank is skipped here: Stata refuses one between a name and its
+         * ( or [, and so does the parse, which then ends at the bracket. */
+        /* r(mean), e(N), scalar(x): a constant that Stata bound to a scalar */
+        const char *close = p->p == start + len && *p->p == '(' && p->literals
+                                ? strchr(p->p, ')') : NULL;
+        int bound = close ? ce_lookup(p->literals, start, (size_t)(close + 1 - start)) : 0;
+        if (bound)
+        {
+            char scalar[33];
+            double value = 0;
+            if (!ce_word(p->scalars, bound, scalar, sizeof(scalar)) || SF_scal_use(scalar, &value))
+                return ce_fail(p);
+            p->p = close + 1;
+            result = ce_add_node(p, CE_CONST, 0, 0, value);
+        }
+        else if (*p->p == '(')
             result = ce_function(p, start, len);
         else if (len == 2 && start[0] == '_' && (start[1] == 'n' || start[1] == 'N'))
             result = ce_add_node(p, start[1] == 'n' ? CE_ROW : CE_N, 0, 0, 0);
@@ -638,6 +654,8 @@ static int ce_power_operand(ce_parser *p)
         if (++p->depth > p->max_depth)
             return ce_fail(p);
         p->p++;
+        if (c != '-' && *p->p == '-') /* !-x is an error in Stata */
+            return ce_fail(p);
         int child = ce_power_operand(p);
         if (ce_is_str(p, child))
             return ce_fail(p);
@@ -679,6 +697,8 @@ static int ce_unary(ce_parser *p)
         if (++p->depth > p->max_depth)
             return ce_fail(p);
         p->p++;
+        if (c != '-' && *p->p == '-') /* !-x is an error in Stata */
+            return ce_fail(p);
         int child = ce_unary(p);
         if (ce_is_str(p, child))
             return ce_fail(p);
@@ -690,10 +710,10 @@ static int ce_unary(ce_parser *p)
 
 /* Stata's operator.sthlp gives DISTINCT precedence to / and *, - and +,
  * and each comparison. Do not substitute C's usual precedence groups.
- * Low to high: | & == >= <= < > != + - * / unary ^. */
+ * Low to high: | & == >= <= < > != ~= + - * / unary ^. */
 static int ce_expression(ce_parser *p, int level)
 {
-    if (level == 12)
+    if (level == 13)
         return ce_unary(p);
     int left = ce_expression(p, level + 1);
     while (!p->failed)
@@ -724,18 +744,18 @@ static int ce_expression(ce_parser *p, int level)
             op = CE_LT;
         if (level == 6 && s[0] == '>' && s[1] != '=')
             op = CE_GT;
-        if (level == 7 && (s[0] == '!' || s[0] == '~') && s[1] == '=')
+        if (s[1] == '=' && ((level == 7 && s[0] == '!') || (level == 8 && s[0] == '~')))
         {
             op = CE_NE;
             width = 2;
         }
-        if (level == 8 && s[0] == '+')
+        if (level == 9 && s[0] == '+')
             op = CE_ADD;
-        if (level == 9 && s[0] == '-')
+        if (level == 10 && s[0] == '-')
             op = CE_SUB;
-        if (level == 10 && s[0] == '*')
+        if (level == 11 && s[0] == '*')
             op = CE_MUL;
-        if (level == 11 && s[0] == '/')
+        if (level == 12 && s[0] == '/')
             op = CE_DIV;
         if (op < 0)
             break;
@@ -791,6 +811,88 @@ int ce_parse(ce_parser *p, const char *text)
     return root;
 }
 
+int ce_variable(ce_parser *p, int v)
+{
+    int n = ce_add_node(p, SF_var_is_string(v) ? CE_SVAR : CE_VAR, v, 0, 0);
+    return p->failed ? -1 : n;
+}
+
+int ce_known_function(const char *name, size_t len)
+{
+    static const char *const known[] = {
+        "abs", "sqrt", "floor", "ceil", "int", "sign", "exp", "ln", "log", "log10", "logit",
+        "invlogit", "sin", "cos", "atan", "atan2", "sinh", "cosh", "ln1p", "log1p", "ln1m",
+        "log1m", "expm1", "invcloglog", "upper", "strupper", "lower", "strlower", "trim",
+        "strtrim", "ltrim", "strltrim", "rtrim", "strrtrim", "strlen", "length", "missing",
+        "min", "max", "inrange", "cond", "round", "mod", "inlist", "sum", "substr", "strpos"};
+    for (size_t i = 0; i < sizeof(known) / sizeof(*known); i++)
+        if (ce_name_is(name, len, known[i]))
+            return 1;
+    return 0;
+}
+
+int ce_whole_within(const ce_parser *p, int node, double lo, double hi)
+{
+    const ce_node *n = &p->nodes[node];
+    switch (n->op)
+    {
+    case CE_CONST:
+    {
+        double code = (n->value - p->missing) * 0x1p-1011; /* 0 for ., 1 for .a ... 26 for .z */
+        return n->value < p->missing ? n->value >= lo && n->value <= hi && n->value == floor(n->value)
+                                     : code <= 26 && code == floor(code);
+    }
+    case CE_NOT: case CE_EQ: case CE_NE: case CE_LT: case CE_LE: case CE_GT: case CE_GE:
+    case CE_AND: case CE_OR: case CE_MISSING: case CE_INRANGE: case CE_SEQ: case CE_SNE:
+    case CE_SLT: case CE_SLE: case CE_SGT: case CE_SGE: case CE_SMISSING:
+        return 1; /* 0 or 1 */
+    case CE_STRLEN: case CE_STRPOS:
+        return hi >= CE_STR_MAX;
+    case CE_SIGN: /* sign(x) of a finite value beyond missing is missing */
+        return 1;
+    case CE_MIN: case CE_MAX:
+        return ce_whole_within(p, n->a, lo, hi) && ce_whole_within(p, n->b, lo, hi);
+    case CE_COND:
+        return ce_whole_within(p, n->b, lo, hi) && ce_whole_within(p, n->c, lo, hi) &&
+               (n->d < 0 || ce_whole_within(p, n->d, lo, hi));
+    default:
+        return 0;
+    }
+}
+
+int ce_string_bound(const ce_parser *p, int node)
+{
+    const ce_node *n = &p->nodes[node];
+    int a, b;
+    switch (n->op)
+    {
+    case CE_SCONST:
+        return n->len;
+    case CE_SVAR: case CE_SLAG:
+        return p->strw && p->strw[n->a - 1] > 0 ? p->strw[n->a - 1] : CE_STR_MAX + 1;
+    case CE_SCAT:
+        a = ce_string_bound(p, n->a);
+        b = ce_string_bound(p, n->b);
+        return a + b;
+    case CE_SUBSTR:
+        a = ce_string_bound(p, n->a);
+        if (p->nodes[n->c].op == CE_CONST && p->nodes[n->c].value < a)
+            a = p->nodes[n->c].value > 0 ? (int)p->nodes[n->c].value : 0;
+        return a;
+    case CE_UPPER: case CE_LOWER: case CE_TRIM: case CE_LTRIM: case CE_RTRIM:
+        return ce_string_bound(p, n->a);
+    case CE_SCOND:
+        a = ce_string_bound(p, n->b);
+        b = ce_string_bound(p, n->c);
+        a = a > b ? a : b;
+        if (n->d >= 0 && (b = ce_string_bound(p, n->d)) > a)
+            a = b;
+        return a;
+    default:
+        return CE_STR_MAX + 1;
+    }
+}
+
 void ce_mark_needed(const ce_parser *p, int root, unsigned char *need, int stop_at_sum)
 {
     if (root < 0 || need[root])
@@ -819,6 +921,14 @@ void ce_mark_needed(const ce_parser *p, int root, unsigned char *need, int stop_
         if (n->d >= 0)
             ce_mark_needed(p, n->d, need, stop_at_sum);
     }
+}
+
+int ce_exact_available(const ce_parser *p, const unsigned char *need)
+{
+    for (int k = 0; k < p->count; k++)
+        if (need[k] && !ce_libm(ce_op_libm(p->nodes[k].op)))
+            return 0;
+    return 1;
 }
 
 /* ---- scratch ------------------------------------------------------------ */
@@ -965,11 +1075,21 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
     const double missing = p->missing;
     const int count = r->count;
     const int *rows = r->rows;
+    int timed = -1; /* the kind of work since the last lap */
     for (int node = 0; node < p->count; node++)
     {
         if (need && !need[node])
             continue;
         const ce_node *n = &p->nodes[node];
+        /* (constants, _n and _N count with the work around them) */
+        if (s->clock && n->op != CE_CONST && n->op != CE_ROW && n->op != CE_N)
+        {
+            int reads = n->op == CE_VAR || n->op == CE_LAG || n->op == CE_SVAR || n->op == CE_SLAG;
+            int kind = reads ? CE_TIME_LOAD : CE_TIME_EVAL;
+            if (timed >= 0 && timed != kind)
+                ce_lap(s->clock, timed);
+            timed = kind;
+        }
         double *out = ce_slot(s, node);
         const double *a = ce_slot(s, n->a), *b = ce_slot(s, n->b), *c = ce_slot(s, n->c);
 #define CE_MAP(expression)                                                                         \
@@ -1362,12 +1482,16 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
         case CE_STRPOS:
         {
             /* strpos(s1, s2): first byte position of s2 in s1, 0 if absent;
-             * an empty s2 is found at 1 in a nonempty s1. */
+             * an empty s2 is found at 1 in a nonempty s1 and nothing is found
+             * in an empty s1. The bytes of an empty value are not its own, so
+             * the search must not read them. */
             const ce_str *sa = ce_sslot(s, n->a), *sb = ce_sslot(s, n->b);
             for (int i = 0; i < count; i++)
             {
                 int pos = 0;
-                if (sa[i].len && !sb[i].len)
+                if (!sa[i].len)
+                    pos = 0;
+                else if (!sb[i].len)
                     pos = 1;
                 else if (sb[i].len <= sa[i].len)
                     for (int k = 0; k + sb[i].len <= sa[i].len; k++)
@@ -1386,5 +1510,6 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
         }
 #undef CE_MAP
     }
+    ce_lap(s->clock, timed < 0 ? CE_TIME_EVAL : timed);
     return 0;
 }

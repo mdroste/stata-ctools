@@ -17,7 +17,6 @@ int ppml_qrsolve(const double *X, const double *y, const double *w, int N, int K
                  double *resid);
 int ppml_joint_slope(const HDFE_State *S, int g);
 void ppml_project(HDFE_State *S, double *y, int g);
-void ppml_transform(HDFE_State *S, const double *y, double *ans);
 HDFE_SolveResult ppml_reference_partial(HDFE_State *S, double *data, int N, int K, int threads);
 double ppml_norm(const double *x, int n);
 void ppml_fe_multiply(HDFE_State *S, const int *offset, const double *x, double *out,
@@ -99,7 +98,7 @@ void ppml_update_fe_weights(HDFE_State *S, const ST_double *irls_w, ST_int N);
  * every factor's weighted level counts (and slope centers) */
 void ppml_update_fe_counts(HDFE_State *S, const ST_double *irls_w, ST_int N);
 
-/* One IRLS update in three passes over the rows (cppmlhdfe_moments.c).
+/* One IRLS update in two passes over the rows (cppmlhdfe_moments.c).
  *
  * ppml_irls_step_eta: eta_new = X_part * beta + (z - z_part), the step's
  * linear predictor without the offset; X_part (N x K) and z_part are the
@@ -148,27 +147,10 @@ ST_retcode ppml_irls_step_weights(const ST_double *mu, const ST_double *w_user,
 /* ppmlhdfe floors the IRLS mean at Mata's epsilon(100), the spacing of
    doubles at 100 (2^-46), and has no upper bound. */
 #define PPML_MU_FLOOR 1.4210854715202004e-14
-/* Deviance and log likelihood from the linear predictor eta (+ offset)
-   itself, mu = exp(eta + offset) without the IRLS floor; offset may be
-   NULL and log_scale undoes a response scaling. */
+/* Deviance from the linear predictor eta (+ offset) itself,
+   mu = exp(eta + offset) without the IRLS floor; offset may be NULL. */
 ST_double ppml_compute_deviance(const ST_double *y, const ST_double *eta, const ST_double *offset,
                                 const ST_double *w_user, ST_int N);
-ST_double ppml_compute_loglik(const ST_double *y, const ST_double *eta, const ST_double *offset,
-                              ST_double log_scale, const ST_double *w_user, ST_int N);
-/* ppml_compute_loglik for eta and for the constant eta0 (no offset or
- * scale) in one pass: the same two results as two calls */
-void ppml_compute_loglik_pair(const ST_double *y, const ST_double *eta, const ST_double *offset,
-                              ST_double log_scale, const ST_double *w_user, ST_double eta0, ST_int N,
-                              ST_double *ll, ST_double *ll0);
-/* ppml_compute_loglik_pair for the outcomes y[i] * y_scale, formed row by
- * row: the two numbers that call returns once y has been multiplied by
- * y_scale in place. Every row adds the terms it adds there; what depends on
- * the outcome alone is evaluated once per distinct value in a block of rows
- * instead of once per row. */
-void ppml_compute_loglik_pair_scaled(const ST_double *y, ST_double y_scale, const ST_double *eta,
-                                     const ST_double *offset, ST_double log_scale,
-                                     const ST_double *w_user, ST_double eta0, ST_int N,
-                                     ST_double *ll, ST_double *ll0);
 /* The saturated log likelihood sum(w (y log y - y - lngamma(y + 1))) of the
  * outcomes y[i] * y_scale and, in the same pass, the null model's log
  * likelihood at eta0. ll at the fit is then saturated less half the raw

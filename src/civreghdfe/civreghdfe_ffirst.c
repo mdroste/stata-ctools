@@ -43,14 +43,16 @@
    computes the p-values from the stored statistics and dof. */
 
 /* q = b' A^-1 b for symmetric A (n x n) by Cholesky, as ivreg2's
-   cholsolve(): NaN (missing) when A is not positive definite */
-static ST_double civ_quad(const ST_double *A, ST_int n, const ST_double *b)
+   cholsolve(): NaN (missing) when A is not positive definite. Returns 0, or
+   920 when memory runs out. */
+static ST_retcode civ_quad(const ST_double *A, ST_int n, const ST_double *b, ST_double *out)
 {
-    if (n <= 0) return NAN;
+    *out = NAN;
+    if (n <= 0) return 0;
     ST_double *L = (ST_double *)malloc((size_t)n * n * sizeof(ST_double));
     ST_double *x = (ST_double *)malloc((size_t)n * sizeof(ST_double));
-    ST_double q = NAN;
-    if (L && x) {
+    ST_retcode rc = (L && x) ? 0 : 920;
+    if (!rc) {
         memcpy(L, A, (size_t)n * n * sizeof(ST_double));
         if (ctools_cholesky(L, n) == 0) {
             /* L is lower triangular, row-major in the ctools convention:
@@ -60,12 +62,13 @@ static ST_double civ_quad(const ST_double *A, ST_int n, const ST_double *b)
                 for (ST_int j = 0; j < i; j++) s -= L[i * n + j] * x[j];
                 x[i] = s / L[i * n + i];
             }
-            q = 0.0;
+            ST_double q = 0.0;
             for (ST_int i = 0; i < n; i++) q += x[i] * x[i];
+            if (isfinite(q)) *out = q;
         }
     }
     free(L); free(x);
-    return isfinite(q) ? q : NAN;
+    return rc;
 }
 
 /* M[ex, ex] block of f * Zi S Zi (all L x L), ex = rows K2..L-1; out is L1 x L1 */
@@ -219,7 +222,8 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
         for (ST_int b = 0; b < L1; b++)
             for (ST_int a = 0; a < L1; a++)
                 T[(size_t)b * L1 + a] = Vr[(size_t)(K2 + b) * D + (K2 + a)];
-        ST_double arw = civ_quad(T, L1, Rb);
+        ST_double arw;
+        if ((rc = civ_quad(T, L1, Rb, &arw))) goto done;
         ST_double arf, ardf2;
         if (!dof->cluster) {
             ardf2 = Ne - dof->dofminus - dof->L_dof - dof->sdofminus;
@@ -272,7 +276,8 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
         if (civ_omega_build(om, e1, 1, Z, L, S1) != 0) { rc = 920; goto done; }
         for (size_t j = 0; j < (size_t)L * L; j++) S1[j] *= f;
         ctools_matmul_atdb(Z, e1, w, N, L, 1, zv);
-        ST_double ss = civ_quad(S1, L, zv);
+        ST_double ss;
+        if ((rc = civ_quad(S1, L, zv, &ss))) goto done;
         if ((rc = ctools_scal_save("__civreghdfe_sstat", isfinite(ss) ? ss : SV_missval)) ||
             (rc = ctools_scal_save("__civreghdfe_sstatdf", (ST_double)L1)))
             goto done;
@@ -333,14 +338,15 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
         for (ST_int b = 0; b < L1; b++)
             for (ST_int a = 0; a < L1; a++)
                 T[(size_t)b * L1 + a] = sig * Zi[(size_t)(K2 + b) * L + (K2 + a)];
-        ST_double wald = civ_quad(T, L1, Rb);
+        ST_double wald;
+        if ((rc = civ_quad(T, L1, Rb, &wald))) goto done;
         ST_double pr2 = (wald / Nd) / (1.0 + wald / Nd);
         if (dof->robust) {
             ST_int off = (i + 1) * L;
             for (ST_int b = 0; b < L1; b++)
                 for (ST_int a = 0; a < L1; a++)
                     T[(size_t)b * L1 + a] = Vr[(size_t)(off + K2 + b) * D + (off + K2 + a)];
-            wald = civ_quad(T, L1, Rb);
+            if ((rc = civ_quad(T, L1, Rb, &wald))) goto done;
         }
         ST_double F, df_r;
         civ_fstat(dof, wald, L1, &F, &df_r);
@@ -399,7 +405,8 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
                 for (ST_int b = 0; b < L1; b++)
                     for (ST_int a = 0; a < L1; a++)
                         T[(size_t)b * L1 + a] = s2 * Zi[(size_t)(K2 + b) * L + (K2 + a)];
-                ST_double wd = civ_quad(T, L1, b2);
+                ST_double wd;
+                if ((rc = civ_quad(T, L1, b2, &wd))) { free(bi_all); goto done; }
                 stat[which][0] = wd;
                 stat[which][1] = (wd / Nd) / (1.0 + wd / Nd);
                 stat[which][2] = wd;
@@ -409,8 +416,9 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
                     ST_double *Vb = (ST_double *)calloc((size_t)L1 * L1, sizeof(ST_double));
                     if (!Tt || !Vb) { free(Tt); free(Vb); free(bi_all); rc = 920; goto done; }
                     civ_excl_sandwich(Zi, S1, L, K2, f, Tt, Vb);
-                    stat[which][2] = civ_quad(Vb, L1, b2);
+                    rc = civ_quad(Vb, L1, b2, &stat[which][2]);
                     free(Tt); free(Vb);
+                    if (rc) { free(bi_all); goto done; }
                 }
             }
             free(bi_all);

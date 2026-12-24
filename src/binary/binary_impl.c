@@ -12,14 +12,17 @@
  *      variables of i.f indicators), then the offset, the cluster variable
  *      and the weight, selected by the sample marker. With plain inputs the
  *      ado leaves the missing values to this load (__cbinary_screen): their
- *      rows are dropped and marked 0 (hdfe_screen_missing).
+ *      rows are dropped and marked 0 (hdfe_screen_missing). With i.f terms
+ *      (__cbinary_levelcheck) their levels must all remain, or the ado
+ *      builds the terms again on the marker (BIN_ST_LEVELS).
  *   2. The outcome must vary (r(2000) otherwise, as _rmcoll).
  *   3. Unless asis, the perfect-prediction screen of _rmcoll's logit option
  *      (bin_screen): the rows a rule predicts are dropped and marked 0, the
  *      term omitted; a term that separates the outcomes ends the fit with
  *      r(2000).
- *   4. Collinearity as _rmcoll judges it (bin_collinear), on the remaining
- *      terms and rows.
+ *   4. Collinearity as _rmcoll judges it (bin_collinear_moments), on the
+ *      remaining terms and rows; its sums also give the means and the
+ *      evaluation at the start (bin_start).
  *   5. ml's Newton-Raphson from the constant-only start (bin_newton).
  *   6. The covariance: the inverse of the negative Hessian (oim), of the
  *      scores' outer products (opg), or the sandwich of the scores (robust,
@@ -59,8 +62,6 @@
 #include <omp.h>
 #endif
 
-/* Indicator terms (i.f) at least, for the structured design */
-#define BIN_STRUCT_MIN 3
 /* fitstart overlaps the computation with Stata's e(sample) pass only from
  * this many loaded row-terms (N K): below it the thread, the second call
  * and the repost cost more than the computation they hide */
@@ -91,11 +92,12 @@ enum
 enum
 {
     BIN_ST_OK = 0,
-    BIN_ST_NOOBS = 1,     /* r(2000) no observations */
-    BIN_ST_NOVARY = 2,    /* r(2000) outcome does not vary */
-    BIN_ST_SEPARATE = 3,  /* r(2000) a term separates the outcomes (last rule) */
-    BIN_ST_FALLBACK = 4,  /* the fit is left to Stata (__cbinary_why) */
-    BIN_ST_ONEOBS = 5     /* r(2001) a single observation */
+    BIN_ST_NOOBS = 1,    /* r(2000) no observations */
+    BIN_ST_NOVARY = 2,   /* r(2000) outcome does not vary */
+    BIN_ST_SEPARATE = 3, /* r(2000) a term separates the outcomes (last rule) */
+    BIN_ST_FALLBACK = 4, /* the fit is left to Stata (__cbinary_why) */
+    BIN_ST_ONEOBS = 5,   /* r(2001) a single observation */
+    BIN_ST_LEVELS = 6    /* a level of an i.f term has no row left: build the terms again */
 };
 
 /* __cbinary_why for BIN_ST_FALLBACK */
@@ -110,10 +112,10 @@ enum
 
 typedef struct
 {
-    ST_int K;         /* terms (base placeholders included) */
-    ST_int nsrc;      /* source variables, first in the plugin varlist */
-    ST_int *src;      /* K: source variable of each term (0-based) */
-    ST_double *level; /* K: the level a term indicates, or -1 */
+    ST_int K;            /* terms (base placeholders included) */
+    ST_int nsrc;         /* source variables, first in the plugin varlist */
+    ST_int *src;         /* K: source variable of each term (0-based) */
+    ST_double *level;    /* K: the level a term indicates, or -1 */
     unsigned char *base; /* K: base placeholder (screened, never estimated) */
     int link;
     int cons;
@@ -122,7 +124,8 @@ typedef struct
     int offset;
     int cluster;
     int asis;
-    int screen;
+    int screen;     /* rows with a missing value are left to the load */
+    int levelcheck; /* with screen: the i.f levels were found before it, check they remain */
     int verbose;
     bin_nr_opts nr;
 } bin_input;
@@ -136,8 +139,9 @@ typedef struct
     ST_double *y;  /* N: 1 success, 0 failure */
     ST_double **x; /* K: each term's column on the final sample (loaded, or compacted copies) */
     ST_double *off, *w, *cl;
-    int owns_cols; /* x, off, w, cl are copies (rows dropped by rules) */
+    int owns_cols;          /* x, off, w, cl are copies (rows dropped by rules) */
     unsigned char *omit_pp; /* K: omitted by a rule */
+    unsigned char *no_rows; /* K: a base level (ib#.) that no observation has */
     bin_rule *rules;
     ST_int nrules;
     int status;
@@ -150,7 +154,7 @@ typedef struct
     unsigned char *omit_coll;
     ST_double *mns;
     ST_double b0;
-    ST_int p, rank, N_clust;
+    ST_int p, N_clust;
     ST_double *b, *V, *Vmb, *grad; /* in e(b)'s layout: T + cons */
     bin_nr_result nr;
     ST_double *lls; /* the iteration log: iterations 0..nlls-1 */
@@ -202,6 +206,7 @@ static ST_retcode bin_read_input(bin_input *in, int link)
     BIN_READ(cluster, "__cbinary_cluster");
     BIN_READ(asis, "__cbinary_asis");
     BIN_READ(screen, "__cbinary_screen");
+    BIN_READ(levelcheck, "__cbinary_levelcheck");
     BIN_READ(verbose, "__cbinary_verbose");
     BIN_READ(nr.maxiter, "__cbinary_iterate");
     BIN_READ(nr.use_nrtol, "__cbinary_use_nrtol");
@@ -257,7 +262,7 @@ static void bin_job_free(bin_job *j)
     const size_t bytes = j->fd.data.nobs * j->fd.data.nvars * sizeof(ST_double);
     if (j->owns_cols)
     {
-        for (ST_int k = 0; k < j->in.K; k++)
+        for (ST_int k = 0; j->x && k < j->in.K; k++)
         {
             /* a term's copy is shared by the terms of the same source */
             ST_int first = k;
@@ -282,6 +287,7 @@ static void bin_job_free(bin_job *j)
     free(j->x);
     free(j->var_idx);
     free(j->omit_pp);
+    free(j->no_rows);
     free(j->rules);
     free(j->omit_coll);
     free(j->mns);
@@ -325,6 +331,12 @@ static ST_retcode bin_load(bin_job *j, int link)
                                          CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_MARKER);
     if (lrc != STATA_OK)
         return ctools_stata_rc(lrc);
+    if (j->fd.data.nobs == 0)
+    {
+        /* the load has no columns (data.vars is NULL) for a dataset without rows */
+        j->status = BIN_ST_NOOBS;
+        return 0;
+    }
     for (ST_int c = 0; c < nload; c++)
         if (j->fd.data.vars[c].type != STATA_TYPE_DOUBLE)
         {
@@ -355,9 +367,29 @@ static ST_retcode bin_load(bin_job *j, int link)
     j->y = (ST_double *)malloc((size_t)N * sizeof(ST_double));
     j->x = (ST_double **)calloc((size_t)(K > 0 ? K : 1), sizeof(ST_double *));
     j->omit_pp = (unsigned char *)calloc((size_t)(K > 0 ? K : 1), 1);
+    j->no_rows = (unsigned char *)calloc((size_t)(K > 0 ? K : 1), 1);
     j->rules = (bin_rule *)calloc((size_t)(K > 0 ? K : 1), sizeof(bin_rule));
-    if (!j->y || !j->x || !j->omit_pp || !j->rules)
+    if (!j->y || !j->x || !j->omit_pp || !j->no_rows || !j->rules)
         return 920;
+    for (ST_int k = 0; k < K; k++)
+        j->x[k] = j->fd.data.vars[in->src[k]].data.dbl;
+    if (in->levelcheck)
+    {
+        /* logit marks out the missing values before it lists the levels */
+        const int present = creg_levels_present((const ST_double *const *)j->x, in->level, K, N);
+        if (present < 0)
+            return 920;
+        if (!present)
+        {
+            j->status = BIN_ST_LEVELS;
+            return 0;
+        }
+    }
+    else
+        for (ST_int k = 0; k < K; k++)
+            if (in->base[k])
+                j->no_rows[k] = creg_levels_present((const ST_double *const *)&j->x[k],
+                                                    &in->level[k], 1, N) == 0;
     ST_int c1 = 0;
     {
         ST_int i;
@@ -374,9 +406,6 @@ static ST_retcode bin_load(bin_job *j, int link)
         j->status = BIN_ST_NOVARY;
         return 0;
     }
-    for (ST_int k = 0; k < K; k++)
-        j->x[k] = j->fd.data.vars[in->src[k]].data.dbl;
-
     /* 3. The perfect-prediction screen */
     if (!in->asis && K > 0)
     {
@@ -428,7 +457,7 @@ static ST_retcode bin_load(bin_job *j, int link)
 #define BIN_COMPACT(dst, srcp)                                                                     \
     do                                                                                             \
     {                                                                                              \
-        dst = (ST_double *)malloc((size_t)(kept > 0 ? kept : 1) * sizeof(ST_double));               \
+        dst = (ST_double *)malloc((size_t)(kept > 0 ? kept : 1) * sizeof(ST_double));              \
         if (!dst)                                                                                  \
             rc = 920;                                                                              \
         else                                                                                       \
@@ -475,7 +504,13 @@ static ST_retcode bin_load(bin_job *j, int link)
             cl = clc;
             w = wc;
             if (rc)
+            {
+                /* the copies made so far are bin_job_free's */
+                j->off = off;
+                j->cl = cl;
+                j->w = w;
                 return rc;
+            }
             N = kept;
         }
         else
@@ -529,62 +564,6 @@ static ST_retcode bin_cluster_ids(const ST_double *v, ST_int N, ST_int *ids, ST_
     return 0;
 }
 
-/* V = A M A * scale (p x p, long double accumulation) */
-static void bin_sandwich(const ST_double *A, const ST_double *M, ST_int p, ST_double scale,
-                         ST_double *V)
-{
-    long double *T = (long double *)malloc((size_t)p * p * sizeof(long double));
-    if (!T)
-    {
-        /* the same products without the temporary's precision */
-        for (ST_int i = 0; i < p; i++)
-            for (ST_int jj = 0; jj < p; jj++)
-            {
-                long double s = 0.0L;
-                for (ST_int k = 0; k < p; k++)
-                    for (ST_int l = 0; l < p; l++)
-                        s += (long double)A[(size_t)k * p + i] * M[(size_t)l * p + k] *
-                             A[(size_t)jj * p + l];
-                V[(size_t)jj * p + i] = (ST_double)(s * scale);
-            }
-        return;
-    }
-    for (ST_int jj = 0; jj < p; jj++)
-        for (ST_int i = 0; i < p; i++)
-        {
-            long double s = 0.0L;
-            for (ST_int k = 0; k < p; k++)
-                s += (long double)A[(size_t)k * p + i] * M[(size_t)jj * p + k];
-            T[(size_t)jj * p + i] = s;
-        }
-    for (ST_int jj = 0; jj < p; jj++)
-        for (ST_int i = jj; i < p; i++)
-        {
-            long double s = 0.0L;
-            for (ST_int k = 0; k < p; k++)
-                s += T[(size_t)k * p + i] * (long double)A[(size_t)jj * p + k];
-            const ST_double v = (ST_double)(s * scale);
-            V[(size_t)jj * p + i] = v;
-            V[(size_t)i * p + jj] = v;
-        }
-    free(T);
-}
-
-/* The rank of a symmetric p x p V as invsym() counts it */
-static ST_int bin_rank(const ST_double *V, ST_int p)
-{
-    if (p <= 0)
-        return 0;
-    ST_double *inv = (ST_double *)malloc((size_t)p * p * sizeof(ST_double));
-    if (!inv)
-        return p;
-    ST_int rank = p;
-    if (ctools_invsym_ordered(V, p, inv, &rank) != 0)
-        rank = p;
-    free(inv);
-    return rank;
-}
-
 /* Steps 4-6: collinearity, the iteration and the covariance; memory the
  * load filled only */
 static ST_retcode bin_compute(bin_job *j)
@@ -614,23 +593,23 @@ static ST_retcode bin_compute(bin_job *j)
     bin_terms t = {K, (const ST_double *const *)j->x, in->level};
     bin_model m;
     memset(&m, 0, sizeof(m));
+    bin_moments mom;
+    memset(&mom, 0, sizeof(mom));
+    bin_nr_opts nr = in->nr;
+    bin_point start;
     if (!j->omit_coll || !j->mns || !j->b || !j->V || !j->Vmb || !j->grad || !skip || !keep)
     {
         rc = 920;
         goto done;
     }
 
-    /* 4. Collinearity of the terms that are neither base nor omitted */
+    /* 4. Collinearity of the terms that are neither base nor omitted, and
+     * their means (e(mns) leaves the others at 0) */
     for (ST_int k = 0; k < K; k++)
         skip[k] = in->base[k] || j->omit_pp[k];
-    if ((rc = bin_collinear(&t, skip, j->w, N, in->cons, j->omit_coll, &gray)))
+    if ((rc = bin_collinear_moments(&t, skip, j->y, j->w, N, in->cons, j->omit_coll, &gray, j->mns,
+                                    &mom)))
         goto done;
-    if ((rc = bin_means(&t, j->w, N, j->mns)))
-        goto done;
-    /* e(mns) leaves the base placeholders and the terms a rule omitted at 0 */
-    for (ST_int k = 0; k < K; k++)
-        if (in->base[k] || j->omit_pp[k])
-            j->mns[k] = 0.0;
     j->t_coll = ctools_timer_seconds() - tm;
     tm = ctools_timer_seconds();
     if (gray)
@@ -768,7 +747,15 @@ static ST_retcode bin_compute(bin_job *j)
     j->nr.lls = j->lls;
     j->nr.backed = j->backed;
     j->nr.lls_cap = j->nlls;
-    if ((rc = bin_newton(&m, beta, &in->nr, g, A, &j->nr)))
+    /* the evaluation at the start, from the collinearity check's sums */
+    {
+        int have = 0;
+        if ((rc = bin_start(&m, &mom, keep, beta, g, A, &start, &have)))
+            goto done;
+        nr.start = have ? &start : NULL;
+    }
+    bin_moments_free(&mom);
+    if ((rc = bin_newton(&m, beta, &nr, g, A, &j->nr)))
         goto done;
     j->t_iter = ctools_timer_seconds() - tm;
     tm = ctools_timer_seconds();
@@ -787,7 +774,9 @@ static ST_retcode bin_compute(bin_job *j)
         goto done;
     }
 
-    /* 6. Scores, the completely determined counts and the covariance */
+    /* 6. The covariance, and before it the scores it needs and the
+     * completely determined counts (zero when the last evaluation saw no
+     * such row) */
     u = (ST_double *)malloc((size_t)(N > 0 ? N : 1) * sizeof(ST_double));
     Vk = (ST_double *)calloc((size_t)p * p, sizeof(ST_double));
     if (!u || !Vk)
@@ -795,8 +784,9 @@ static ST_retcode bin_compute(bin_job *j)
         rc = 920;
         goto done;
     }
-    if ((rc = bin_scores(&m, beta, u, &j->N_cdf, &j->N_cds, in->wtype == BIN_W_FW)))
-        goto done;
+    if (in->vce != BIN_VCE_OIM || bin_any_determined(&m, &j->nr.z))
+        if ((rc = bin_scores(&m, beta, u, &j->N_cdf, &j->N_cds, in->wtype == BIN_W_FW)))
+            goto done;
     memcpy(Vk, Ainv, (size_t)p * p * sizeof(ST_double));
     if (in->vce != BIN_VCE_OIM)
     {
@@ -892,26 +882,18 @@ static ST_retcode bin_compute(bin_job *j)
                 rc = 920;
                 goto done;
             }
-            ST_int jj;
-#pragma omp parallel for schedule(dynamic, 1) if ((double)G * p * p > 400000.0)
-            for (jj = 0; jj < p; jj++)
-                for (ST_int k = jj; k < p; k++)
-                {
-                    long double s = 0.0L;
-                    const ST_double *a = S + (size_t)jj * G, *bcol = S + (size_t)k * G;
-                    for (ST_int gg = 0; gg < G; gg++)
-                        s += (long double)a[gg] * bcol[gg];
-                    M[(size_t)jj * p + k] = (ST_double)s;
-                    M[(size_t)k * p + jj] = (ST_double)s;
-                }
+            rc = bin_cross(S, G, p, M);
             free(S);
+            if (rc)
+                goto done;
             if (G < 2)
             {
                 j->status = BIN_ST_FALLBACK;
                 j->why = BIN_WHY_VCE;
                 goto done;
             }
-            bin_sandwich(Ainv, M, p, (ST_double)G / (G - 1.0), Vk);
+            if ((rc = bin_sandwich(Ainv, M, p, (ST_double)G / (G - 1.0), Vk)))
+                goto done;
         }
         else
         {
@@ -953,11 +935,11 @@ static ST_retcode bin_compute(bin_job *j)
                     j->why = BIN_WHY_VCE;
                     goto done;
                 }
-                bin_sandwich(Ainv, M, p, n / (n - 1.0), Vk);
+                if ((rc = bin_sandwich(Ainv, M, p, n / (n - 1.0), Vk)))
+                    goto done;
             }
         }
     }
-    j->rank = in->vce == BIN_VCE_OIM ? p : bin_rank(Vk, p);
 
     /* the results in e(b)'s layout: the terms, then the constant */
     {
@@ -1004,6 +986,7 @@ done:
     free(M);
     free(Vk);
     free(cid);
+    bin_moments_free(&mom);
     return rc;
 }
 
@@ -1057,15 +1040,18 @@ static ST_retcode bin_save(bin_job *j)
     BIN_SAVE("ll", j->nr.ll);
     BIN_SAVE("ic", (ST_double)j->nr.ic);
     BIN_SAVE("converged", (ST_double)j->nr.converged);
-    BIN_SAVE("rank", (ST_double)j->rank);
     BIN_SAVE("N_clust", (ST_double)j->N_clust);
     BIN_SAVE("N_cdf", j->N_cdf);
     BIN_SAVE("N_cds", j->N_cds);
     BIN_SAVE("p", (ST_double)j->p);
-    /* flags: 0 estimated, 1 base, 2 omitted by collinearity, 3 by a rule */
+    /* flags: 0 estimated, 1 base, 2 omitted by collinearity, 3 by a rule, 4 a
+     * base without observations */
     for (ST_int k = 0; k < K && !rc; k++)
     {
-        const ST_double f = in->base[k] ? 1.0 : j->omit_pp[k] ? 3.0 : j->omit_coll[k] ? 2.0 : 0.0;
+        const ST_double f = in->base[k]       ? (j->no_rows[k] ? 4.0 : 1.0)
+                            : j->omit_pp[k]   ? 3.0
+                            : j->omit_coll[k] ? 2.0
+                                              : 0.0;
         rc = ctools_mat_store("__cbinary_flags", 1, k + 1, f);
         if (!rc)
             rc = ctools_mat_store("__cbinary_mns", 1, k + 1, j->mns[k]);

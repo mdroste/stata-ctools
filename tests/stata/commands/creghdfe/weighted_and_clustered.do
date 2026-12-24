@@ -100,5 +100,27 @@ capture noisily {
 }
 if _rc test_fail "LA-01 compensated weighted cross products" "r(`=_rc')"
 else test_pass "LA-01 compensated weighted cross products"
+* RHD-02: with weights too, the negative eigenvalues of a multi-way
+* clustered e(V) are clipped in reghdfe's units (regressors divided by their
+* unweighted standard deviations)
+sysuse auto, clear
+set seed 24
+gen c1 = ceil(6*runiform())
+gen c2 = ceil(5*runiform())
+gen w = ceil(4*runiform())
+foreach wtype in fw aw pw {
+    capture noisily {
+        quietly reghdfe price weight mpg turn trunk [`wtype'=w], absorb(foreign) vce(cluster c1 c2)
+        matrix ref = e(V)
+        matrix ref = ref[1..4,1..4]
+        quietly creghdfe price weight mpg turn trunk [`wtype'=w], absorb(foreign) vce(cluster c1 c2)
+        matrix got = e(V)
+        matrix got = got[1..4,1..4]
+        assert mreldif(got, ref) < 1e-7
+        assert reldif(got[1,1], ref[1,1]) < 1e-7 & reldif(got[4,4], ref[4,4]) < 1e-7
+    }
+    if _rc test_fail "RHD-02 weighted multi-way clusters `wtype'" "r(`=_rc')"
+    else test_pass "RHD-02 weighted multi-way clusters `wtype'"
+}
 print_summary "OLS numerical conventions"
 global CTOOLS_TEST_COMPLETE "checks"

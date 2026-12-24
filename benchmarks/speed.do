@@ -6,8 +6,6 @@ if "`__workload'" == "" {
 
 if "`__workload'" == "speed" {
 /*******************************************************************************
- * benchmark_speed.do
- *
  * Speed benchmarks comparing ctools commands vs Stata native equivalents
  * on synthetic data
  * Saves timestamped log to temp/ folder

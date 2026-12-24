@@ -385,7 +385,7 @@ stata_retcode ctools_io_data_store_impl(stata_data *data, int *var_indices, size
 #endif
     /* Row tiles whenever the columns can be tiled: each observation's
      * memory is then written once for all its columns, not once per column.
-     * Measured 2026-11-27 (1M-10M rows, 5-24 columns): numeric columns took
+     * With 1M-10M rows and 5-24 columns, numeric columns took
      * 0.27-0.41 of the column-chunk store's time, with string columns
      * among them 0.43-0.56 (string_bytes is no longer a condition, unless
      * IO_AUTO_TILES is 0: the rule before, for A/B measurements). */

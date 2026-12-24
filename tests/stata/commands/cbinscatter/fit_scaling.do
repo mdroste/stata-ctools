@@ -70,6 +70,31 @@ capture noisily {
 }
 if _rc test_fail "cbinscatter savedata() .do evaluates the cubic fits of two y stably" "r(`=_rc')"
 else test_pass "cbinscatter savedata() .do evaluates the cubic fits of two y stably"
+* set dp comma: the same curves, and the same saved do-file
+capture noisily {
+    foreach dp in period comma {
+        set dp `dp'
+        foreach opts in "linetype(lfit)" "linetype(qfit)" "linetype(cubic) by(group)" "linetype(lfit) rd(100000009.5)" {
+            quietly cbinscatter y xx, `opts' name(fit_scale, replace)
+        }
+        quietly cbinscatter y xx, linetype(cubic) savedata(`"`path'_`dp'"') nograph
+        set dp period
+    }
+    foreach dp in period comma {
+        mata: st_local("text_`dp'", subinstr(invtokens(cat(st_local("path") + "_`dp'.do")'), "_`dp'", ""))
+    }
+    assert strpos(`"`macval(text_period)'"', "function")
+    assert `"`macval(text_period)'"' == `"`macval(text_comma)'"'
+}
+local rc = _rc
+set dp period
+foreach dp in period comma {
+    foreach extension in do csv dta {
+        capture erase `"`path'_`dp'.`extension'"'
+    }
+}
+if `rc' test_fail "cbinscatter fit lines and savedata() under set dp comma" "r(`rc')"
+else test_pass "cbinscatter fit lines and savedata() under set dp comma"
 capture file close input
 capture graph drop fit_scale
 print_summary "cbinscatter_fit_scaling"

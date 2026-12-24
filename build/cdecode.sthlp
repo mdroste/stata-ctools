@@ -19,19 +19,19 @@
 {cmdab:cdecode}
 {varlist}
 {ifin}
-{cmd:,} {{opth gen:erate(newvarlist)} | {opt replace}} [{it:options}]
+{cmd:,} {{opt gen:erate(newvars)} | {opt replace}} [{it:options}]
 
 {synoptset 24 tabbed}{...}
 {synopthdr}
 {synoptline}
 {syntab:Required (one of)}
-{synopt:{opth gen:erate(newvarlist)}}create new string variables with decoded labels{p_end}
+{synopt:{opt gen:erate(newvars)}}names of the new string variables, one per source{p_end}
 {synopt:{opt replace}}replace {it:varlist} with the decoded variables (ctools only){p_end}
 
 {syntab:Options}
 {synopt:{opth maxl:ength(#)}}maximum string length for new variables{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads for the ctools plugin{p_end}
-{synopt:{opt v:erbose}}report how each variable was decoded{p_end}
+{synopt:{opt v:erbose}}display a timing breakdown{p_end}
 {synoptline}
 
 
@@ -80,8 +80,9 @@ variables.
 {dlgtab:Required (one of)}
 
 {phang}
-{opth generate(newvarlist)} creates new string variables containing the decoded
-label text. The number of names must match the number of variables in {it:varlist}.
+{opt generate(newvars)} creates new string variables containing the decoded
+label text, one for each variable in {it:varlist}. Write every name; ranges such
+as {cmd:s1-s2} are not allowed.
 
 {phang}
 {opt replace} specifies that the variables in {it:varlist} should be replaced with their
@@ -105,7 +106,8 @@ By default, the storage type is the one {cmd:decode} chooses, which is
 This option has no effect on variables processed by {cmd:decode}.
 
 {phang}
-{opt verbose} displays a timing breakdown.
+{opt verbose} displays a timing breakdown and how many variables the plugin and
+{cmd:decode} each decoded.
 
 
 {marker examples}{...}

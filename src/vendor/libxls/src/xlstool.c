@@ -56,6 +56,9 @@
 #include "../include/libxls/brdb.h"
 #include "../include/libxls/xls_endian.h"
 #include "../include/libxls/xls_locale.h"
+#include "../include/libxls/xls_alloc.h" /* ctools: */
+
+_Thread_local int xls_alloc_failed; /* ctools: see xls_alloc.h */
 
 extern int xls_debug;
 
@@ -224,11 +227,13 @@ static char* unicode_decode_iconv(const char *s, size_t len, iconv_t ic) {
                         size_t diff = out_ptr - outbuf;
                         outlen += inlenleft;
                         outlenleft += inlenleft;
-                        outbuf = realloc(outbuf, outlen + 1);
-                        if(!outbuf)
+                        char *grown = realloc(outbuf, outlen + 1);
+                        if(!grown)
                         {
+                            free(outbuf), outbuf = NULL;
                             break;
                         }
+                        outbuf = grown;
                         out_ptr = outbuf + diff;
                     }
                     else
@@ -260,6 +265,8 @@ static char *unicode_decode_wcstombs(const char *s, size_t len, xls_locale_t loc
     wchar_t *w = NULL;
 
     w = malloc((len/2+1)*sizeof(wchar_t));
+    if (w == NULL)
+        return NULL;
 
     for(i=0; i<len/2; i++)
     {
@@ -274,6 +281,8 @@ static char *unicode_decode_wcstombs(const char *s, size_t len, xls_locale_t loc
     }
 
     converted = calloc(count+1, sizeof(char));
+    if (converted == NULL)
+        goto cleanup;
     count2 = xls_wcstombs_l(converted, w, count, locale);
     if (count2 <= 0) {
         printf("wcstombs failed (%lu)\n", (unsigned long)len/2);
@@ -299,6 +308,8 @@ static char *transcode_latin1_to_utf8(const char *str, XLSDWORD len)
     }
 	
     char *out = ret = malloc(len+utf8_chars+1);
+    if (ret == NULL)
+        return NULL;
     // UTF-8 encoding inline
     for(i=0; i<len; ++i) {
         XLSBYTE c = str[i];
@@ -325,6 +336,8 @@ char* codepage_decode(const char *s, size_t len, xlsWorkBook *pWB) {
         const char *from_encoding = pWB->is5ver ? encoding_for_codepage(pWB->codepage) : "ISO-8859-1";
         iconv_t converter = iconv_open(pWB->charset, from_encoding);
         if (converter == (iconv_t)-1) {
+            if (errno == ENOMEM)
+                xls_alloc_failed = 1;
             printf("conversion from '%s' to '%s' not available", from_encoding, pWB->charset);
             return NULL;
         }
@@ -333,6 +346,8 @@ char* codepage_decode(const char *s, size_t len, xlsWorkBook *pWB) {
     return unicode_decode_iconv(s, len, pWB->converter);
 #else
     char *ret = malloc(len+1);
+    if (ret == NULL)
+        return NULL;
     memcpy(ret, s, len);
     ret[len] = 0;
     return ret;
@@ -359,6 +374,8 @@ char* unicode_decode(const char *s, size_t len, xlsWorkBook *pWB)
     if (!pWB->utf16_converter) {
         iconv_t converter = iconv_open(pWB->charset, from_enc);
         if (converter == (iconv_t)-1) {
+            if (errno == ENOMEM)
+                xls_alloc_failed = 1;
             printf("conversion from '%s' to '%s' not available\n", from_enc, pWB->charset);
             return NULL;
         }
@@ -676,14 +693,16 @@ char *xls_getfcell(xlsWorkBook* pWB, struct st_cell_data* cell, XLSBYTE *label)
         break;
     case XLS_RECORD_RK:
     case XLS_RECORD_NUMBER:
-        ret = malloc(retlen);
+        if ((ret = malloc(retlen)) == NULL)
+            break;
         snprintf(ret, retlen, "%lf", cell->d);
 		break;
 		//		if( RK || MULRK || NUMBER || FORMULA)
 		//		if (cell->id==0x27e || cell->id==0x0BD || cell->id==0x203 || 6 (formula))
     default:
         if (xf) {
-            ret = malloc(retlen);
+            if ((ret = malloc(retlen)) == NULL)
+                break;
             switch (xf->format)
             {
                 case XLS_FORMAT_GENERAL:

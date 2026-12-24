@@ -198,7 +198,7 @@ static ST_retcode build_frame(ppml_boot_model *m, ST_int unit_var, ST_int strata
     }
     m->stratum_start[S] = U;
     /* Frequency-weighted rows stand for fw observations each: resample those
-     * (plan 5.3; observation-level resampling only) */
+     * (observation-level resampling only) */
     if (m->w_user && m->weight_type == 2 && !m->cluster_mode)
     {
         m->unit_freq = malloc((size_t)U * sizeof(ST_double));
@@ -510,7 +510,7 @@ static ST_retcode slope_levels(ppml_boot_model *m)
  * them. d = z - resid - Xb - mean(d) on the replicate's rows (IRLS
  * weights), its minimum-norm coefficients on the effects, mapped to the
  * full-sample levels. A level is estimable when drawn and its full-sample
- * connected set did not split in the replicate (plan 8.2); the others stay
+ * connected set did not split in the replicate; the others stay
  * NaN. d is the sum of the effects on every full-sample row whose levels
  * are all estimable. A recovery that does not converge leaves them NaN. */
 static ST_retcode replicate_effects(const ppml_boot_model *m, HDFE_State *S,
@@ -1508,7 +1508,7 @@ ST_retcode cppmlhdfe_boot_finish(const char *args)
 }
 
 /* ========================================================================
- * wildbootstrap(): the score bootstrap of the coefficients (plan 5.9, 8.4)
+ * wildbootstrap(): the score bootstrap of the coefficients
  * ======================================================================== */
 
 typedef struct

@@ -14,7 +14,7 @@ predict double fitted if e(sample), mu
 
 ## Syntax
 
-```stata
+```text
 cppmlhdfe depvar [indepvars] [if] [in] [weight] [, absorb(absvars) options]
 ```
 
@@ -52,9 +52,18 @@ calls. Speed, results, prediction and replay follow the installed version.
 ## Stored results
 
 `e(b)` and `e(V)` contain coefficients and their covariance. `e(sample)` marks
-retained observations. `e(N)`, `e(num_singletons)`, and `e(num_separated)`
-record the sample and dropped observations; `e(converged)` and `e(ic)` report
-convergence and IRLS iterations. See `help cppmlhdfe` for all results.
+retained observations, and `e(N)` is their number (with fweights, the sum of the
+weights). `e(num_singletons)` counts the singletons dropped and, as in
+`ppmlhdfe`, the groups with only zero outcomes that `separation(fe)` drops;
+`e(num_separated)` counts the observations dropped by the other separation
+checks. `e(ic)` is the number of IRLS iterations. See `help cppmlhdfe` for all
+results.
+
+If you use `capture`, check `_rc` before using `e()`. An early error, such as an
+unknown variable in `absorb()` (error 111), leaves the previous estimates in
+place. Once `cppmlhdfe` starts preparing the estimation sample, a failure, such
+as an empty sample (error 2001) or no convergence (error 430), clears `e()`.
+Saved effects replace existing variables only after the fit has succeeded.
 
 With factor variables, the factor-variable information `ereturn post`'s `buildfvinfo` computes
 (empty cells and the matrix `margins` checks estimability against) comes from a few thousand
@@ -71,7 +80,19 @@ and fixed effects, including heterogeneous slopes, as `ppmlhdfe` does.
 `separation(mu)` uses `ppmlhdfe`'s fitted-mean screening and refitting rule,
 `separation(all)` uses all four methods, and `separation(none)` turns the
 checks off. After separated observations are removed, singletons are removed
-again and collinearity is checked again.
+again and collinearity is checked again. The first singleton check counts rows,
+whatever their frequency weights.
+
+The ReLU check drops observations only after it has verified their certificate
+of separation: a combination of the regressors and fixed effects that is
+positive for these observations and zero for all others. The unweighted
+projection of the certificate on the regressors and fixed effects may leave no
+residual above `relu_tol()`, nor above a tenth of the certificate's smallest
+positive value. If it does, the check goes on without the observations it has
+shown not to be separated, and drops nothing when it reaches `relu_maxiter()`.
+`ppmlhdfe` does not verify the certificate and can drop observations that are
+not separated, mostly when nearly all outcomes are zero (three-way gravity
+panels, for example); the sample and the estimates then differ.
 
 A dot in `maxiterations(.)` or `irlsmaxiter(.)` sets the outer
 IRLS limit to 2,147,483,646. `iterate(.)` or `absorb(id, maxiterations(.))`
@@ -102,10 +123,18 @@ large.
 | Step halving | `use_step_halving(0)`, `step_halving_memory(.9)`, `max_step_halving(2)` |
 | ReLU | `relu_tol(1e-4)`, `relu_zero_tol(1e-8)`, `relu_maxiter(100)`, `relu_strict(0)`, `relu_accelerate(0)` |
 | Simplex and mean screening | `simplex_tol(1e-12)`, `simplex_maxiter(1000)`, `mu_tol(1e-6)` |
-| Projection solver | `accel(cg)`, `none`, `sd`, `aitken`, `hybrid`, or `lsmr` (any case, any leading part, `off` for `none`, as reghdfe reads them) |
+| Projection method | `accel(cg)`, `none`, `sd`, `aitken`, `hybrid`, or `lsmr` (any case, any leading part, `off` for `none`, as reghdfe reads them) |
 | Projection transform | `transform(symmetric_kaczmarz)`, `kaczmarz`, or `cimmino` (any case, any leading part) |
 | ppmlhdfe's GLM properties | `target_inner_tol(#)` (= `itolerance()`), `relu_debug(0)`, `relu_report_r2(0)` (= `r2`); all the properties above may also be given inside `absorb(..., )` by their full names |
 | Column pools and LSMR | `poolsize(0)` (all columns), `btol(1e-8)`, `conlim(1e8)` |
+
+By default, `cppmlhdfe` solves for the coefficients of two to eight categorical
+effects instead of iterating on the observations, and `e(ic2)` counts the steps
+of that solver. It runs conjugate gradients on the symmetric Kaczmarz sweep with
+heterogeneous slopes, more than eight effects or `iterate()` below 1,000, and
+when the weights of an IRLS iteration differ by a factor of more than 1e8.
+`accel(cg)` and `transform(symmetric_kaczmarz)` do not change this choice; any
+other value runs the iteration it names.
 
 `use_exact_partial(1)` (the default) partials the fixed effects out of the
 working response and the original regressors in every iteration;
@@ -140,8 +169,9 @@ accepts the suboptions `generate`, `keepsingletons`, `tolerance`, `iterate` (or
 `maxiterations`), `dofadjustments`, `acceleration`, `transform`, `poolsize`,
 `verbose(#)` (`verbose(-1)` hides the note on dropped singletons), `prune`,
 `condition`, `rre()`, `algorithm()`, `slopemethod()`, and the GLM properties by
-their full names. `algorithm()`, `slopemethod()`, `rre()`, `prune` and
-`condition` do not change the compiled estimates. For actual degree-one
+their full names. `tolerance()`, `algorithm()`, `slopemethod()`, `rre()`, `prune`
+and `condition` do not change the compiled estimates; `itolerance()` sets the
+projection's accuracy. For actual degree-one
 pruning and the corresponding `e(pruned)` and `e(num_pruned)`, specify
 `cppmlhdfe y x, absorb(g h) keepsingletons prune compat(ppmlhdfe)`.
 The installed estimator needs its pruning dependencies. The compiled
@@ -186,7 +216,7 @@ of `vce(robust)`), the bread is the inverse of x~' diag(w mu) x~, and the meat
 is sum_ij k_ij s_i s_j' with the kernel weights k_ij. No small-sample factor is
 applied (as in the linear references), and `e(df)` follows `vce(robust)`. A
 word starting with `conl`, in any case, means `conley`; `vce(con)` and `vce(conv)` exit with
-error 9 as before, and `vce(conventional)` is still `unadjusted`.
+error 9, and `vce(conventional)` means `unadjusted`.
 
 | Option | Description |
 |--------|-------------|
@@ -195,7 +225,7 @@ error 9 as before, and `vce(conventional)` is still `unadjusted`.
 | `time(var)`, `panel(var)` (or `id()`) | Period (in its own units) and panel unit; default the `tsset`/`xtset` variables, the time in periods of its delta |
 | `notime`, `nopanel` | Do not use the `tsset`/`xtset` variables |
 | `lagcutoff(#)` | Serial correlation within a unit up to `#` periods apart (default 0) |
-| `bartlett` | Bartlett spatial kernel, 1 - d/`#` (default uniform) |
+| `uniform`, `bartlett` | Spatial kernel: uniform (default), or Bartlett, 1 - d/`#` |
 | `acreg` | `acreg`'s conventions instead of `ols_spatial_HAC`'s |
 | `lagdistcutoff(#)` | With `acreg`: spatial pairs up to `#` periods apart |
 | `hac` | With `acreg`: Bartlett weights in time |
@@ -220,7 +250,7 @@ far apart as their longitudes say (as in both references).
 
 The PPML covariance uses the fitted model's scores with the spatial and
 temporal weights defined above. It applies no small-sample correction.
-See [inference validation](../development/INFERENCE_VALIDATION.md) for tests.
+See [how it is tested](../development/REGRESSION.md#spatial-covariance-vceconley).
 
 With fweights the copies of an observation share its location and are
 correlated with each other, as on the expanded data (so a tiny cutoff gives
@@ -258,8 +288,9 @@ are allowed: aweights and pweights weight the resampled observations; with
 `cluster()`, each drawn copy of an fweighted observation keeps its weight;
 without `cluster()`, fweights are resampled as the observations they
 represent, as in `creghdfe` (with `draws(stata)`, as the prefix draws them on
-the expanded data). `vce(bootstrap)` is not allowed with `tagsep()` or in a
-model without regressors.
+the expanded data). `vce(bootstrap)`, `fevce(bootstrap)` and `wildbootstrap()`
+are not allowed with `tagsep()` or `zvarname()` or in a model without regressors
+(error 198).
 
 `fevce(bootstrap [, feopts])` gives bootstrap standard errors of the saved
 fixed effects (`savefe`, `newvar=`) and of `d()`. Each replicate recovers its
@@ -269,18 +300,25 @@ level is estimable: it was drawn, and its connected set in the full sample
 (over all effects) was not split.
 
 - The standard errors are saved in `newvar_se`, in `__fese#__` for
-  `__hdfe#__` (replaced on reruns), and in `name_se` for `d(name)` unless
-  `dse()` gives another name. `sestub()`, `nreps` (`..._nrep`,
-  `__fenrep#__`) and `ci` (`..._lb`/`..._ub`, `__felb#__`/`__feub#__`) work as
-  in `creghdfe`.
+  `__hdfe#__`, and in `name_se` for `d(name)` unless `dse()` gives another name.
+  `nreps` (`..._nrep`, `__fenrep#__`) and `ci` (`..._lb`/`..._ub`,
+  `__felb#__`/`__feub#__`) work as in `creghdfe`; `ci` needs effects saved by
+  `absorb()`. Each run replaces the `__fe*` variables and, with `d2`,
+  `_ppmlhdfe_d_se`; other names must be new.
+- `sestub(stub)` names the standard errors `stub1`, `stub2`, ..., numbering the
+  absorbed intercepts and slopes in the order of `e(dof_table)`.
 - A slope saved in `__hdfe#__Slope1` has its standard error in
   `__fese#__Slope1`. It is estimable in replicates where the slope variable
   varies; a replicate that cannot estimate a slope the full fit estimates does
   not estimate that level's intercept either.
-- With `vce(bootstrap)`, both use the same replicates, and `level()`, `mse` and
+- With `vce(bootstrap)`, both use the same replicates. Put the design in `vce()`,
+  as in `vce(bootstrap, reps(200) seed(1)) fevce(bootstrap)`. If `fevce()` names
+  any of `reps()`, `seed()`, `cluster()`, `strata()` or `draws()`, all five must
+  equal those of `vce()`, defaults included (error 198). `level()`, `mse` and
   `dots()` are those of `vce()`.
-- With two or more absorbed intercepts, a normalization warning is shown and
-  `e(fe_norm_warning)` is 1.
+- With two or more absorbed intercepts, the standard errors of the saved effects
+  depend on the normalization: a warning is shown and `e(fe_norm_warning)` is 1.
+  That of `d()` does not depend on it.
 - Stored results: `e(fevce)`, `e(fe_se)`, `e(fe_nrep)`, `e(fe_lb)`,
   `e(fe_ub)`, `e(fe_dse)`, `e(fe_bs_table)`, `e(fe_N_reps)`,
   `e(fe_split_reps)`, `e(fe_rngstate)`.
@@ -291,7 +329,8 @@ under H0: b = 0 (the regressor moves into the offset), and each replicate
 perturbs the clusters' efficient score contributions and studentizes them,
 recentered by cluster shares. `e(b)`, `e(V)` and the coefficient table are not
 changed. It needs
-`vce(robust)` or one-way `vce(cluster)`. Options as in creghdfe, plus `ci` for
+`vce(robust)` or one-way `vce(cluster)`; with `vce(robust)` and fweights it also
+needs `bootcluster()`. Options as in creghdfe, plus `ci` for
 intervals by test inversion (a refit per trial value, about 30-50 per
 coefficient); `nonull` is not available. Unweighted, the p-values equal
 boottest's after `poisson` with dummies for the same seed. With weights, the
@@ -322,7 +361,8 @@ heteroskedasticity` with clustering or `vce(conley)`; `e(indepvars)` lists the e
 regressors as `ppmlhdfe` does (factor levels in `#bn.` form, without base levels
 and omitted terms) followed by `_cons`. `e(footnote)` and `e(estat_cmd)` name
 `_cppmlhdfe_footnote` and `_cppmlhdfe_estat`; `estat` offers the same subcommands,
-`summarize`, `vce` and `ic` with `e(df_m) + 1` degrees of freedom. With a
+`summarize`, `vce` and `ic` with `e(df_m) + 1` degrees of freedom, and
+`bootstrap` after `vce(bootstrap)`. With a
 constant outcome, `e(b)` and both axes of `e(V)` mark omitted slopes with
 `o.` and preserve factor base levels, following `ppmlhdfe`.
 

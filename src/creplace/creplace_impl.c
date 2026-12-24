@@ -6,6 +6,8 @@
 #include "creplace_impl.h"
 #include "ctools_config.h"
 #include "ctools_expr.h"
+#include "ctools_version.h"
+#include "cgenerate/cgenerate_impl.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -48,12 +50,6 @@ enum
     CR_LEFT_DIV,
     CR_SELF_DIV
 };
-typedef struct
-{
-    int op, source;
-    double b, c;
-} cr_stream;
-
 static cr_stream cr_stream_plan(const cr_parser *p, int root, int target)
 {
     const ce_node *n = &p->nodes[root];
@@ -136,8 +132,11 @@ static CTOOLS_INLINE int cr_store_number(ST_IIIDp read_value, ST_IIID write_valu
 #define CR_READ_FN ((_stata_)->vdata)
 #endif
 
+/* sources, olds: the source's and the target's values where the condition has
+ * read them already, else NULL. */
 static int cr_stream_store(cr_stream plan, int target, int is_float, const int *rows, int count,
-                           long long *changes, long long *to_missing)
+                           const double *sources, const double *olds, long long *changes,
+                           long long *to_missing)
 {
     const double missing = SV_missval;
     const double b = plan.b, c = plan.c;
@@ -150,10 +149,14 @@ static int cr_stream_store(cr_stream plan, int target, int is_float, const int *
         for (int i = 0; i < count; i++)                                                            \
         {                                                                                          \
             double a = 0, old;                                                                     \
-            if (plan.source && (rc = read_value(plan.source, rows[i], &a)))                        \
+            if (sources)                                                                           \
+                a = sources[i];                                                                    \
+            else if (plan.source && (rc = read_value(plan.source, rows[i], &a)))                   \
                 return rc;                                                                         \
             if (plan.source == target)                                                             \
                 old = a;                                                                           \
+            else if (olds)                                                                         \
+                old = olds[i];                                                                     \
             else if ((rc = read_value(target, rows[i], &old)))                                     \
                 return rc;                                                                         \
             double value = (expression);                                                           \
@@ -261,9 +264,404 @@ static int cr_stream_store(cr_stream plan, int target, int is_float, const int *
     return 0;
 }
 
+cr_stream creplace_stream_plan(const ce_parser *p, int root, int target)
+{
+    const ce_node *n = &p->nodes[root];
+    /* (cr_stream_plan looks at the operands of every operation it knows) */
+    if (n->op > CE_INRANGE)
+        return (cr_stream){-1, 0, 0, 0};
+    return cr_stream_plan(p, root, target);
+}
+
+int creplace_stream(cr_stream plan, int target, int is_float, int first, int last,
+                    long long *changes, long long *to_missing)
+{
+    int rows[CR_TILE], rc = 0;
+    if (is_float && plan.op == CE_CONST &&
+        (plan.b == 0 || (fabs(plan.b) >= 0x1p-126 && fabs(plan.b) <= 0x1.fffffep+126)))
+    {
+        plan.b = (double)(float)plan.b;
+        is_float = 0;
+    }
+    for (int start = first; start <= last && !rc; start += CR_TILE)
+    {
+        int count = last - start + 1 < CR_TILE ? last - start + 1 : CR_TILE;
+        for (int i = 0; i < count; i++)
+            rows[i] = start + i;
+        rc = cr_stream_store(plan, target, is_float, rows, count, NULL, NULL, changes, to_missing);
+    }
+    return rc;
+}
+
+/* ---- scan: one pass over the statement ----------------------------------
+ * Splits local 0 (target = exp [if] [in] [, nopromote]) and lists what Stata
+ * must resolve: the names that are not functions, and the literals only
+ * Stata may convert. Anything unusual leaves __cr_ok empty, and the ado
+ * runs replace. */
+#define CR_SCAN 16384
+typedef struct
+{
+    const char *p;
+    char names[CR_SCAN], literals[CR_SCAN];
+    int function, subscript, quote, count;
+} cr_scan;
+
+static int cr_listed(const char *list, const char *name, size_t len)
+{
+    for (const char *s = list; *s;)
+    {
+        const char *e = strchr(s, ' ');
+        size_t n = e ? (size_t)(e - s) : strlen(s);
+        if (n == len && !memcmp(s, name, n))
+            return 1;
+        s += n + (e != NULL);
+    }
+    return 0;
+}
+
+static int cr_append(char *list, const char *name, size_t len)
+{
+    size_t used = strlen(list);
+    if (cr_listed(list, name, len))
+        return 0;
+    if (used + len + 2 > CR_SCAN)
+        return 1;
+    if (used)
+        list[used++] = ' ';
+    memcpy(list + used, name, len);
+    list[used + len] = 0;
+    return 0;
+}
+
+static size_t cr_ident(const char *p)
+{
+    size_t n = 0;
+    if (!isalpha((unsigned char)*p) && *p != '_')
+        return 0;
+    while (isalnum((unsigned char)p[n]) || p[n] == '_')
+        n++;
+    return n;
+}
+
+static int cr_is(const char *p, size_t n, const char *want)
+{
+    return strlen(want) == n && !memcmp(p, want, n);
+}
+
+/* r(...), e(...), c(...), scalar(...): constants of the statement, which
+ * Stata evaluates into a scalar; not e(sample), which differs by row. Returns
+ * the length with the parentheses. */
+static size_t cr_constant_call(const char *p, size_t n)
+{
+    if (!cr_is(p, n, "r") && !cr_is(p, n, "e") && !cr_is(p, n, "c") && !cr_is(p, n, "scalar"))
+        return 0;
+    const char *q = p + n;
+    if (*q != '(')
+        return 0;
+    size_t m = cr_ident(q + 1);
+    if (*p == 'e' && cr_is(q + 1, m, "sample"))
+        return 0;
+    return m && q[1 + m] == ')' ? n + m + 2 : 0;
+}
+
+/* Tokens up to if, in, a comma (outside parentheses) or the end; returns
+ * what ended them ('i', 'n', ',', 0) or -1. *stop is where they end. */
+static int cr_tokens(cr_scan *s, const char **stop)
+{
+    int depth = 0;
+    for (;;)
+    {
+        const char *p = s->p;
+        unsigned char c = (unsigned char)*p;
+        *stop = p;
+        if (!c)
+            return depth ? -1 : 0;
+        if (c == ' ' || c == '\t')
+            s->p++;
+        else if (c == '"')
+        {
+            const char *e = strchr(p + 1, '"');
+            if (!e || e[1] == '\'')
+                return -1;
+            s->quote = 1;
+            s->count++;
+            s->p = e + 1;
+        }
+        else if (isalpha(c) || c == '_')
+        {
+            size_t n = cr_ident(p), k;
+            const char *q = p + n;
+            if (!depth && (cr_is(p, n, "if") || cr_is(p, n, "in")))
+            {
+                s->p = q;
+                return p[1] == 'f' ? 'i' : 'n';
+            }
+            s->count++;
+            if ((k = cr_constant_call(p, n)))
+            {
+                if (cr_append(s->literals, p, k))
+                    return -1;
+                s->p = p + k;
+                continue;
+            }
+            while (*q == ' ')
+                q++;
+            if (*q == '(')
+            {
+                if (!ce_known_function(p, n))
+                    return -1;
+                s->function = 1;
+            }
+            else if (*q == '.' || *q == ':' || *q == '#')
+                return -1;
+            else if (!cr_is(p, n, "_n") && !cr_is(p, n, "_N") && !cr_is(p, n, "_pi") &&
+                     cr_append(s->names, p, n))
+                return -1;
+            s->p = p + n;
+        }
+        else if (isdigit(c) || (c == '.' && isdigit((unsigned char)p[1])))
+        {
+            /* as ce_number() delimits it */
+            const char *q = p;
+            int inexact = 0;
+            while (isdigit((unsigned char)*q))
+                q++;
+            if (*q == '.')
+                for (inexact = 1, q++; isdigit((unsigned char)*q);)
+                    q++;
+            if ((*q == 'e' || *q == 'E') &&
+                (isdigit((unsigned char)q[1]) ||
+                 ((q[1] == '+' || q[1] == '-') && isdigit((unsigned char)q[2]))))
+                for (inexact = 1, q += 2; isdigit((unsigned char)*q);)
+                    q++;
+            if (isalnum((unsigned char)*q) || *q == '_' || *q == '.')
+                return -1;
+            if ((inexact || q - p >= 16) && cr_append(s->literals, p, (size_t)(q - p)))
+                return -1;
+            s->count++;
+            s->p = q;
+        }
+        else if (c == '.')
+        {
+            s->p += p[1] >= 'a' && p[1] <= 'z' ? 2 : 1;
+            if (isalnum((unsigned char)*s->p) || *s->p == '_')
+                return -1;
+            s->count++;
+        }
+        else if (c == ',' && !depth)
+        {
+            s->p++;
+            return ',';
+        }
+        else if (strchr("([", c))
+        {
+            s->subscript |= c == '[';
+            depth++;
+            s->p++;
+        }
+        else if (strchr(")]", c))
+        {
+            if (--depth < 0)
+                return -1;
+            s->p++;
+        }
+        else if (strchr("+-*/^<>=!~&|,", c))
+            s->p++;
+        else
+            return -1; /* macro characters, other languages' letters, operators of factor
+                          and time-series variables */
+    }
+}
+
+static int cr_bound(const char **at, int nobs, double *out)
+{
+    const char *p = *at;
+    double v = 0;
+    while (*p == ' ')
+        p++;
+    if (*p == 'f' || *p == 'l')
+        v = *p++ == 'f' ? 1 : nobs;
+    else
+    {
+        int minus = *p == '-';
+        p += minus;
+        if (!isdigit((unsigned char)*p))
+            return 1;
+        while (isdigit((unsigned char)*p))
+            v = v * 10 + (*p++ - '0');
+        if (minus)
+            v = nobs - v + 1;
+    }
+    while (*p == ' ')
+        p++;
+    *at = p;
+    *out = v;
+    return 0;
+}
+
+static int cr_save_text(char *name, const char *text, const char *end)
+{
+    char buffer[CR_SCAN];
+    while (text < end && *text == ' ')
+        text++;
+    while (end > text && end[-1] == ' ')
+        end--;
+    memcpy(buffer, text, (size_t)(end - text));
+    buffer[end - text] = 0;
+    return SF_macro_save(name, buffer);
+}
+
+static ST_retcode cr_scan_statement(void)
+{
+    char text[CR_SCAN], target[33], number[64];
+    cr_scan s;
+    int rc = SF_macro_save("_ctools_plugin_protocol", CTOOLS_PROTOCOL), nobs = SF_nobs();
+    if (rc || SF_macro_use("_0", text, sizeof(text) - 1) || strlen(text) > 8000)
+        return rc;
+    memset(&s, 0, sizeof(s));
+    s.p = text;
+    while (*s.p == ' ')
+        s.p++;
+    size_t n = cr_ident(s.p);
+    if (!n || n > 32)
+        return 0;
+    memcpy(target, s.p, n);
+    target[n] = 0;
+    s.p += n;
+    while (*s.p == ' ')
+        s.p++;
+    if (*s.p != '=' || s.p[1] == '=')
+        return 0;
+    const char *expr = ++s.p, *expr_end, *cond = s.p, *cond_end = s.p;
+    double first = 1, last = nobs;
+    int next = cr_tokens(&s, &expr_end), has_if = 0;
+    if (next < 0 || !s.count)
+        return 0;
+    if (next == 'i')
+    {
+        has_if = 1;
+        cond = s.p;
+        s.count = 0;
+        next = cr_tokens(&s, &cond_end);
+        if (next < 0 || next == 'i' || !s.count)
+            return 0;
+    }
+    if (next == 'n')
+    {
+        const char *p = s.p;
+        if ((rc = SF_macro_save("___cr_noby", "1"))) /* an error with by: */
+            return rc;
+        if (cr_bound(&p, nobs, &first))
+            return 0;
+        last = first;
+        if (*p == '/')
+        {
+            p++;
+            if (cr_bound(&p, nobs, &last))
+                return 0;
+        }
+        if (*p == ',')
+            next = ',', s.p = p + 1;
+        else if (*p)
+            return 0;
+        else
+            next = 0;
+        if (first < 1 || last < first || last > nobs)
+            return 0;
+    }
+    if (next == ',')
+    {
+        const char *p = s.p;
+        while (*p == ' ')
+            p++;
+        size_t m = cr_ident(p);
+        if (m < 3 || m > 9 || memcmp(p, "nopromote", m))
+            return 0;
+        /* (with by, replace words its message differently) */
+        if ((rc = SF_macro_save("___cr_noby", "1")))
+            return rc;
+        for (p += m; *p; p++)
+            if (*p != ' ')
+                return 0;
+    }
+    if ((rc = cr_save_text("___cg_expr", expr, expr_end)) ||
+        (rc = cr_save_text("___cg_if", cond, cond_end)) ||
+        (rc = SF_macro_save("___cr_target", target)) ||
+        (rc = SF_macro_save("___cr_names", s.names)) ||
+        (rc = SF_macro_save("___cg_literals", s.literals)))
+        return rc;
+    snprintf(number, sizeof(number), "%.0f", first);
+    if ((rc = SF_macro_save("___cg_in1", number)))
+        return rc;
+    snprintf(number, sizeof(number), "%.0f", last);
+    if ((rc = SF_macro_save("___cg_in2", number)))
+        return rc;
+    snprintf(number, sizeof(number), "%.0f", last - first + 1);
+    if ((rc = SF_macro_save("___cr_rows", number)) ||
+        (rc = SF_macro_save("___cr_class", s.quote       ? "string"
+                                           : s.subscript ? "subscript"
+                                           : s.function  ? "function"
+                                           : has_if      ? "if"
+                                                         : "plain")))
+        return rc;
+    return SF_macro_save("___cr_ok", "1");
+}
+
+ST_retcode creplace_scan_condition(void)
+{
+    char text[CR_SCAN], number[32];
+    cr_scan s;
+    int rc = 0;
+    if (SF_macro_use("_0", text, sizeof(text) - 1) || strlen(text) > 8000)
+        return 0;
+    memset(&s, 0, sizeof(s));
+    s.p = text;
+    while (*s.p == ' ')
+        s.p++;
+    if (cr_ident(s.p) != 2 || memcmp(s.p, "if", 2))
+        return 0;
+    s.p += 2;
+    const char *cond = s.p, *end;
+    double first = 1, last = SF_nobs();
+    const int next = cr_tokens(&s, &end);
+    if (!s.count || (next && next != 'n'))
+        return 0;
+    if (next == 'n')
+    {
+        const char *p = s.p;
+        if (cr_bound(&p, SF_nobs(), &first))
+            return 0;
+        last = first;
+        if (*p == '/')
+        {
+            p++;
+            if (cr_bound(&p, SF_nobs(), &last))
+                return 0;
+        }
+        if (*p || first < 1 || last < first || last > SF_nobs())
+            return 0;
+    }
+    snprintf(number, sizeof(number), "%.0f", first);
+    if ((rc = cr_save_text("__ctm_if", cond, end)) || (rc = SF_macro_save("__ctm_vars", s.names)) ||
+        (rc = SF_macro_save("__ctm_literals", s.literals)) ||
+        (rc = SF_macro_save("__ctm_in1", number)))
+        return rc;
+    snprintf(number, sizeof(number), "%.0f", last);
+    if ((rc = SF_macro_save("__ctm_in2", number)))
+        return rc;
+    return SF_macro_save("__ctm_ok", "1");
+}
+
 ST_retcode creplace_main(const char *args)
 {
-    (void)args;
+    if (args && !strncmp(args, "scan", 4))
+        return cr_scan_statement();
+    if (args && !strncmp(args, "run ", 4))
+    {
+        char type[32] = {0};
+        sscanf(args + 4, "%31s", type);
+        return cgenerate_replace(type);
+    }
     char expr[CR_TEXT], condition[CR_TEXT], vars[CR_TEXT], scalars[CR_TEXT], type[32],
         target_text[32];
     if (SF_macro_use("___cr_expr", expr, sizeof(expr) - 1) ||
@@ -332,9 +730,8 @@ ST_retcode creplace_main(const char *args)
     long long changes = 0, missing = 0;
     int error = 0;
     int workers = ctools_get_openmp_threads();
-    /* Same 100k rows/worker floor used by shared transfers. Tune using
-     * benchmarks/creplace.do, which includes the wrapper cost. */
-    int useful = (last - first + 1) / 100000;
+    /* A worker needs 8,192 rows to earn its start, as in cgenerate. */
+    int useful = (last - first + 1) / 8192;
     if (workers > useful)
         workers = useful;
     if (workers < 1)
@@ -354,7 +751,20 @@ ST_retcode creplace_main(const char *args)
         stream.b = (double)(float)stream.b;
         stream_float = 0;
     }
-    long long tiles = ((long long)last - first + CR_TILE) / CR_TILE;
+    /* A statement with a condition visits its rows two or three times: 64 at a
+     * time keep what it touches in the first-level cache. */
+    const int block = filter >= 0 ? CR_TILE / 4 : CR_TILE;
+    /* the condition's nodes that read the source and the target */
+    int filter_source = -1, filter_old = -1;
+    for (int i = 0; filter >= 0 && i < q.count; i++)
+        if (q.nodes[i].op == CE_VAR)
+        {
+            if (stream.op >= 0 && stream.source && q.nodes[i].a == stream.source)
+                filter_source = i;
+            if (q.nodes[i].a == target)
+                filter_old = i;
+        }
+    long long tiles = ((long long)last - first + block) / block;
     /* One tile of every node per worker, allocated before the first write. */
     ce_scratch scratch[CTOOLS_MAX_THREADS];
     int nodes = p.count > q.count ? p.count : q.count;
@@ -374,13 +784,16 @@ ST_retcode creplace_main(const char *args)
         ce_rows r = context;
         int rows[CR_TILE];
         r.rows = rows;
-#pragma omp for schedule(static)
+/* 16 tiles at a time as workers finish: fast cores need not wait for slow */
+#pragma omp for schedule(dynamic, 4096 / block)
         for (long long tile = 0; tile < tiles; tile++)
         {
-            int start = first + (int)(tile * CR_TILE);
+            int start = first + (int)(tile * block);
             int count = last - start + 1;
-            if (count > CR_TILE)
-                count = CR_TILE;
+            if (count > block)
+                count = block;
+            double source_values[CR_TILE], old_values[CR_TILE];
+            const double *sources = NULL, *known = NULL;
             for (int i = 0; i < count; i++)
                 rows[i] = start + i;
             int rc = 0;
@@ -394,12 +807,29 @@ ST_retcode creplace_main(const char *args)
                         error = rc;
                     continue;
                 }
+                /* no branch: which rows a condition selects is often unpredictable */
                 int keep = 0;
                 const double *selected = ce_slot(slots, filter);
                 for (int i = 0; i < count; i++)
-                    if (selected[i] != 0)
-                        rows[keep++] = rows[i];
+                {
+                    rows[keep] = start + i;
+                    keep += selected[i] != 0;
+                }
                 count = keep;
+                if (filter_source >= 0)
+                {
+                    const double *from = ce_slot(slots, filter_source);
+                    for (int i = 0; i < count; i++)
+                        source_values[i] = from[rows[i] - start];
+                    sources = source_values;
+                }
+                if (filter_old >= 0)
+                {
+                    const double *from = ce_slot(slots, filter_old);
+                    for (int i = 0; i < count; i++)
+                        old_values[i] = from[rows[i] - start];
+                    known = old_values;
+                }
             }
             if (!count)
                 continue;
@@ -430,7 +860,8 @@ ST_retcode creplace_main(const char *args)
             }
             else if (stream.op >= 0)
             {
-                rc = cr_stream_store(stream, target, stream_float, rows, count, &changes, &missing);
+                rc = cr_stream_store(stream, target, stream_float, rows, count, sources, known,
+                                     &changes, &missing);
                 if (rc > error)
                     error = rc;
             }
@@ -451,6 +882,8 @@ ST_retcode creplace_main(const char *args)
                     double old;
                     if (olds)
                         old = olds[i];
+                    else if (known)
+                        old = known[i];
                     else
                     {
                         rc = SF_vdata(target, rows[i], &old);

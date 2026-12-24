@@ -8,6 +8,7 @@
 #include "cqreg_regress.h"
 #include "cqreg_types.h"
 #include "cqreg_fn.h"
+#include "../ctools_cancel.h"
 #include "cqreg_sparsity.h"
 #include "cqreg_vce.h"
 #include "cqreg_linalg.h"
@@ -140,24 +141,24 @@ static ST_int load_data_filtered(cqreg_state *state,
     size_t y_size;
     if (ctools_safe_mul_size((size_t)N, sizeof(ST_double), &y_size) != 0) {
         ctools_error("cqreg", "Overflow computing y array size");
-        return -1;
+        return 920;
     }
     state->y = (ST_double *)ctools_cacheline_alloc(y_size);
     if (state->y == NULL) {
         ctools_error("cqreg", "Failed to allocate y array");
-        return -1;
+        return 920;
     }
     state->y_owned = 1;
 
     size_t x_size;
     if (ctools_safe_alloc_size((size_t)N, (size_t)K, sizeof(ST_double), &x_size) != 0) {
         ctools_error("cqreg", "Overflow computing X matrix size");
-        return -1;
+        return 920;
     }
     state->X = (ST_double *)ctools_cacheline_alloc(x_size);
     if (state->X == NULL) {
         ctools_error("cqreg", "Failed to allocate X matrix");
-        return -1;
+        return 920;
     }
 
     /* Direct copy - data is already filtered, no indirection needed */
@@ -194,7 +195,7 @@ static ST_int load_clusters_from_data(cqreg_state *state,
     /* Use ctools_cacheline_alloc to match ctools_aligned_free in cqreg_state_free */
     state->cluster_ids = (ST_int *)ctools_cacheline_alloc(N * sizeof(ST_int));
     if (state->cluster_ids == NULL) {
-        return -1;
+        return 920;
     }
 
     /* Convert pre-loaded doubles to integer cluster IDs */
@@ -207,7 +208,7 @@ static ST_int load_clusters_from_data(cqreg_state *state,
     ST_int num_unique = 0;
     if (dense == NULL || ctools_dense_cluster_ids(state->cluster_ids, N, dense, &num_unique) != 0) {
         free(dense);
-        return -1;
+        return 920;
     }
     free(dense);
 
@@ -572,7 +573,19 @@ static ST_retcode cqreg_auxiliary_fits(const ST_double *y, const ST_double *X,
 
     /* Restore original config and free lite state */
     main_ipm->config = saved_config;
+    const int no_memory = main_ipm->no_memory || ipm_hi->no_memory;
     cqreg_ipm_free(ipm_hi);
+
+    /* A failed crossover allocation, or a Break during the fits */
+    const int cancelled = ctools_cancel_requested();
+    if (no_memory || cancelled) {
+        free(*beta_lo);
+        free(*beta_hi);
+        *beta_lo = *beta_hi = NULL;
+        if (cancelled) return 1;
+        ctools_error_alloc("cqreg");
+        return 920;
+    }
 
     *rc_lo = lo;
     *rc_hi = hi;
@@ -876,8 +889,8 @@ static void cqreg_snap_zero_residuals(ST_double *r, const ST_double *y,
  * |a_ij| over the nonbasic observations. With degenerate observations an
  * optimal face can also leave the vertex between edges, which this test does
  * not see; it never reports a unique optimum as not unique.
- * Returns 1 (not unique), 0, or -1 (not determined: singular basis or
- * allocation failure).
+ * Returns 1 (not unique), 0, -1 (not determined: singular basis), or -2
+ * (allocation failure).
  */
 static int cqreg_optimum_not_unique(const ST_double *y, const ST_double *X,
                                     const ST_double *beta, const ST_double *r,
@@ -895,7 +908,7 @@ static int cqreg_optimum_not_unique(const ST_double *y, const ST_double *X,
     const ST_int W = 2 * K;
     const ST_double rtol = 8.0 * (ST_double)(K + 1) * DBL_EPSILON;
 
-    if (!B || !g || !S || !dplus || !dminus || !in_basis) goto done;
+    if (!B || !g || !S || !dplus || !dminus || !in_basis) { result = -2; goto done; }
     for (j = 0; j < K; j++) {
         if (basis[j] < 0 || basis[j] >= N) goto done;
         in_basis[basis[j]] = 1;
@@ -1267,7 +1280,7 @@ ST_retcode cqreg_full_regression(const char *args)
         cqreg_state_free(state);
         ctools_filtered_data_free(&filtered);
         main_debug_close();
-        return 198;
+        return 920;
     }
 
     main_debug_log("Data loaded successfully\n");
@@ -1376,9 +1389,10 @@ ST_retcode cqreg_full_regression(const char *args)
     if (vce_type == CQREG_VCE_CLUSTER) {
         ST_double *cluster_data = filtered.data.vars[1 + K_x].data.dbl;
         if (load_clusters_from_data(state, cluster_data, N) != 0) {
+            ctools_error_alloc("cqreg");
             cqreg_state_free(state);
             ctools_filtered_data_free(&filtered);
-            return 198;
+            return 920;
         }
     }
 
@@ -1658,6 +1672,15 @@ ST_retcode cqreg_full_regression(const char *args)
     /* The solver sets the residuals only after convergence */
     if (!state->converged) {
         state->time_ipm = ctools_timer_seconds() - ipm_start;
+        if (ctools_cancel_requested()) {
+            rc = 1;
+            goto cleanup;
+        }
+        if (state->ipm->no_memory) {
+            ctools_error_alloc("cqreg");
+            rc = 920;
+            goto cleanup;
+        }
         ctools_error("cqreg", "IPM solver stopped without convergence after %d iterations; consider increasing maxiter()", state->iterations);
         rc = 430;
         goto cleanup;
@@ -1686,10 +1709,15 @@ ST_retcode cqreg_full_regression(const char *args)
         if ((rc = store_scalar("__cqreg_basis_n", (ST_double)stored))) goto cleanup;
     }
     /* Before the auxiliary fits reuse the IPM state and its basis */
-    rc = store_scalar("__cqreg_nonunique", state->ipm->basis_ok ?
-                 (ST_double)cqreg_optimum_not_unique(Ys, Xs, state->beta,
-                                                     state->residuals, N, K, quantile,
-                                                     state->ipm->basis) : -1.0);
+    const int nonunique = state->ipm->basis_ok
+        ? cqreg_optimum_not_unique(Ys, Xs, state->beta, state->residuals, N, K, quantile,
+                                   state->ipm->basis) : -1;
+    if (nonunique == -2) {
+        ctools_error_alloc("cqreg");
+        rc = 920;
+        goto cleanup;
+    }
+    rc = store_scalar("__cqreg_nonunique", (ST_double)nonunique);
     if (rc) goto cleanup;
     /* The solver's residuals are those of the scaled rows, w_i r_i */
     if (state->weights != NULL) {
@@ -1834,7 +1862,6 @@ ST_retcode cqreg_full_regression(const char *args)
     if (vce_rc != 0) {
         main_debug_log("ERROR: VCE computation failed\n");
         if (vce_rc == 920) {
-            /* the sandwich temporary could not be allocated */
             ctools_error_alloc("cqreg");
             rc = 920;
         } else {
@@ -1844,6 +1871,7 @@ ST_retcode cqreg_full_regression(const char *args)
         goto cleanup;
     }
     main_debug_log("VCE computed\n");
+    if ((rc = store_scalar("__cqreg_singular", (ST_double)state->vce_singular))) goto cleanup;
     time_vce_matrix = ctools_timer_seconds() - vce_matrix_start;
 
     state->time_vce = ctools_timer_seconds() - vce_start;
@@ -1866,6 +1894,10 @@ ST_retcode cqreg_full_regression(const char *args)
     if (rc) goto cleanup;
 
     rc = cqreg_restore_units(state, response_shift, response_exponent);
+    if (rc == 920) {
+        ctools_error_alloc("cqreg");
+        goto cleanup;
+    }
     if (rc) {
         ctools_error("cqreg", "coefficients or covariance cannot be posted in the original units; rescale the input");
         goto cleanup;

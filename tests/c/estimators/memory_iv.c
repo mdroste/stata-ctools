@@ -203,6 +203,7 @@ int ctools_persistent_pool_wait(ctools_persistent_pool *pool)
 #include "ctools_conley.c"
 #include "cgeonear/cgeo_math.c"
 #include "creghdfe/creghdfe_hdfe.c"
+#include "hdfe/hdfe_fe_recover.c"
 #include "hdfe/hdfe_solver.c"
 #include "hdfe/hdfe_coef_core.c"
 #include "hdfe/hdfe_coef.c"

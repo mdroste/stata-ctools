@@ -199,7 +199,7 @@ static int cencode_label_read(size_t maplen, int from_file, ctools_str_hash_tabl
     label of old_bytes (bytes count the texts and about 9 per mapping), with
     cencode.ado's Mata reader before it. Stata copies the whole label for
     each mapping it adds, as fast as the cache the label fits in allows
-    (measured on StataNow 19.5 MP, AMD 9950X, 2026-11-26: 40,000 mappings of
+    (measured on StataNow 19.5 MP, AMD 9950X: 40,000 mappings of
     45 bytes took 5.9 s, 10,000 took 0.03 s).
 */
 static double cencode_vlmodify_seconds(size_t n_new, double old_bytes, double new_bytes)

@@ -785,7 +785,9 @@ static int csb_mean(const csb_job *job, const perm_idx_t *rows, size_t n, double
     if (cnt == 0)
         return CSB_FAIL; /* mean: no observations */
     const double W = w ? csb_dd(sw) : (double)cnt;
-    if (!(W > 1.0))
+    /* one observation: mean's own outcome also depends on the rows it leaves
+     * out (with a zero weight beside it, mean fails) */
+    if (!(W > 1.0) || cnt == 1)
         return CSB_STATA;
     for (size_t j = 0; j < K; j++)
         m[j] = csb_dd(sx[j]) / W;

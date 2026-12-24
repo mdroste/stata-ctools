@@ -18,8 +18,8 @@ literally. `cdecode` is the counterpart of [`cencode`](cencode.md).
 
 ## Syntax
 
-```stata
-cdecode varlist [if] [in], {generate(newvarlist) | replace} [maxlength(#) threads(#) verbose]
+```text
+cdecode varlist [if] [in], {generate(newvars) | replace} [maxlength(#) threads(#) verbose]
 ```
 
 The source variables must be numeric and have a value label attached. A
@@ -30,11 +30,11 @@ error 182, with `decode`'s messages.
 
 | Option | Description |
 |--------|-------------|
-| `generate(newvarlist)` | New string variables, one distinct name per source variable |
+| `generate(newvars)` | New string variables, one distinct name per source variable; ranges such as `s1-s2` are not allowed |
 | `replace` | Replace each source variable with its decoded string; the variable keeps its name, notes and characteristics |
 | `maxlength(#)` | Keep at most `#` bytes per string, preserving whole characters. Specify an integer from 1 to 32,000. By default `decode` chooses the storage type, including `strL` for long labels. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
-| `verbose` | Display a timing breakdown |
+| `verbose` | Display a timing breakdown and how many variables the plugin and `decode` each decoded |
 
 Exactly one of `generate()` and `replace` is required.
 
@@ -93,16 +93,7 @@ when it fails. It adds:
 
 ## Performance
 
-The README speedups come from the benchmark profile, which runs
-`cdecode category, gen(result)` on its 20-variable datasets, where `category`
-is a `byte` variable with four labeled values (see the
-[published results](../benchmarks/readme_profile/results.md) and
-[how the comparison is run](../performance/README.md#run-from-stata)).
-Smallest time of two passes, StataNow 19.5 MP with 4 processors for `decode`,
-16 threads for ctools, on a machine shared with other work:
-
-| Observations | `decode` | `cdecode` | Speedup |
-|-------------:|---------:|----------:|--------:|
-| 1M | 0.020 s | 0.009 s | 2.2× |
-| 10M | 0.201 s | 0.051 s | 3.9× |
-| 25M | 0.557 s | 0.113 s | 4.9× |
+The [README benchmark profile](../benchmarks/readme_profile/results.md) runs
+`cdecode category, gen(result)` against `decode` on its 20-variable data, where
+`category` is a `byte` variable with four labeled values; see
+[how it is run](../performance/README.md#run-from-stata).

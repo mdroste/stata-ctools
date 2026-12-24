@@ -21,6 +21,7 @@
 #define BINARY_MODEL_H
 
 #include "stplugin.h"
+#include "binary_kernels.h"
 #include "../cregress/cregress_factor.h"
 
 #define BIN_LOGIT 0
@@ -45,6 +46,9 @@
 /* Pivots within this factor of BIN_COLL_TOL are too close to the rule to
  * decide it as _rmcoll's own arithmetic would: the fit is left to Stata */
 #define BIN_COLL_GRAY 4.0
+
+/* Indicator terms (i.f) at least, for their cross products by level */
+#define BIN_STRUCT_MIN 3
 
 /* ml calls the negative Hessian not concave when a pivot of its sweep (a
  * parameter's variance in the Hessian's metric left after the earlier
@@ -93,7 +97,9 @@ static inline ST_int bin_nparam(const bin_model *m)
 /* Per-row log likelihood l, score u = dl/dxb and minus its derivative
  * h = -d2l/dxb2 at linear predictor xb, outcome y (0 or 1). A row whose
  * outcome is completely determined (xb beyond the BIN_DETERMINED_* bound
- * on its own side) gives zeros, as in ml's evaluators for these models. */
+ * on its own side) gives zeros, as in ml's evaluators for these models. A
+ * row that far on the wrong side has its exact terms; ml's evaluators bound
+ * them, so its maximum differs where such rows remain. */
 void bin_row(int link, ST_double xb, ST_double y, ST_double *l, ST_double *u, ST_double *h);
 
 /* ln(normal(z)) and normalden(z) / normal(z), accurate in both tails */
@@ -112,6 +118,14 @@ ST_retcode bin_eval(const bin_model *m, const ST_double *beta, ST_double *ll, ST
 /* The linear predictor at beta into xb (N) */
 ST_retcode bin_xb(const bin_model *m, const ST_double *beta, ST_double *xb);
 
+/* An evaluation: the log likelihood and the range of the rows' own-side
+ * linear predictors */
+typedef struct
+{
+    ST_double ll;
+    bin_zrange z;
+} bin_point;
+
 /* Settings of the iteration (ml's tolerance(), ltolerance(), nrtolerance()) */
 typedef struct
 {
@@ -120,6 +134,8 @@ typedef struct
     ST_double ltol;
     ST_double nrtol;
     int use_nrtol;
+    const bin_point *start; /* optional: the evaluation at the starting beta, whose
+                               gradient and Hessian g and A then hold (bin_start()) */
 } bin_nr_opts;
 
 enum
@@ -131,15 +147,16 @@ enum
 
 typedef struct
 {
-    ST_int ic;      /* iterations, as e(ic) */
-    int converged;  /* as e(converged) */
-    int status;     /* BIN_NR_*: anything but OK leaves the fit to Stata */
-    ST_double ll;   /* the log likelihood at the final beta */
+    ST_int ic;                /* iterations, as e(ic) */
+    int converged;            /* as e(converged) */
+    int status;               /* BIN_NR_*: anything but OK leaves the fit to Stata */
+    ST_double ll;             /* the log likelihood at the final beta */
     ST_double ilog[BIN_ILOG]; /* as e(ilog): the last BIN_ILOG iterations' values */
     ST_double *lls;        /* optional (caller's): the log likelihood of iterations 0..lls_cap-1 */
     unsigned char *backed; /* optional, with lls: 1 for an iteration its step reached by halving
                               BIN_SAYBACK or more times (ml's "(backed up)") */
     ST_int lls_cap;
+    bin_zrange z; /* the rows' own-side linear predictors at the final beta */
 } bin_nr_result;
 
 /*
@@ -147,7 +164,8 @@ typedef struct
  * the final values) evaluate; then until convergence or maxiter steps, step
  * along A^-1 g with ml's search (the step halved while it lowers the
  * likelihood, otherwise continued by 1/8, 1/4, ... of it while the
- * likelihood rises). Converged at iteration k >= 1 when the coefficients'
+ * likelihood rises; the first continuation is not evaluated when concavity
+ * shows that it cannot raise it). Converged at iteration k >= 1 when the coefficients'
  * mreldif() from the last iteration is at most tol or the log likelihood's
  * reldif() at most ltol, and (use_nrtol) g A^-1 g' is below nrtol. The
  * estimates are the last iterate, as ml's (which can be some 1e-6 standard
@@ -165,6 +183,16 @@ ST_retcode bin_newton(const bin_model *m, ST_double *beta, const bin_nr_opts *o,
  * (0 when A is not positive definite, inv then undefined). Returns 0 or 920.
  */
 ST_retcode bin_spd_inverse(const ST_double *A, ST_int p, ST_double *inv, ST_double *min_ratio);
+
+/* V = scale A M A for symmetric p x p matrices. Returns 0 or 920. */
+ST_retcode bin_sandwich(const ST_double *A, const ST_double *M, ST_int p, ST_double scale,
+                        ST_double *V);
+
+/* S (p x p) = X'X of the n x p column-major X. Returns 0 or 920. */
+ST_retcode bin_cross(const ST_double *X, ST_int n, ST_int p, ST_double *S);
+
+/* Whether a row with own-side predictors in z is completely determined */
+int bin_any_determined(const bin_model *m, const bin_zrange *z);
 
 /* Per-row scores u_i (unweighted dl/dxb) at beta into u, and the
  * completely determined counts (weighted by fw when fweights) */
@@ -204,10 +232,45 @@ ST_retcode bin_screen(const bin_terms *t, const unsigned char *skip, const ST_do
  * is set when a pivot is within BIN_COLL_GRAY of that bound either way.
  * Returns 0 or 920.
  */
-ST_retcode bin_collinear(const bin_terms *t, const unsigned char *skip, const ST_double *w, ST_int N,
-                         int cons, unsigned char *omitted, int *gray);
+ST_retcode bin_collinear(const bin_terms *t, const unsigned char *skip, const ST_double *w,
+                         ST_int N, int cons, unsigned char *omitted, int *gray);
 
-/* Weighted means of the K terms (w NULL: unweighted) into mns */
-ST_retcode bin_means(const bin_terms *t, const ST_double *w, ST_int N, ST_double *mns);
+/* The weighted moments of the terms not skipped, as bin_collinear_moments()
+ * leaves them for bin_start(). For each outcome class k (0 failures, 1
+ * successes), with the terms less shift: S + k tri the packed cross
+ * products, sum + k n the sums, W[k] the weights' sum. With indicators by
+ * level classes is 1 and S the raw (n + 1) x (n + 1) cross products of all
+ * rows, the constant last. Zero-initialized; bin_moments_free() frees it. */
+typedef struct
+{
+    ST_int n;
+    ST_int *ix; /* n: the terms, ascending */
+    int classes;
+    ST_double *shift, *S, *sum;
+    ST_double W[2];
+} bin_moments;
+void bin_moments_free(bin_moments *q);
+
+/*
+ * bin_collinear(), which also returns the weighted means of the terms not
+ * skipped (means[k], NULL: none; the others are left alone) and the
+ * moments *q of its pass over the rows, by outcome y. The caller frees q,
+ * also after an error. Returns 0 or 920.
+ */
+ST_retcode bin_collinear_moments(const bin_terms *t, const unsigned char *skip, const ST_double *y,
+                                 const ST_double *w, ST_int N, int cons, unsigned char *omitted,
+                                 int *gray, ST_double *means, bin_moments *q);
+
+/*
+ * The evaluation at a start beta whose slopes are zero, from the moments q
+ * (of the model's rows and weights; keep: the K kept terms, ascending, as
+ * q numbers them): without an offset every row of an outcome has the same
+ * terms, so g and A are sums of the moments. *have is 0 when they do not
+ * give it (an offset, or probit with indicators by level): the iteration
+ * then evaluates the start itself. Returns 0 or 920.
+ */
+ST_retcode bin_start(const bin_model *m, const bin_moments *q, const ST_int *keep,
+                     const ST_double *beta, ST_double *g, ST_double *A, bin_point *start,
+                     int *have);
 
 #endif /* BINARY_MODEL_H */

@@ -7,8 +7,11 @@
  * Part of the ctools Stata plugin suite
  *
  * Kyng and Sachdeva, "Approximate Gaussian elimination for Laplacians"
- * (FOCS 2016), in the edge-by-edge form of Spielman's Laplacians.jl
- * (approxChol). Vertices are eliminated in order of (approximate) degree.
+ * (FOCS 2016), in the edge-by-edge form of Laplacians.jl by Daniel Spielman
+ * and others (https://github.com/danspielman/Laplacians.jl). The elimination,
+ * the layout of the factor and the bucket queue are adapted from that package's
+ * approxChol.jl, under the MIT license; docs/licenses/THIRD_PARTY_NOTICES has
+ * the notice. Vertices are eliminated in order of (approximate) degree.
  * Eliminating a vertex with neighbors j1..jm exactly would connect every
  * pair of them; here neighbor jt is instead joined to one later neighbor,
  * drawn in proportion to its weight, with the weight that keeps the
@@ -291,11 +294,6 @@ done:
     free(stamp);
     free(slot);
     return out;
-}
-
-hdfe_lap *hdfe_lap_factor(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew)
-{
-    return hdfe_lap_factor_limited(n, m, eu, ev, ew, 0, NULL);
 }
 
 hdfe_lap *hdfe_lap_factor_limited(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew,

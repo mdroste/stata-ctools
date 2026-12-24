@@ -36,15 +36,14 @@ the same sample and the same bins of {it:xvar}. Each {it:yvar} gets its own
 binned means and fit line, and all are drawn in one graph, with one series per
 {it:yvar} for each by-group; the legend names the {it:yvar} (and the group).
 The default {opt savedata()} dataset stores the bins of every {it:yvar}, with the variables
-{cmd:y_index} and {cmd:depvar}. The results are stored in
-{cmd:e(bindata_y}{it:#}{cmd:)}, {cmd:e(coefs_y}{it:#}{cmd:)}, and {cmd:e(fit_basis_y}{it:#}{cmd:)}, along with
-{cmd:e(num_depvars)} and {cmd:e(graphcmd)}.
+{cmd:y_index} and {cmd:depvar}. Some results have other names than with one
+{it:yvar}; see {help cbinscatter##results:Stored results}.
 
 {synoptset 28 tabbed}{...}
 {synopthdr}
 {synoptline}
 {syntab:Main}
-{synopt:{opt compat(binscatter|binscatter7|binsreg)}}use a literal file stem or run the installed {cmd:binsreg}{p_end}
+{synopt:{opt compat(binscatter|binscatter7|binsreg)}}write only {cmd:binscatter}'s files; run the installed {cmd:binscatter}; run the installed {cmd:binsreg}{p_end}
 {synopt:{opt n:quantiles(#)}}number of bins (default 20){p_end}
 {synopt:{opt c:ontrols(varlist)}}control variables to partial out via OLS{p_end}
 {synopt:{opt a:bsorb(varlist)}}fixed effects to absorb via HDFE{p_end}
@@ -52,7 +51,7 @@ The default {opt savedata()} dataset stores the bins of every {it:yvar}, with th
 {synopt:{opt meth:od(method)}}residualization method: {opt classic} (default) or {opt binsreg}{p_end}
 
 {syntab:Line Fitting}
-{synopt:{opt line:type(type)}}fit line type: {opt none}, {opt linear} (default), {opt qfit}, {opt cubic}{p_end}
+{synopt:{opt line:type(type)}}fit line type: {opt none}, {opt linear} (default), {opt qfit}, {opt cubic}, or {opt connect} (joins the bin means){p_end}
 
 {syntab:Data Options}
 {synopt:{opt discrete}}treat x as discrete (one bin per unique value){p_end}
@@ -63,8 +62,8 @@ The default {opt savedata()} dataset stores the bins of every {it:yvar}, with th
 {synopt:{opt rd(numlist)}}fit lines separately on each side of these x values{p_end}
 {synopt:{opt randvar(varname)}}quantile cutpoints from observations with {it:varname} <= {opt randcut()}{p_end}
 {synopt:{opt randcut(#)}}share (or {opt randvar()} cutoff) of the random subsample; default 1{p_end}
-{synopt:{opt randn(#)}}size of the random subsample{p_end}
-
+{synopt:{opt randn(#)}}expected size of the random subsample{p_end}
+{synopt:{opt nofastxtile}}accepted; no effect, because quantiles are always exact{p_end}
 {synopt:{opt save:data(filename)}}save bin data to file{p_end}
 {synopt:{opt replace}}let {opt savedata()} and {opt savegraph()} overwrite files{p_end}
 
@@ -154,7 +153,9 @@ large codes are allowed.
 specified variable. As in {cmd:binscatter}, the bins are the quantiles of x in
 the whole sample, and each group's points are its means within those bins;
 with {cmd:method(binsreg)} each group is binned on its own x, as in
-{cmd:binsreg}. Each group gets its own optional fit line.
+{cmd:binsreg}. Each group gets its own optional fit line. With
+{cmd:method(classic)} and a fit line, a group with one observation causes error
+2001; {cmd:linetype(none)} avoids it.
 
 {phang}
 {opt method(method)} specifies the residualization method when controls or
@@ -171,11 +172,41 @@ controls/FE. Controls and fixed effects enter the regression jointly with bin in
 
 {pstd}
 Without controls, fixed effects, or {opt by()}, both methods produce the
-same bin means.
+same bin means, unless x has no more distinct values than {opt nquantiles()}:
+{cmd:method(classic)} then makes one bin per value.
 
 {pstd}
 With {opt method(binsreg)}, singleton fixed-effect groups are retained in the
 bins and in the sample used to center adjusted means.
+
+{marker compat}{...}
+{phang}
+{opt compat(binscatter)} uses the compiled classic method and treats
+{opt savedata()} as a literal stem. Only a CSV and a do-file are written.
+For example, {cmd:savedata(plot.csv)} writes {cmd:plot.csv.csv} and
+{cmd:plot.csv.do}, leaving {cmd:plot.csv} untouched.
+
+{phang}
+{opt compat(binscatter7)} runs the installed {cmd:binscatter} with its
+exact draw order, file targets, limits, error behavior and {cmd:e()} results.
+Give only {cmd:binscatter}'s options. Restore both
+seeds and the original row order to reproduce weighted subsamples. Use
+{opt nodraw} for an undisplayed graph. Some legacy conflicts print an
+error and return success.
+
+{phang}
+{opt compat(binsreg)} runs the installed {cmd:binsreg}, using its grammar,
+speed, sample and {cmd:e()} results. Give only {cmd:binsreg}'s options.
+Install version 2.2 to match the reference
+sample and bin selection rules. Supply positional controls as in
+{cmd:cbinscatter y x w, compat(binsreg) nbins(20) at(median)}.
+Interacted fixed effects, singleton handling and {opt reghdfeopt()} follow
+the installed command.
+Use {opt binspos(es)} for equal spacing and {opt binspos(numlist)} without
+{opt nbins()} for supplied knots. {opt binsmethod()} selects the original
+IMSE procedure. {opt ci()} and {opt cb()} request pointwise and simultaneous
+intervals, with {opt simsseed()} for reproducible simulation. The original
+{opt savedata()} writes the layer grids and interval endpoints.
 
 
 {dlgtab:Line Fitting}
@@ -197,7 +228,8 @@ fit to the residualized x and y after adding their sample means back, as
 {cmd:binscatter} does, so line and points share one scale and the coefficients
 match {cmd:binscatter}'s {cmd:e(y1_coefs)}. With {opt method(binsreg)}, the
 polynomial is fit jointly with the controls and absorbed effects and evaluated
-at the controls' means, as {cmd:binsreg}'s {opt polyreg()} does.
+at the controls' means (factor-variable terms at 0), as the points are and as
+{cmd:binsreg}'s {opt polyreg()} does.
 Without controls in the fit, when x has no more distinct values than the
 polynomial's order, a lower power is omitted, as {cmd:regress} does in
 {cmd:binscatter}. For example, with two distinct values, {cmd:linetype(qfit)}
@@ -283,7 +315,8 @@ With {opt randvar()}, the subsample is the observations with
 {opt randcut()} must be strictly between 0 and 1, and each observation gets a
 {cmd:runiform()} draw with the sample sorted by x, as in {cmd:binscatter}, so
 the same {help set seed:seed} gives the same subsample. {opt randn(#)} sets
-{opt randcut()} to {it:#} divided by the sample size; if {it:#} exceeds the
+{opt randcut()} to {it:#} divided by the sample size, so the subsample has about
+{it:#} observations; if {it:#} exceeds the
 sample size, the whole sample is used and a note is displayed. With
 {opt randn()}, the values of the {opt randvar()} variable must lie in [0,1]. If
 there are more bins than subsample observations plus one, the command exits
@@ -293,12 +326,6 @@ then made, but, unlike {cmd:binscatter}, {cmd:cbinscatter} still exits with an
 error for invalid values. With weights and ties in x, the tied observations
 drawn may differ from those of {cmd:binscatter}. These options are not allowed
 with {cmd:method(binsreg)} or {opt nofastxtile}.
-
-{phang}
-{opt compat(binscatter)} uses the compiled classic method and treats
-{opt savedata()} as a literal stem. Only a CSV and a do-file are written.
-For example, {cmd:savedata(plot.csv)} writes {cmd:plot.csv.csv} and
-{cmd:plot.csv.do}, leaving {cmd:plot.csv} untouched.
 
 {phang}
 {opt savedata(filename)} saves the bin data. If {it:filename} has no extension
@@ -397,8 +424,8 @@ and the {opt genxq()} variable.
 
 {phang}
 {opt reportreg} displays the regressions behind the fit lines, as
-{cmd:binscatter} does, on the same sample as the bins, and stores their
-coefficients in {cmd:e(reportreg_b)}. All weight types are allowed; with
+{cmd:binscatter} does, on the same sample as the bins. With one {it:yvar}, it
+stores their coefficients in {cmd:e(reportreg_b)}. All weight types are allowed; with
 {opt iweight}s, absorbed effects enter these regressions as indicators.
 
 {phang}
@@ -413,10 +440,13 @@ coefficients in {cmd:e(reportreg_b)}. All weight types are allowed; with
 {title:Control and weight handling}
 
 {pstd}
-Observations with missing weights are excluded. Weights must be positive, and
-{opt fweight}s must be integers. Factor-variable controls and interactions are
-expanded before estimation, and collinear controls are omitted. Fixed effects
-are removed by iterative projection.{p_end}
+Observations with a missing or zero weight are excluded. A negative weight is an
+error (402), as is a noninteger {opt fweight} (401). Factor-variable controls and interactions are
+expanded before estimation, and collinear controls are omitted. With
+{opt method(classic)}, the controls omitted are those that {helpb regress} omits
+({helpb areg} with one absorbed variable, {cmd:reghdfe} with several). One absorbed
+variable is removed exactly, several by iterative projection; if the iterations
+do not converge, the command exits with error 459.{p_end}
 
 
 {marker examples}{...}
@@ -485,29 +515,9 @@ residualization method.
 {dlgtab:Differences from binsreg}
 
 {pstd}
-{opt compat(binscatter7)} runs the installed {cmd:binscatter} with its
-exact draw order, file targets, limits and error behavior. Restore both
-seeds and the original row order to reproduce weighted subsamples. Use
-{opt nodraw} for an undisplayed graph. Some legacy conflicts print an
-error and return success. {opt compat(binscatter)} retains the compiled
-algorithm and selects classic file targets.
-
-{pstd}
-{opt compat(binsreg)} runs the installed {cmd:binsreg}, using its grammar,
-speed, sample and stored results. Install version 2.2 to match the reference
-sample and bin selection rules. Supply positional controls as in
-{cmd:cbinscatter y x w, compat(binsreg) nbins(20) at(median)}.
-Interacted fixed effects, singleton handling and {opt reghdfeopt()} follow
-the installed command. Omit {opt method()} and {opt threads()}.
-Use {opt binspos(es)} for equal spacing and {opt binspos(numlist)} without
-{opt nbins()} for supplied knots. {opt binsmethod()} selects the original
-IMSE procedure. {opt ci()} and {opt cb()} request pointwise and simultaneous
-intervals, with {opt simsseed()} for reproducible simulation. The original
-{opt savedata()} writes the layer grids and interval endpoints.
-
-{pstd}
 {cmd:method(binsreg)} computes {cmd:binsreg}'s binned means on fixed quantile
-bins of the raw x. This compiled method omits the following features:
+bins of the raw x. This compiled method omits the following features
+({help cbinscatter##compat:compat(binsreg)} has them):
 
 {phang2}o the IMSE-optimal number of bins, {opt binsmethod()}, {opt nbinsrot()},
 {opt binspos()}, {opt pselect()}, and {opt sselect()};{p_end}
@@ -540,10 +550,11 @@ In the compiled method specify {cmd:binsreg}'s positional controls ({cmd:binsreg
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Scalars}{p_end}
 {synopt:{cmd:e(N)}}number of observations used{p_end}
-{synopt:{cmd:e(N_dropped)}}observations dropped due to missing values{p_end}
+{synopt:{cmd:e(N_dropped)}}observations dropped due to missing values (one {it:yvar} only){p_end}
 {synopt:{cmd:e(nquantiles)}}requested number of quantile bins{p_end}
 {synopt:{cmd:e(num_groups)}}number of by-groups{p_end}
-{synopt:{cmd:e(discrete)}}1 if the bins are the values of x ({opt discrete}, or fewer values than {opt nquantiles()}){p_end}
+{synopt:{cmd:e(num_depvars)}}with several {it:yvar}s, their number{p_end}
+{synopt:{cmd:e(discrete)}}1 if the bins are the values of x ({opt discrete}, or no more values than {opt nquantiles()}){p_end}
 
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Macros}{p_end}
@@ -556,15 +567,22 @@ In the compiled method specify {cmd:binsreg}'s positional controls ({cmd:binsreg
 {synopt:{cmd:e(by)}}by variable{p_end}
 {synopt:{cmd:e(linetype)}}fit line type{p_end}
 {synopt:{cmd:e(rd)}}with {opt rd()}, the break points{p_end}
-{synopt:{cmd:e(graphcmd)}}the {cmd:twoway} command that drew the graph{p_end}
+{synopt:{cmd:e(graphcmd)}}the {cmd:twoway} command that drew the graph (not with {opt nograph}){p_end}
 
 {synoptset 20 tabbed}{...}
-{p2col 5 20 24 2: Matrices}{p_end}
-{synopt:{cmd:e(bindata)}}matrix of bin statistics: by_group, bin_id, x_mean, y_mean, n_obs{p_end}
-{synopt:{cmd:e(coefs)}}fit line coefficients, one row per by-group (and {opt rd()} interval): constant, x, x^2, x^3 (for a polynomial fit){p_end}
-{synopt:{cmd:e(fit_basis)}}stable curve representation: a0, a1, a2, a3, center, scale; evaluate a0+a1*z+a2*z^2+a3*z^3 with z=(x-center)/scale{p_end}
-{synopt:{cmd:e(fit_stats)}}R-squared and number of observations of each fit{p_end}
+{p2col 5 20 24 2: Matrices with one {it:yvar}}{p_end}
+{synopt:{cmd:e(bindata)}}one row per bin (unused rows, at the end, are missing); the columns are, in order, by-group, bin, mean of x, mean of y, and number of observations{p_end}
+{synopt:{cmd:e(coefs)}}with a fit line, its coefficients, one row per by-group (and {opt rd()} interval); the columns are, in order, constant, x, x^2, x^3{p_end}
+{synopt:{cmd:e(fit_basis)}}with a fit line, stable curve representation: a0, a1, a2, a3, center, scale; evaluate a0+a1*z+a2*z^2+a3*z^3 with z=(x-center)/scale{p_end}
+{synopt:{cmd:e(fit_stats)}}with a fit line, R-squared and number of observations of each fit{p_end}
 {synopt:{cmd:e(reportreg_b)}}with {opt reportreg}, the coefficients of each group's fit regression, one row per by-group (and {opt rd()} interval){p_end}
+
+{p2col 5 20 24 2: Matrices with several {it:yvar}s}{p_end}
+{synopt:{cmd:e(bindata_y}{it:#}{cmd:)}}as {cmd:e(bindata)}, for the {it:#}th {it:yvar}{p_end}
+{synopt:{cmd:e(coefs_y}{it:#}{cmd:)}}as {cmd:e(coefs)}, for the {it:#}th {it:yvar}{p_end}
+{synopt:{cmd:e(fit_basis_y}{it:#}{cmd:)}}as {cmd:e(fit_basis)}, for the {it:#}th {it:yvar}{p_end}
+
+{p2col 5 20 24 2: Matrices in both cases}{p_end}
 {synopt:{cmd:e(rdintervals)}}with {opt rd()}, each interval's bounds ({cmd:gt}, {cmd:lt_eq}), as in {cmd:binscatter}{p_end}
 {synopt:{cmd:e(y}{it:#}{cmd:_coefs)}}with a fit line, {cmd:binscatter}'s coefficients of the {it:#}th y's fits: the x terms from the highest power down and {cmd:_cons}, one row per by() group and {opt rd()} interval, named {cmd:by}{it:#}{cmd::rd}{it:#}{p_end}
 {synopt:{cmd:e(byvalues)}}with a numeric {opt by()} variable, its values, one row per group ({cmd:by1}, {cmd:by2}, ...), as in {cmd:binscatter}{p_end}

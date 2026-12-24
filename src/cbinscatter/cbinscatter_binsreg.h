@@ -31,6 +31,7 @@
  *   weights     - observation weights (NULL if unweighted)
  *   N           - number of observations
  *   K           - number of control variables
+ *   at_zero     - controls evaluated at 0 instead of their mean (NULL: none)
  *   result      - ByGroupResult with bins to update (bins[].y_mean will be modified)
  *
  * Returns:
@@ -43,6 +44,7 @@ ST_retcode adjust_bins_binsreg(
     const ST_double *weights,
     ST_int N,
     ST_int K,
+    const unsigned char *at_zero,
     ByGroupResult *result
 );
 
@@ -64,6 +66,7 @@ ST_retcode adjust_bins_binsreg(
  *   weight_type - type of weights (0=none, 1=aweight, 2=fweight, 3=pweight)
  *   maxiter     - maximum iterations for HDFE convergence
  *   tolerance   - convergence tolerance for HDFE
+ *   at_zero     - controls evaluated at 0 instead of their mean (NULL: none)
  *   result      - ByGroupResult with bins to update
  *
  * Returns:
@@ -81,6 +84,7 @@ ST_retcode adjust_bins_binsreg_hdfe(
     ST_int weight_type,
     ST_int maxiter,
     ST_double tolerance,
+    const unsigned char *at_zero,
     ByGroupResult *result
 );
 

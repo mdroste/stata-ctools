@@ -192,6 +192,7 @@ typedef struct CImportContext {
     char reported_encoding[256];        /* Native r(encoding), before UTF-8 conversion */
     char *converted_data;               /* UTF-8 converted data (NULL if no conversion) */
     size_t converted_size;              /* Size of converted data */
+    bool quoted_cr;                     /* A strict quoted field holds a lone CR, which ends a line */
     double time_encoding;               /* Time spent on encoding detection/conversion */
 
     /* Warning tracking for unmatched quotes */

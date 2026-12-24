@@ -18,6 +18,9 @@
  * deferred (strL in memory) are read when the chunk is served, through
  * csql_read_strls.
  */
+#include <math.h>
+#include <stdio.h>
+
 #include "csql/csql_internal.h"
 #include "ctools_utf8.h"
 
@@ -58,6 +61,21 @@ typedef struct
     const int *vars;      /* [nsrc] plugin variable of a deferred column; NULL:
                              column j reads variable j + 1 */
 } csql_scan_def;
+
+/* A date csql_map_store could not hold (its *invalid): an error that names
+ * the variable (both scans). */
+static inline int csql_date_error(csql_pre *pre, csql_map m, int invalid, const char *name)
+{
+    const char *kind = m == CSQL_MAP_DATE_M ? "monthly" : m == CSQL_MAP_DATE_Q ? "quarterly" :
+                       m == CSQL_MAP_DATE_H ? "half-yearly" : m == CSQL_MAP_DATE_W ? "weekly" : "daily";
+    if (invalid == 1)
+        snprintf(pre->error, sizeof(pre->error),
+                 "fractional %s date in variable %s; specify nodatetime to preserve its value", kind, name);
+    else
+        snprintf(pre->error, sizeof(pre->error),
+                 "a value of variable %s is outside the range of SQL dates; specify nodatetime to preserve it", name);
+    return 459;
+}
 
 /* Bitmap helpers */
 static inline void csql_valid_set(uint64_t *v, size_t i) { v[i >> 6] |= UINT64_C(1) << (i & 63); }

@@ -6,7 +6,7 @@ if "`__workload'" == "" {
 
 if "`__workload'" == "command_performance" {
 * Repeated end-to-end benchmarks of one frozen build per Stata session.
-* Use prepare_command_performance.py; baseline/candidate sessions run ABBA.
+* Run through `bench.py commands`; baseline/candidate sessions run ABBA.
 * A benchmark-only monotonic clock measures elapsed time.
 args buildpath label outdir cases datadir
 if `"`datadir'"'=="" local datadir `"`outdir'"'

@@ -150,7 +150,7 @@ static ST_double cqreg_bandwidth_hsheather(ST_int N, ST_double q, ST_double alph
     /*
      * Hall-Sheather (1988) optimal bandwidth for quantile regression.
      *
-     * Formula (from R's quantreg package):
+     * Formula (R's quantreg uses the same one):
      * h = n^{-1/3} * z_{1-alpha/2}^{2/3} * ((1.5 * phi(z_q)^2) / (2*z_q^2 + 1))^{1/3}
      *
      * where:

@@ -943,7 +943,8 @@ static ST_retcode ci_compute(const char *args)
         status = ci_all_segments(&plan, fx, fw, fine_starts, nfine, subR, K, fmom, threads);
         if (status != STATA_OK)
             goto failed;
-        #pragma omp parallel for schedule(dynamic, 16) num_threads(threads) if (threads > 1 && G > 1)
+        int oom = 0;
+        #pragma omp parallel for schedule(dynamic, 16) num_threads(threads) if (threads > 1 && G > 1) reduction(|:oom)
         for (size_t g = 0; g < G; g++)
         {
             ci_decomp_input in;
@@ -952,7 +953,12 @@ static ST_retcode ci_compute(const char *args)
             in.sub = subR + cell_fine[g] * K;
             in.whole = R + g * KD;
             in.total = mom[g];
-            ci_decomp_compute(&plan, &in, R + g * KD + K);
+            oom |= ci_decomp_compute(&plan, &in, R + g * KD + K) != STATA_OK;
+        }
+        if (oom)
+        {
+            status = STATA_ERR_MEMORY;
+            goto failed;
         }
         /* the subgroup rows */
         S = ctools_safe_malloc2(nfine ? nfine : 1, (9 + K) * sizeof(*S));

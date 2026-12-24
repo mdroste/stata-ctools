@@ -60,6 +60,64 @@ foreach n in 0 1 31 100000 500000 1000000 {
     }
 }
 
+* Text typed with an escaped macro, "\$x" or "\`x'", reaches Stata as typed: it
+* is not expanded a second time, in C or in replace. Nor does a literal end
+* early at an apostrophe or a left quote.
+foreach n in 200 500000 {
+    clear
+    quietly set obs `n'
+    quietly gen float y = _n
+    quietly gen byte g = mod(_n, 2)
+    quietly gen str8 s = cond(mod(_n, 3) == 0, char(36) + "x", cond(mod(_n, 5) == 0, char(96) + "x'", ///
+        cond(mod(_n, 7) == 0, "'t", "z" + char(96))))
+    global x "z"
+    local x "z"
+    foreach c in replace creplace {
+        local p = cond("`c'" == "replace", "want", "got")
+        forvalues i = 1/6 {
+            quietly gen str12 `p'`i' = "before"
+        }
+        forvalues i = 7/10 {
+            quietly gen float `p'`i' = 0
+        }
+        quietly gen byte `p'11 = 0
+        capture noisily {
+            `c' `p'1 = "\$x\$ and \$US"
+            `c' `p'2 = "\`x'" if y > 7
+            `c' `p'3 = "'t is"
+            `c' `p'4 = "z\`"
+            `c' `p'5 = `"a "\$x" b"' if s == `"\$x"'
+            quietly by g (y), sort: `c' `p'6 = s[_n-1] + "\$x" if s != "\`x'"
+            sort y
+            `c' `p'7 = y if s == "\$x"
+            `c' `p'8 = y if s == "\`x'" in 7/99
+            `c' `p'9 = y if s == "'t" | s == "z\`"
+            `c' `p'10 = strpos("\$x", s) + strlen("\`x'")
+            `c' `p'11 = s == "'t" | s == "\$x"
+            if "`c'" == "creplace" {
+                forvalues i = 1/11 {
+                    assert got`i' == want`i'
+                    assert "`: type got`i''" == "`: type want`i''"
+                }
+            }
+        }
+        local rc = _rc
+        if "`c'" == "replace" {
+            quietly count if want1 == char(36) + "x" + char(36) + " and " + char(36) + "US"
+            local rc = `rc' | r(N) != `n'
+        }
+        if `rc' test_fail "n=`n' `c': escaped macros" "r(`rc')"
+        else test_pass "n=`n' `c': escaped macros"
+        * outside a literal the macro is an error, as in replace
+        capture `c' `p'7 = \$x if y > 5
+        local rc_`c' = _rc
+    }
+    if `rc_replace' & `rc_replace' == `rc_creplace' test_pass "n=`n': macro outside a literal"
+    else test_fail "n=`n': macro outside a literal" "r(`rc_creplace'), not r(`rc_replace')"
+    macro drop x
+    local x
+}
+
 * All storage types, automatic widening and nopromote.
 foreach type in byte int long float double {
     clear
@@ -265,6 +323,17 @@ forvalues k = 1/4 {
     else test_pass "c(changed) unset when accelerated creplace changes nothing (`kind')"
 }
 clear
+* A ~= after a != groups differently from the other chains
+clear
+quietly set obs 60000
+quietly gen double x = mod(_n, 3)
+quietly gen byte v = 9
+foreach expr in "x!=1~=5" "x~=1!=5" "x!=1!=5" "x~=1~=5" {
+    _cr_compare "v = `expr'"
+}
+_cr_compare "v = abs (x)" "" "error"
+clear
+
 
 print_summary "creplace parity"
 global CTOOLS_TEST_COMPLETE "checks"

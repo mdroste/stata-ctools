@@ -17,11 +17,11 @@ tabulate _merge
 
 ## Overview
 
-`cmerge` joins datasets by matching key variables. It uses C code for data loading, sorting, and matching, and calls Stata's `merge` for datasets containing `strL` variables.
+`cmerge` joins datasets by matching key variables. It uses C code for data loading, sorting, and matching, and calls Stata's `merge` in [a few cases](#storage-types-and-strl-variables), such as datasets with `strL` variables.
 
 ## Syntax
 
-```stata
+```text
 cmerge merge_type varlist using filename [, options]
 ```
 
@@ -44,7 +44,10 @@ key order (the first pairing of each), then, in key order, the using-only
 observations and the other `1:m` or `m:m` pairings. A `1:1` result without
 using-only observations is sorted by the keys. When `merge` sorts a master with
 tied keys, its order within ties depends on `set sortseed`; `cmerge` keeps the
-existing order. With `m:m`, this can change which payloads are paired,
+existing order. When `merge` does the work (see
+[below](#storage-types-and-strl-variables)), ties follow the sort seed here
+too: `preserve_order(1)` restores the master's order, and `set sortseed` makes the
+ties repeatable. With `m:m`, the order of ties can change which payloads are paired,
 including which last row gets repeated. Prefer unique keys or add a sequence
 number within each key. To replicate a prior run, restore the input order
 and sort seed and specify `compat(merge)`.
@@ -53,12 +56,12 @@ and sort seed and specify `compat(merge)`.
 
 | Option | Description |
 |--------|-------------|
-| `keep(results)` | Keep `master`, `using`, `match`, `match_update`, `match_conflict`, or codes 1–5 |
+| `keep(results)` | Keep `master`, `using`, `match`, `match_update`, `match_conflict`, or codes 1–5. With `update`, `match` is only code 3; `keep(3 4 5)` keeps every match |
 | `assert(results)` | Verify merge results match expected values |
 | `generate(varname)` | Name for merge indicator variable (default: `_merge`) |
 | `nogenerate` | Do not create merge indicator variable |
 | `keepusing(varlist)` | Variables to keep from using dataset |
-| `sorted` | Assert data is already sorted (skip internal sorting) |
+| `sorted` | Assert that both datasets are marked as sorted by the keys, as after `sort` or `csort`. Data without the mark give error 5, even when they are in order. `cmerge` skips the sort of marked data even without this option |
 | `force` | Retain master type for incompatible non-key variables; key types must match |
 | `noreport` | Suppress merge result table |
 | `verbose` | Display a timing breakdown after the merge table |
@@ -81,7 +84,7 @@ before each merge. The named using file must contain the indicated keys
 and any variables listed in `keepusing()`. See [Quick start](#quick-start)
 for an example that creates its own inputs.
 
-```stata
+```stata template
 * One-to-one merge
 cmerge 1:1 id using data2.dta
 
@@ -107,11 +110,11 @@ The `_merge` variable (or variable specified by `generate()`) indicates:
 
 | Value | Label | Meaning |
 |-------|-------|---------|
-| 1 | master only | Observation from master, no match in using |
-| 2 | using only | Observation from using, no match in master |
-| 3 | matched | Observation matched without an update or conflict |
-| 4 | match update | Missing master values updated, without a conflict |
-| 5 | match conflict | Conflicting nonmissing values found |
+| 1 | Master only (1) | Observation from master, no match in using |
+| 2 | Using only (2) | Observation from using, no match in master |
+| 3 | Matched (3) | Observation matched without an update or conflict |
+| 4 | Missing updated (4) | Missing master values updated, without a conflict |
+| 5 | Nonmissing conflict (5) | Conflicting nonmissing values found |
 
 ## Stored results
 
@@ -121,13 +124,16 @@ The `_merge` variable (or variable specified by `generate()`) indicates:
 
 | Result | Description |
 |--------|-------------|
-| `r(N)` | Number of observations after merge |
+| `r(N)` | Number of observations in the result, after `keep()` |
 | `r(N_1)` | Number of observations only in master |
 | `r(N_2)` | Number of observations only in using |
-| `r(N_3)` | Matches without updates or conflicts |
-| `r(N_4)` | Updated matches (with `update`) |
-| `r(N_5)` | Conflicting matches (with `update`) |
+| `r(N_3)` | Number of matches; with `update`, only those neither updated nor in conflict |
+| `r(N_4)` | With `update`, matches with missing values updated |
+| `r(N_5)` | With `update`, matches with conflicting nonmissing values |
 | `r(time)` | With `verbose`, elapsed time in seconds (the breakdown's wall clock total); missing otherwise, and when `merge` is used |
+
+`r(N_1)` to `r(N_5)` count the merge results before `keep()` drops any. Without
+`update`, `r(N_4)` and `r(N_5)` are absent, or 0 when `merge` does the work.
 
 ### Macros
 
@@ -151,11 +157,12 @@ incompatible type keeps the master's type, and the using values are treated as
 missing. Key variables must both be numeric or both be string, even with
 `force`.
 
-When either dataset has a strL variable that the merge keeps, `cmerge` runs
-`merge`. With `tempdta`, `cmerge` does such
+`cmerge` runs `merge` when either dataset has a `strL` variable that the merge
+keeps, when either has no observations, or when there are more than 32 key
+variables. With `tempdta`, `cmerge` does the `strL`
 merges itself, with the same result, through a temporary `.dta` file about the
-size of the merged data. On 10 million master observations this took about
-half the time of `merge`; on 2 million it was about 10% slower. The option is
+size of the merged data. This can be much faster than `merge` for large merges
+(about 10 million observations) and somewhat slower for smaller ones. The option is
 not the default because the file may be written to disk. It has no effect
 without strL variables and is not used when the master has frame alias
 variables.

@@ -42,7 +42,7 @@
 {synopt:{opt fast}}skip data recovery after an error or interruption{p_end}
 {syntab:Reporting}
 {synopt:{opt compat(joinby)}}use the original key, ordering and result rules{p_end}
-{synopt:{opt verbose}}display detailed timing information{p_end}
+{synopt:{opt v:erbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
 
@@ -107,8 +107,10 @@ data that have no match, {cmd:unmatched(using)} those of the using data, and
 {opt _merge(varname)} names the variable that marks the source of each
 observation: 1 for an observation from the master data only, 2 from the using
 data only, and 3 from both. The default name is {cmd:_merge}. As in
-{cmd:joinby}, the variable is created only when {opt unmatched()} or
-{opt _merge()} is specified.
+{cmd:joinby}, the variable is created only with {cmd:unmatched(master)},
+{cmd:unmatched(using)}, {cmd:unmatched(both)} or {opt _merge()}. As in
+{cmd:joinby}, every join that is not empty defines the value label
+{cmd:__MERGE}, even without the variable.
 
 {phang}
 {opt nolabel} prevents copying the value-label definitions of {it:filename}.
@@ -126,6 +128,7 @@ it exceeds {cmd:c(max_preservemem)}.
 {phang}
 {opt fast} skips recovery to reduce memory use. An error or interruption can
 leave a partially joined dataset. It cannot be combined with {opt snapshot}.
+Before Stata 16 it has no effect: {cmd:cjoinby} always uses {cmd:preserve}.
 
 {dlgtab:Reporting}
 
@@ -151,8 +154,9 @@ observations keep their order. Using-only observations come last, in the order
 of the key variables. If the master data are sorted, the result is sorted the
 same way, as with {cmd:joinby}: the using-only observations are placed by their
 values of the sort variables (their key values, and missing values in the
-master's other variables), after the master observations they tie with. Within
-ties, {cmd:joinby}'s order depends on {help set sortseed}; {cmd:cjoinby}'s
+master's other variables), after the master observations they tie with. If
+{opt update} changes a sort variable, the result is sorted by its new values.
+Within ties, {cmd:joinby}'s order depends on {help set sortseed}; {cmd:cjoinby}'s
 order is the same in every run.
 
 {pstd}
@@ -184,7 +188,7 @@ of each master observation; {cmd:joinby} keeps it on one of the pairings.
 By default, an error or interruption restores the master data. Recovery uses
 an in-memory copy of the observations the join moves on Stata 16 or later,
 and {help preserve} on earlier versions. {opt snapshot} selects
-{cmd:preserve} on every version. {opt fast} disables recovery. The plugin
+{cmd:preserve} on every version. The plugin
 accepts at most 2,147,483,647 observations in each input and in the
 result. {opt compat(joinby)} uses Stata's own limits.
 

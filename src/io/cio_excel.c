@@ -29,7 +29,7 @@ int cio_excel_workbook(const char *kind)
         xls_error_t error;
         xlsWorkBook *book = xls_open_file(path, "UTF-8", &error);
         if (!book)
-            return 603;
+            return error == LIBXLS_ERROR_MALLOC ? 909 : 603;
         rc = cio_save_number("__cio_nworksheets", book->sheets.count);
         for (unsigned j = 0; !rc && j < book->sheets.count; j++)
         {
@@ -44,10 +44,10 @@ int cio_excel_workbook(const char *kind)
                 rc = 909;
                 break;
             }
-            if (xls_parseWorkSheet(sheet) != LIBXLS_OK)
+            if ((error = xls_parseWorkSheet(sheet)) != LIBXLS_OK)
             {
                 xls_close_WS(sheet);
-                rc = 610;
+                rc = error == LIBXLS_ERROR_MALLOC ? 909 : 610;
                 break;
             }
             /* The same used range as the import, formatted blanks included */

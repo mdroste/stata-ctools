@@ -58,5 +58,37 @@ _csb_saved "xtset data, by another variable" fast : , by(g) saving("@", replace)
 _csb_saved "xtset data, generic route" generic : r(mean), by(g) saving("@", replace) : ci means y
 _csb_saved "xtset data, mean" fast : _b, by(g) saving("@", replace) : mean y
 
+
+* the data in memory keep their file name, and e(sample) of the last group
+capture program drop _csb_after
+program define _csb_after
+    gettoken name 0 : 0
+    tempfile data out
+    preserve
+    quietly save `"`data'"'
+    foreach cmd in statsby cstatsby {
+        quietly use `"`data'"', clear
+        quietly `cmd' _b, by(g) saving(`"`out'"', replace) : `0'
+        local file_`cmd' `"`c(filename)'"'
+        local fns_`cmd' : e(functions)
+        quietly count if e(sample)
+        local n_`cmd' = r(N)
+        quietly summarize id if e(sample)
+        local sum_`cmd' = r(sum)
+        capture drop __e
+        quietly save `"`data'"', replace
+    }
+    restore
+    if `n_statsby' > 0 & `n_statsby' == `n_cstatsby' & `sum_statsby' == `sum_cstatsby' & ///
+        "`fns_statsby'" == "`fns_cstatsby'" & `"`file_statsby'"' == `"`file_cstatsby'"' test_pass "`name'"
+    else test_fail "`name'" `"e(sample) `n_cstatsby' instead of `n_statsby', file `file_cstatsby'"'
+end
+_csb_sdata
+_csb_after "after saving(), regress" regress y x
+_csb_after "after saving(), generic route" qreg y x if x > 0
+_csb_after "after saving(), mean" mean y x
+* a command without in, on data sorted otherwise
+sort x
+_csb_after "after saving(), a command that sorts" logit g2 y if g2 < 2
 print_summary "cstatsby saving()"
 global CTOOLS_TEST_COMPLETE "checks"

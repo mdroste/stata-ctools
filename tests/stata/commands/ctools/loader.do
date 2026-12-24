@@ -19,7 +19,7 @@ foreach cmd of local mocked_cmds {
     filefilter `"`source'"' "`root'/mismatch/`cmd'.ado", from("__ado_protocol \Q") to("__ado_protocol \Q0")
     local mocked = `mocked' & r(occurrences) == cond("`cmd'"=="creplace", 2, 1)
     filefilter `"`source'"' "`root'/none/`cmd'.ado", from("ctools_plugin, \Qversion\Q") to("ctools_plugin, \Qclock\Q")
-    local mocked = `mocked' & r(occurrences) == cond("`cmd'"=="creplace", 2, 1)
+    local mocked = `mocked' & r(occurrences) == 1
 }
 if `mocked' test_pass "loader mocks built from the commands' own _ctools_load"
 else test_fail "loader mocks built from the commands' own _ctools_load" "the protocol stamp or the identity call was not found"

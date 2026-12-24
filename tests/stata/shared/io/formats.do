@@ -199,6 +199,7 @@ cio_import_test using "temp/io_allformats/fixture.zsav", kind(spss) name("ZSAV c
 cio_import_test using "temp/io_allformats/long.sas7bdat", kind(sas) name("SAS long strings; valid display format") longstring
 cio_import_test using "temp/io_allformats/long.sas7bdat", kind(sas) name("SAS catalogue definitions; valid display format") longstring opts(bcat("temp/io_allformats/labels.sas7bcat"))
 cio_import_test using "temp/io_allformats/formats.sav", kind(spss) name("SPSS display formats and user-defined missing values") nativebadfmt
+cio_import_test using "temp/io_allformats/widths.sav", kind(spss) name("SPSS date, time and dollar formats by width and decimals")
 cio_import_test using "temp/io_allformats/formats.sas7bdat", kind(sas) name("SAS standard and custom format names")
 cio_import_test using "temp/io_allformats/nonint.sav", kind(spss) name("SPSS non-integer and out-of-range value labels are skipped")
 
@@ -256,10 +257,11 @@ gen strL text=2100*"a"
 export excel using "temp/io_allformats/native/long.xlsx", firstrow(variables) replace
 cio_import_test using "temp/io_allformats/native/long.xlsx", kind(excel) name("XLSX long strings and types") opts(firstrow)
 
-foreach shape in shape0 shape1 shape3 shape5 shape8 shape11 shape13 shape15 shape18 shape21 shape23 shape25 shape28 shape31 multipart nullrecord {
+foreach shape in shape0 shape1 shape3 shape5 shape8 shape11 shape13 shape15 shape18 shape21 shape23 shape25 shape28 shape31 multipart nullrecord emptyline emptypolygon {
     cio_import_test using "temp/io_allformats/`shape'.shp", kind(shp) name("SHP `shape' reader binary headers")
     import shp using "temp/io_allformats/`shape'.shp", clear
-    if "`shape'"=="shape0" continue
+    * native's writer fails (3301) on what it reads from a file with an empty shape
+    if inlist("`shape'","shape0","emptyline","emptypolygon") continue
     if inlist("`shape'","shape28","shape31") {
         cio_error_test, name("SHP `shape' native unsupported measure export") verb(export) cmd(shp "temp/io_allformats/<side>/failure.shp", replace)
     }
@@ -663,6 +665,45 @@ foreach spec in "a2 a3" "a a1 a2" "lab1 lab2 lab" "abcdefgh1 abcdefgh2" "abcdefg
     _h4b_xport "`spec'"
     cio_export_test, kind(sasxport5) ext(xpt) name("XPORT5 rename: `spec'") opts(rename)
 }
+
+/* XPORT 8 formats with a width, as SAS writes them, patched into the NAMESTR
+   record: seconds get no clock format, as in native; days show as %td. */
+clear
+quietly set obs 1
+gen double v = 1.8e9 + 1
+export sasxport8 using "temp/io_allformats/native/width.v8xpt", replace
+mata: _x8 = cio_read_file("temp/io_allformats/native/width.v8xpt")
+mata: _x8at = floor((strpos(_x8, "NAMSTV8") - 1)/80)*80 + 80
+foreach spec in "D 0 %15.4g" "E 0 %15.4e" "COMMA 0 %20.0gc" "COMMAX 0 %20.0gc" "BEST 0 %10.0g" "MONTH 0 %tdnn" "QTR 0 %tdq" "MONYY 0 %tdMonthCCYY" "YEAR 0 %tdCCYY" "YYMMDD 0 %tdYYNNDD" "MMDDYY 0 %tdNN/DD/YY" "JULIAN 0 %8.0f" "D 12 %10.0g" "DATETIME 20 %10.0g" "TIME 8 %10.0g" "DATEAMPM 19 %10.0g" "E8601DT 19 %10.0g" "DATETIME 0 %tc" "DATE 9 %td" "MMDDYYS 10 %td" {
+    tokenize `spec'
+    mata: _x8new = substr(_x8, 1, _x8at + 56) + "`1'" + (8 - strlen("`1'"))*" " + char(0) + char(`2') + substr(_x8, _x8at + 67, .)
+    mata: cio_write_file("temp/io_allformats/result/width.v8xpt", _x8new)
+    capture noisily {
+        cimport sasxport8 using "temp/io_allformats/result/width.v8xpt", clear
+        assert v == 1.8e9 + 1
+        assert "`: format v'" == "`3'"
+    }
+    cio_record "XPORT8 format `1'`2'." `=_rc'
+}
+mata: mata drop _x8 _x8at _x8new
+
+* Display formats in XPORT files: version 8 keeps the kind of a numeric format
+* and the date unit, version 5 the date formats, %d included
+clear
+quietly set obs 2
+local i 0
+foreach f in %12.3f %-12.2f %012.2f %12,2f %12.3e %9.0g %12.0gc %12.2fc %12,2fc %21x %16H %d %-d %dN/D/Y %td %-tdCCYY %tm %tq %tw %th %ty %tc {
+    local ++i
+    gen double v`i' = 400 + _n
+    format v`i' `f'
+}
+foreach pair in "sasxport5 xpt" "sasxport8 v8xpt" {
+    gettoken kind ext : pair
+    local ext = strtrim("`ext'")
+    cio_export_test, kind(`kind') ext(`ext') name("`kind' display formats")
+}
+export sasxport8 using "temp/io_allformats/native/kinds.v8xpt", replace
+cio_import_test using "temp/io_allformats/native/kinds.v8xpt", kind(sasxport8) name("XPORT8 display formats read")
 
 print_summary "import and export formats"
 global CTOOLS_TEST_COMPLETE "checks"

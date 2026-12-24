@@ -59,9 +59,12 @@
 
 /* Helper modules */
 #include "ctools_sort_pairs.h"
+#include "ctools_sort_ordered.h"
 #include "cmerge_keys.h"
 #include "cmerge_group_search.h"
 #include "cmerge_join.h"
+#include "cmerge_rows.h"
+#include "cmerge_file.h"
 #include "cmerge_io.h"
 
 /* ============================================================================
@@ -96,7 +99,8 @@ static int *cmerge_grow(int **buf, size_t *cap, size_t n)
 }
 
 /* Read n integers from local macro `name` (the ado's local, prefixed by "_").
- * Fails on truncation, missing values or trailing tokens. */
+ * Returns 1, or 0 on truncation, missing values or trailing tokens, or -1 when
+ * memory runs out. */
 static int cmerge_macro_ints(const char *local, int *out, size_t n)
 {
     char name[40];
@@ -104,7 +108,7 @@ static int cmerge_macro_ints(const char *local, int *out, size_t n)
     if (n > (size_t)INT_MAX / 16) return 0;
     size_t size = n * 12 + 16;
     char *buf = (char *)malloc(size);
-    if (!buf) return 0;
+    if (!buf) return -1;
     buf[0] = '\0';
     int ok = SF_macro_use(name, buf, (int)size) == 0 && strlen(buf) < size - 1;
     const char *p = buf;
@@ -114,8 +118,6 @@ static int cmerge_macro_ints(const char *local, int *out, size_t n)
     free(buf);
     return ok;
 }
-
-/* Timer: use ctools_timer_ms() directly from ctools_timer.h */
 
 /* ============================================================================
  * Global using data cache (used by cmerge_io.c)
@@ -457,6 +459,11 @@ static void cache_lock_release(void)
  * bytewise as in cmerge_compare_keys. */
 static int cmerge_keys_in_order(const stata_data *data, const int *key_cols, int nkeys)
 {
+    if (nkeys >= 1 && nkeys <= CMERGE_MAX_KEYVARS) {
+        int vars[CMERGE_MAX_KEYVARS];
+        for (int k = 0; k < nkeys; k++) vars[k] = key_cols[k] + 1;
+        return ctools_sort_keys_are_ordered(data, vars, (size_t)nkeys, NULL);
+    }
     for (size_t i = 1; i < data->nobs; i++) {
         int c = 0;
         for (int k = 0; k < nkeys && c == 0; k++) {
@@ -473,6 +480,35 @@ static int cmerge_keys_in_order(const stata_data *data, const int *key_cols, int
         if (c > 0) return 0;
     }
     return 1;
+}
+
+/* Put the using keys in key order. The dispatcher's algorithms are all
+ * stable, so rows with equal keys keep the using data's order, which 1:m and
+ * m:m pair by. Only the keys move; the keepusing columns stay where they are
+ * and are read through g_using_cache.perm. */
+static stata_retcode cmerge_sort_using(void)
+{
+    if (!g_using_cache.keys_unsorted) return STATA_OK;
+    const int nkeys = g_using_cache.nkeys;
+    int sort_vars[CMERGE_MAX_KEYVARS];
+    for (int i = 0; i < nkeys; i++) sort_vars[i] = i + 1;
+    cmerge_tighten_string_keys(&g_using_cache.keys.data, nkeys);
+    stata_retcode rc = ctools_sort_dispatch(&g_using_cache.keys.data, sort_vars, (size_t)nkeys,
+                                            SORT_ALG_AUTO);
+    int failed = 0;
+    perm_idx_t *order = NULL;
+    if (rc == STATA_OK) {
+        order = cmerge_take_order(&g_using_cache.keys.data, &failed);
+        if (failed) rc = STATA_ERR_MEMORY;
+    }
+    if (rc == STATA_OK && order) rc = cmerge_order_keys(&g_using_cache.keys.data, nkeys, order);
+    if (rc != STATA_OK) {
+        free(order);
+        return rc;
+    }
+    g_using_cache.perm = order;
+    g_using_cache.keys_unsorted = 0;
+    return STATA_OK;
 }
 
 static void cache_cleanup_on_error(void)
@@ -513,6 +549,7 @@ static ST_retcode cmerge_load_using(const char *args)
     int sorted_hint = 0;   /* Stata sort marker: trusted only if the check passes */
     int merge_by_n = 0;
     int strl = 0;          /* option tempdta: read strL keepusing columns whole */
+    int from_file = 0;     /* the file of cmerge describe, not the data in memory */
 
     char *token = strtok(args_copy, " ");
     int arg_idx = 0;
@@ -520,6 +557,12 @@ static ST_retcode cmerge_load_using(const char *args)
     int keepusing_idx = 0;
 
     while (token != NULL) {
+        if (arg_idx == 0 && strcmp(token, "file") == 0) {
+            /* before the counts: load_using file <nkeys> ... */
+            from_file = 1;
+            token = strtok(NULL, " ");
+            continue;
+        }
         if (arg_idx == 0) {
             if (!ctools_safe_atoi(token, &nkeys)) {
                 SF_error("cmerge: invalid nkeys value\n");
@@ -543,7 +586,7 @@ static ST_retcode cmerge_load_using(const char *args)
                     SF_error("cmerge: invalid n_keepusing value\n");
                     return 198;
                 }
-                if (n_keepusing < 0 || n_keepusing > SF_nvars()) {
+                if (n_keepusing < 0 || (!from_file && n_keepusing > SF_nvars())) {
                     SF_error("cmerge: invalid n_keepusing value\n");
                     return 198;
                 }
@@ -594,10 +637,16 @@ static ST_retcode cmerge_load_using(const char *args)
     }
 
     (void)verbose;  /* Timing output moved to ado file */
-    if (n_keepusing > 0 && keepusing_local[0] &&
-        !cmerge_macro_ints(keepusing_local, keepusing_indices, (size_t)n_keepusing)) {
-        SF_error("cmerge: invalid keepusing list\n");
-        return 198;
+    if (n_keepusing > 0 && keepusing_local[0]) {
+        int got = cmerge_macro_ints(keepusing_local, keepusing_indices, (size_t)n_keepusing);
+        if (got < 0) {
+            ctools_error_alloc("cmerge");
+            return 920;
+        }
+        if (!got) {
+            SF_error("cmerge: invalid keepusing list\n");
+            return 198;
+        }
     }
     if (n_keepusing > 0 && !keepusing_local[0] && keepusing_idx != n_keepusing) {
         SF_error("cmerge: invalid keepusing list\n");
@@ -628,8 +677,20 @@ static ST_retcode cmerge_load_using(const char *args)
     double t_load_keys = 0;
     double t_load_keepusing = 0;
 
-    /* For merge_by_n, we don't need key variables - just keepusing */
-    if (merge_by_n) {
+    if (from_file) {
+        /* Keys and keepusing columns in one pass over the file's records */
+        double t_file = ctools_timer_ms();
+        rc = cmerge_file_load("__cm_file_names", (size_t)nkeys, (size_t)n_keepusing, &g_using_cache.keys,
+                              &g_using_cache.keepusing);
+        if (rc != STATA_OK) {
+            SF_error("cmerge: Failed to read the using file\n");
+            return ctools_stata_rc(rc);
+        }
+        g_using_cache.keys.data.nobs = cmerge_file_nobs();
+        cmerge_file_free();
+        t_load_keepusing = ctools_timer_ms() - t_file;
+    } else if (merge_by_n) {
+        /* For merge_by_n, we don't need key variables - just keepusing */
         /* Initialize empty keys structure */
         ctools_filtered_data_init(&g_using_cache.keys);
         g_using_cache.keys.data.nobs = SF_nobs();  /* Get nobs from Stata */
@@ -721,36 +782,9 @@ static ST_retcode cmerge_load_using(const char *args)
         sorted = ok;
     }
 
-    /* Sort the using keys (skip if sorted option specified or merge_by_n).
-     * The dispatcher's algorithms are all stable, so rows with equal keys
-     * keep the using data's order, which 1:m and m:m pair by. Only the keys
-     * are put in key order; the keepusing columns stay where they are and
-     * are read through g_using_cache.perm. */
-    if (!sorted && !merge_by_n) {
-        double t_sort_start = ctools_timer_ms();
-        int sort_vars[CMERGE_MAX_KEYVARS];
-        for (int i = 0; i < nkeys; i++) sort_vars[i] = i + 1;
-        cmerge_tighten_string_keys(&g_using_cache.keys.data, nkeys);
-        stata_retcode sort_rc = ctools_sort_dispatch(&g_using_cache.keys.data, sort_vars,
-                                                     (size_t)nkeys, SORT_ALG_AUTO);
-        int failed = 0;
-        perm_idx_t *order = NULL;
-        if (sort_rc == STATA_OK) {
-            order = cmerge_take_order(&g_using_cache.keys.data, &failed);
-            if (failed) sort_rc = STATA_ERR_MEMORY;
-        }
-        if (sort_rc == STATA_OK && order)
-            sort_rc = cmerge_order_keys(&g_using_cache.keys.data, nkeys, order);
-        if (sort_rc != STATA_OK) {
-            free(order);
-            ctools_filtered_data_free(&g_using_cache.keys);
-            cmerge_free_keepusing();
-            SF_error("cmerge: Failed to sort using data\n");
-            return ctools_stata_rc(sort_rc);
-        }
-        g_using_cache.perm = order;
-        t_sort = ctools_timer_ms() - t_sort_start;
-    }
+    /* Unsorted keys stay as they are: the plan sorts them only when its join
+     * needs them sorted (cmerge_sort_using). */
+    g_using_cache.keys_unsorted = !sorted && !merge_by_n;
 
     g_using_cache.loaded = 1;
 
@@ -797,10 +831,13 @@ typedef struct {
     size_t master_nobs;
     size_t orig_nvars;               /* master variables when planned (the plan call lists all) */
     size_t output_nobs;
-    cmerge_output_spec_t *specs;     /* owned [output_nobs] */
     int32_t *orig_rows;              /* owned [output_nobs]: zero-based master row, -1 using-only */
-    size_t n_master_only, n_using_only, n_matched;
+    int32_t *using_rows;             /* owned [output_nobs]: row of the using keys, -1 master-only */
+    cmerge_output_spec_t *specs;     /* owned [output_nobs], made only for the writers that need it */
+    size_t n_master_only, n_using_only, n_matched; /* of the merge, before keep() */
+    int filtered;                    /* keep() was applied: the output holds only kept results */
     int identity;                    /* the output rows are the master rows, in order */
+    int in_place;                    /* the output begins with the master rows, in order */
     int hold_undo;                   /* keep an undo copy even if no original cell is written */
     int nocopy;                      /* keep no undo copy (the ado's snapshot or fast mode) */
     double t_load, t_sort, t_join, t_reorder, t_total; /* milliseconds */
@@ -827,6 +864,7 @@ static void cmerge_plan_free(void)
 {
     free(g_plan.specs);
     free(g_plan.orig_rows);
+    free(g_plan.using_rows);
     memset(&g_plan, 0, sizeof(g_plan));
 }
 
@@ -868,6 +906,42 @@ static void cmerge_release_all(void)
  * indices are one-based within it, and execute uses the same indices.
  * hold_undo: the ado will drop rows (keep()), so an undo copy is needed even
  * when no original cell is written. nocopy: keep no undo copy at all. */
+/* 1 when the first rows or the last ones already show that the master is not
+ * in key order: ordinary shuffled data, found with a few reads. */
+static int cmerge_master_shuffled(const cmerge_plan_t *plan)
+{
+    enum { PREFIX = 256, TAIL = 32 };
+    const size_t M = plan->master_nobs;
+    char prev_s[CMERGE_STR_MAXLEN + 4], cur_s[CMERGE_STR_MAXLEN + 4];
+    for (int part = 0; part < 2; part++) {
+        size_t lo = 1, hi = M < PREFIX ? M : PREFIX;
+        if (part) {
+            if (M <= PREFIX + TAIL) break;
+            lo = M - TAIL;
+            hi = M;
+        }
+        for (size_t i = lo; i < hi; i++) {
+            for (int k = 0; k < plan->nkeys; k++) {
+                const ST_int var = (ST_int)plan->key_idx[k];
+                int c;
+                if (SF_var_is_string(var)) {
+                    if (SF_var_is_strl(var)) return 0;
+                    prev_s[0] = cur_s[0] = 0;
+                    if (SF_sdata(var, (ST_int)i, prev_s) || SF_sdata(var, (ST_int)(i + 1), cur_s)) return 0;
+                    c = strcmp(prev_s, cur_s);
+                } else {
+                    double x, y;
+                    if (SF_vdata(var, (ST_int)i, &x) || SF_vdata(var, (ST_int)(i + 1), &y)) return 0;
+                    c = (x > y) - (x < y);
+                }
+                if (c > 0) return 1;
+                if (c < 0) break;
+            }
+        }
+    }
+    return 0;
+}
+
 static ST_retcode cmerge_plan(const char *args)
 {
     double t_total_start = ctools_timer_ms();
@@ -884,7 +958,8 @@ static ST_retcode cmerge_plan(const char *args)
     cmerge_plan_t plan;
     memset(&plan, 0, sizeof(plan));
     int preserve_order = 0, sorted = 0, sorted_hint = 0, value = 0, bad = 0, arg_idx = 0;
-    int keep_mask = 0, update_split = 0; /* keep(): bit c set when code c is kept */
+    int keep_mask = 0, assert_mask = 0, update_split = 0, filter = 0;
+    int orig_nvars = SF_nvars();   /* the new variables follow them when a stream came first */
     for (char *token = strtok(args_copy, " "); token && !bad;
          token = strtok(NULL, " "), arg_idx++) {
         if (arg_idx == 0) {
@@ -911,10 +986,18 @@ static ST_retcode cmerge_plan(const char *args)
         } else if (strcmp(token, "keep_mask") == 0) {
             token = strtok(NULL, " ");
             bad = !token || !ctools_safe_atoi(token, &keep_mask) || keep_mask < 0 || keep_mask > 62;
+        } else if (strcmp(token, "assert_mask") == 0) {
+            token = strtok(NULL, " ");
+            bad = !token || !ctools_safe_atoi(token, &assert_mask) || assert_mask < 0 || assert_mask > 62;
+        } else if (strcmp(token, "filter") == 0) {
+            filter = 1;
         } else if (strcmp(token, "update_split") == 0) {
             update_split = 1;
         } else if (strcmp(token, "nocopy") == 0) {
             plan.nocopy = 1;
+        } else if (strcmp(token, "orig_nvars") == 0) {
+            token = strtok(NULL, " ");
+            bad = !token || !ctools_safe_atoi(token, &orig_nvars) || orig_nvars < 1 || orig_nvars > SF_nvars();
         }
         /* merge_by_n is taken from the using cache; verbose needs nothing here */
     }
@@ -936,42 +1019,70 @@ static ST_retcode cmerge_plan(const char *args)
         return 198;
     }
 
+    /* keep(): matched rows become 3, 4 or 5 under update only during execute,
+     * so the plan can leave them out or in as a whole. A result that fails
+     * assert() keeps every row: merge then leaves the whole merge in memory. */
+    const int matched_bits = update_split ? (1 << 3) | (1 << 4) | (1 << 5) : (1 << 3);
+    int keep = CMERGE_KEEP_ALL, needs_all = 0;
+    if (filter && keep_mask) {
+        keep = (keep_mask & (1 << 1) ? CMERGE_KEEP_MASTER : 0) | (keep_mask & (1 << 2) ? CMERGE_KEEP_USING : 0) |
+               (keep_mask & matched_bits ? CMERGE_KEEP_MATCH : 0);
+        if (assert_mask)
+            needs_all = (assert_mask & (1 << 1) ? 0 : CMERGE_KEEP_MASTER) |
+                        (assert_mask & (1 << 2) ? 0 : CMERGE_KEEP_USING) |
+                        ((assert_mask & matched_bits) == matched_bits ? 0 : CMERGE_KEEP_MATCH);
+    }
+
     const size_t master_nobs = plan.master_nobs;
     ST_retcode rc = 0;
     ctools_filtered_data keys;
     ctools_filtered_data_init(&keys);
     perm_idx_t *sort_perm = NULL;
-    cmerge_output_spec_t *specs = NULL;
-    int32_t *orig_rows = NULL;
-    size_t output_nobs = 0;
+    cmerge_rows out;
+    memset(&out, 0, sizeof(out));
     double t_start = ctools_timer_ms();
 
     if (plan.merge_by_n) {
         /* Observation i of the master meets observation i of the using data. */
         size_t using_nobs = g_using_cache.nobs;
-        output_nobs = master_nobs > using_nobs ? master_nobs : using_nobs;
+        size_t output_nobs = master_nobs > using_nobs ? master_nobs : using_nobs;
         if (output_nobs > INT32_MAX) {
             SF_error("cmerge: Merge result exceeds Stata observation limit\n");
             rc = 920;
             goto done;
         }
-        specs = ctools_safe_malloc2(output_nobs, sizeof(cmerge_output_spec_t));
-        if (!specs) {
+        const size_t both = master_nobs < using_nobs ? master_nobs : using_nobs;
+        out.n_match = both;
+        out.n_master = master_nobs - both;
+        out.n_using = using_nobs - both;
+        out.mrow = ctools_safe_malloc2(output_nobs, sizeof(int32_t));
+        out.urow = ctools_safe_malloc2(output_nobs, sizeof(int32_t));
+        if (!out.mrow || !out.urow) {
             rc = 920;
             goto done;
         }
-        for (size_t i = 0; i < output_nobs; i++) {
-            int in_master = i < master_nobs, in_using = i < using_nobs;
-            specs[i].master_sorted_row = in_master ? (int32_t)i : -1;
-            specs[i].using_sorted_row = in_using ? (int32_t)i : -1;
-            specs[i].merge_result = in_master && in_using ? MERGE_RESULT_BOTH
-                                    : in_master          ? MERGE_RESULT_MASTER_ONLY
-                                                         : MERGE_RESULT_USING_ONLY;
+        /* the unmatched rows are the last ones, all of one side */
+        const int present = (out.n_master ? CMERGE_KEEP_MASTER : 0) | (out.n_using ? CMERGE_KEEP_USING : 0) |
+                            (both ? CMERGE_KEEP_MATCH : 0);
+        if (present & needs_all) keep = CMERGE_KEEP_ALL;
+        out.filtered = (present & ~keep) != 0;
+        size_t from = keep & CMERGE_KEEP_MATCH ? 0 : both;
+        size_t to = keep & (out.n_master ? CMERGE_KEEP_MASTER : CMERGE_KEEP_USING) ? output_nobs : both;
+        if (to < from) to = from;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) if (to - from >= MIN_OBS_PER_THREAD * 2)
+        #endif
+        for (size_t i = from; i < to; i++) {
+            out.mrow[i - from] = i < master_nobs ? (int32_t)i : -1;
+            out.urow[i - from] = i < using_nobs ? (int32_t)i : -1;
         }
+        out.n = to - from;
         plan.t_join = ctools_timer_ms() - t_start;
     } else {
-        stata_retcode load_rc = ctools_data_load(&keys, plan.key_idx, (size_t)plan.nkeys, 1,
-                                                 master_nobs, CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_ROW_TILES);
+        /* The keys alone: every other variable stays in Stata until execute. */
+        const int identity_likely = preserve_order || !cmerge_master_shuffled(&plan);
+        stata_retcode load_rc = ctools_data_load(&keys, plan.key_idx, (size_t)plan.nkeys, 1, master_nobs,
+                                                 CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_ROW_TILES);
         if (load_rc != STATA_OK || keys.data.vars == NULL) {
             SF_error("cmerge: Failed to load master data\n");
             rc = load_rc != STATA_OK ? ctools_stata_rc(load_rc) : 920;
@@ -984,55 +1095,62 @@ static ST_retcode cmerge_plan(const char *args)
          * sorted below */
         int key_cols[CMERGE_MAX_KEYVARS];
         for (int k = 0; k < plan.nkeys; k++) key_cols[k] = k;
-        if (sorted || sorted_hint) {
-            int ok = cmerge_keys_in_order(&keys.data, key_cols, plan.nkeys);
-            if (!ok && sorted) {
+        int in_order = 0;
+        if (sorted || sorted_hint || (identity_likely && !preserve_order)) {
+            in_order = cmerge_keys_in_order(&keys.data, key_cols, plan.nkeys);
+            if (!in_order && sorted) {
                 SF_error("cmerge: master data not sorted\n");
                 rc = 5;
                 goto done;
             }
-            sorted = ok;
         }
 
-        if (!sorted) {
-            t_start = ctools_timer_ms();
-            /* Every algorithm here is stable, so the dispatcher's pick for the
-             * key types does not change the order. One-based key positions. */
-            int sort_vars[CMERGE_MAX_KEYVARS];
-            for (int k = 0; k < plan.nkeys; k++) sort_vars[k] = k + 1;
-            cmerge_tighten_string_keys(&keys.data, plan.nkeys);
-            stata_retcode sort_rc =
-                ctools_sort_dispatch(&keys.data, sort_vars, (size_t)plan.nkeys, SORT_ALG_AUTO);
+        /* Integer keys of a small range: a table does the sorts and the join.
+         * A master in key order with a using file in key order joins in one
+         * pass anyway. */
+        t_start = ctools_timer_ms();
+        int planned = CMERGE_ROWS_NOT_DIRECT;
+        if (!in_order || g_using_cache.keys_unsorted)
+            planned = cmerge_rows_direct(&keys.data, &g_using_cache.keys.data, plan.nkeys, plan.merge_type,
+                                         keep, needs_all, preserve_order, &out);
+        if (planned == CMERGE_ROWS_NOT_DIRECT) {
+            stata_retcode sort_rc = cmerge_sort_using();
+            if (sort_rc == STATA_OK && !in_order) {
+                /* Every algorithm here is stable, so the dispatcher's pick for the
+                 * key types does not change the order. One-based key positions. */
+                int sort_vars[CMERGE_MAX_KEYVARS];
+                for (int k = 0; k < plan.nkeys; k++) sort_vars[k] = k + 1;
+                #ifdef _OPENMP
+                #pragma omp parallel for schedule(static) if (master_nobs >= MIN_OBS_PER_THREAD * 2)
+                #endif
+                for (size_t i = 0; i < master_nobs; i++) keys.data.sort_order[i] = (perm_idx_t)i;
+                cmerge_tighten_string_keys(&keys.data, plan.nkeys);
+                sort_rc = ctools_sort_dispatch(&keys.data, sort_vars, (size_t)plan.nkeys, SORT_ALG_AUTO);
+                /* sort_perm[i]: the master row that is sorted row i */
+                int failed = 0;
+                if (sort_rc == STATA_OK) sort_perm = cmerge_take_order(&keys.data, &failed);
+                if (failed) sort_rc = STATA_ERR_MEMORY;
+                /* Put the keys in sorted order for the join. */
+                if (sort_rc == STATA_OK && sort_perm)
+                    sort_rc = cmerge_order_keys(&keys.data, plan.nkeys, sort_perm);
+            }
             if (sort_rc != STATA_OK) {
                 rc = ctools_stata_rc(sort_rc);
                 goto done;
             }
-            /* sort_perm[i]: the master row that is sorted row i */
-            int failed = 0;
-            sort_perm = cmerge_take_order(&keys.data, &failed);
-            if (failed) {
-                rc = 920;
-                goto done;
-            }
-            /* Put the keys in sorted order for the join. */
-            if (sort_perm && cmerge_order_keys(&keys.data, plan.nkeys, sort_perm) != STATA_OK) {
-                rc = 920;
-                goto done;
-            }
             plan.t_sort = ctools_timer_ms() - t_start;
+            t_start = ctools_timer_ms();
+            planned = cmerge_rows_join(&keys.data, sort_perm, &g_using_cache.keys.data, plan.nkeys,
+                                       plan.merge_type, keep, needs_all, preserve_order, &out);
         }
-
-        t_start = ctools_timer_ms();
-        int64_t joined = cmerge_sorted_join(&keys.data, &g_using_cache.keys.data, plan.nkeys,
-                                            plan.merge_type, &specs);
-        if (joined < 0) {
-            specs = NULL;
-            if (joined == -4) {
+        plan.t_join = ctools_timer_ms() - t_start;
+        if (planned != CMERGE_ROWS_OK) {
+            if (planned == CMERGE_ROWS_TYPES) {
                 SF_error("cmerge: key variable types must match\n");
                 rc = 106;
-            } else if (joined == -2 || joined == -3) {
+            } else if (planned == CMERGE_ROWS_MASTER_DUP || planned == CMERGE_ROWS_USING_DUP) {
                 /* The ado prints merge's message, which names the keys */
-                SF_scal_save("_cmerge_nonunique", joined == -2 ? 1.0 : 2.0);
+                SF_scal_save("_cmerge_nonunique", planned == CMERGE_ROWS_MASTER_DUP ? 1.0 : 2.0);
                 rc = 459;
             } else {
                 SF_error("cmerge: Merge join failed\n");
@@ -1041,168 +1159,79 @@ static ST_retcode cmerge_plan(const char *args)
             goto done;
         }
         /* Stata max obs is 2^31-1; reject if exceeded */
-        if (joined > INT32_MAX) {
+        if (out.n > INT32_MAX) {
             SF_error("cmerge: Merge result exceeds Stata observation limit\n");
             rc = 920;
             goto done;
         }
-        output_nobs = (size_t)joined;
-        plan.t_join = ctools_timer_ms() - t_start;
     }
 
-    /* Original (zero-based) master row of each output row. */
-    orig_rows = ctools_safe_malloc2(output_nobs ? output_nobs : 1, sizeof(int32_t));
-    if (!orig_rows) {
-        rc = 920;
-        goto done;
-    }
+    /* in place: output row i is master row i, for every master row. The rows
+     * after them are new observations (merge puts using-only rows and later
+     * pairings last). */
+    int in_place = out.n >= master_nobs;
     #ifdef _OPENMP
-    #pragma omp parallel for schedule(static) if (output_nobs >= MIN_OBS_PER_THREAD * 2)
+    #pragma omp parallel for schedule(static) reduction(&:in_place) if (in_place && master_nobs >= MIN_OBS_PER_THREAD * 2)
     #endif
-    for (size_t i = 0; i < output_nobs; i++) {
-        int32_t sorted_row = specs[i].master_sorted_row;
-        orig_rows[i] = sorted_row < 0 ? -1
-                       : sort_perm   ? (int32_t)sort_perm[sorted_row]
-                                     : sorted_row;
-    }
-
-    /* merge's order: each master row's first output row, in key order, then
-     * every other row (using-only rows and the later 1:m or m:m pairings of a
-     * master row) in join order. A stable partition of the join; skipped when
-     * every row is a first master row. */
-    if (!preserve_order && !plan.merge_by_n && output_nobs > 0) {
-        uint8_t *seen = (uint8_t *)calloc(master_nobs ? master_nobs : 1, 1);
-        uint8_t *head = (uint8_t *)malloc(output_nobs);
-        if (!seen || !head) {
-            free(seen);
-            free(head);
-            rc = 920;
-            goto done;
-        }
-        size_t n_tail = 0;
-        for (size_t i = 0; i < output_nobs; i++) {
-            int32_t m = specs[i].master_sorted_row;
-            head[i] = m >= 0 && !seen[m];
-            if (head[i]) seen[m] = 1;
-            n_tail += !head[i];
-        }
-        free(seen);
-        /* Rows already in place: the tail is the trailing block */
-        size_t first_tail = output_nobs;
-        for (size_t i = 0; i < output_nobs; i++) {
-            if (!head[i]) { first_tail = i; break; }
-        }
-        if (n_tail > 0 && output_nobs - first_tail != n_tail) {
-            t_start = ctools_timer_ms();
-            cmerge_output_spec_t *new_specs =
-                ctools_safe_malloc2(output_nobs, sizeof(cmerge_output_spec_t));
-            int32_t *new_orig_rows = ctools_safe_malloc2(output_nobs, sizeof(int32_t));
-            if (!new_specs || !new_orig_rows) {
-                free(head);
-                free(new_specs);
-                free(new_orig_rows);
-                rc = 920;
-                goto done;
-            }
-            size_t h = 0, t = output_nobs - n_tail;
-            for (size_t i = 0; i < output_nobs; i++) {
-                size_t dest = head[i] ? h++ : t++;
-                new_specs[dest] = specs[i];
-                new_orig_rows[dest] = orig_rows[i];
-            }
-            free(specs);
-            free(orig_rows);
-            specs = new_specs;
-            orig_rows = new_orig_rows;
-            plan.t_reorder = ctools_timer_ms() - t_start;
-        }
-        free(head);
-    }
-
-    /* preserve_order: master rows in their original order, using-only rows after. */
-    if (preserve_order && output_nobs > 0) {
-        t_start = ctools_timer_ms();
-        ctools_order_pair_t *pairs = ctools_safe_malloc2(output_nobs, sizeof(ctools_order_pair_t));
-        cmerge_output_spec_t *new_specs =
-            ctools_safe_malloc2(output_nobs, sizeof(cmerge_output_spec_t));
-        int32_t *new_orig_rows = ctools_safe_malloc2(output_nobs, sizeof(int32_t));
-        if (!pairs || !new_specs || !new_orig_rows) {
-            free(pairs);
-            free(new_specs);
-            free(new_orig_rows);
-            rc = 920;
-            goto done;
-        }
-        for (size_t i = 0; i < output_nobs; i++) {
-            pairs[i].orig_idx = i;
-            pairs[i].order_key = orig_rows[i] >= 0
-                ? (size_t)orig_rows[i]
-                : master_nobs + (size_t)specs[i].using_sorted_row;
-        }
-        ctools_sort_order_pairs(pairs, output_nobs);
-        for (size_t i = 0; i < output_nobs; i++) {
-            new_specs[i] = specs[pairs[i].orig_idx];
-            new_orig_rows[i] = orig_rows[pairs[i].orig_idx];
-        }
-        free(pairs);
-        free(specs);
-        free(orig_rows);
-        specs = new_specs;
-        orig_rows = new_orig_rows;
-        plan.t_reorder = ctools_timer_ms() - t_start;
-    }
-
-    /* Count the results; identity: every output row is master row i, in order. */
-    {
-        size_t n1 = 0, n2 = 0, n3 = 0;
-        int identity = 1;
-        #ifdef _OPENMP
-        #pragma omp parallel for schedule(static) reduction(+:n1, n2, n3) reduction(&:identity) if (output_nobs >= MIN_OBS_PER_THREAD * 2)
-        #endif
-        for (size_t i = 0; i < output_nobs; i++) {
-            int8_t m = specs[i].merge_result;
-            n1 += (m == MERGE_RESULT_MASTER_ONLY);
-            n2 += (m == MERGE_RESULT_USING_ONLY);
-            n3 += (m == MERGE_RESULT_BOTH);
-            /* Physical identity depends on original rows, even when the
-             * intermediate key-sorted indices differ after preserve_order. */
-            identity &= orig_rows[i] == (int32_t)i;
-        }
-        plan.n_master_only = n1;
-        plan.n_using_only = n2;
-        plan.n_matched = n3;
-        plan.identity = identity;
-    }
-
+    for (size_t i = 0; i < (in_place ? master_nobs : 0); i++) in_place &= out.mrow[i] == (int32_t)i;
+    plan.in_place = in_place;
+    plan.identity = in_place && out.n == master_nobs;
 
 done:
     free(sort_perm);
     ctools_filtered_data_free(&keys);
     if (rc) {
-        free(specs);
-        free(orig_rows);
+        cmerge_rows_free(&out);
         cache_cleanup_on_error();
         return rc;
     }
-    plan.output_nobs = output_nobs;
-    plan.specs = specs;
-    plan.orig_rows = orig_rows;
-    plan.orig_nvars = (size_t)SF_nvars();
-    /* keep() that keeps every row's code drops nothing, so it needs no undo
-     * copy beyond what the written cells need. With update, matched rows
-     * become 3, 4 or 5 only during execute: then all three must be kept. */
+    plan.output_nobs = out.n;
+    plan.orig_rows = out.mrow;
+    plan.using_rows = out.urow;
+    plan.n_master_only = out.n_master;
+    plan.n_using_only = out.n_using;
+    plan.n_matched = out.n_match;
+    plan.filtered = out.filtered;
+    plan.orig_nvars = (size_t)orig_nvars;
+    /* What keep() still drops after execute, by the ado's keep if: nothing,
+     * unless update splits matched rows into codes that are not all kept, or
+     * the ado asked for no filter. Without such rows no undo copy is needed
+     * beyond what the written cells need. */
+    int left = 0;
     if (plan.hold_undo && keep_mask) {
-        const int matched_bits = update_split ? (1 << 3) | (1 << 4) | (1 << 5) : (1 << 3);
         int drops = (plan.n_master_only && !(keep_mask & (1 << 1))) ||
                     (plan.n_using_only && !(keep_mask & (1 << 2))) ||
                     (plan.n_matched && (keep_mask & matched_bits) != matched_bits);
-        if (!drops) plan.hold_undo = 0;
+        left = drops && (!plan.filtered || (plan.n_matched && (keep_mask & matched_bits) &&
+                                            (keep_mask & matched_bits) != matched_bits));
+        if (!left) plan.hold_undo = 0;
     }
     plan.t_total = ctools_timer_ms() - t_total_start;
     plan.ready = 1;
     g_plan = plan;
-    SF_scal_save("_cmerge_plan_N", (double)output_nobs);
+    SF_scal_save("_cmerge_in_place", (double)plan.in_place);
+    SF_scal_save("_cmerge_plan_N", (double)plan.output_nobs);
+    SF_scal_save("_cmerge_keep_left", (double)left);
+    /* using-only rows of the output */
+    SF_scal_save("_cmerge_plan_using", plan.n_using_only && (!plan.filtered || (keep & CMERGE_KEEP_USING))
+                                           ? (double)plan.n_using_only : 0.0);
     return 0;
+}
+
+/* The specs of the plan's rows, for the writers that read them (the .dta and
+ * column paths, and the fault_store hook). */
+static int cmerge_plan_specs(void)
+{
+    const size_t n = g_plan.output_nobs;
+    if (g_plan.specs) return 1;
+    g_plan.specs = ctools_safe_malloc2(n ? n : 1, sizeof(cmerge_output_spec_t));
+    if (!g_plan.specs) return 0;
+    for (size_t i = 0; i < n; i++) {
+        g_plan.specs[i].master_sorted_row = g_plan.orig_rows[i];
+        g_plan.specs[i].using_sorted_row = g_plan.using_rows[i];
+        g_plan.specs[i].merge_result = (int8_t)cmerge_row_code(g_plan.orig_rows[i], g_plan.using_rows[i]);
+    }
+    return 1;
 }
 
 /* Load every original master variable (one-based plugin indices) as full
@@ -1339,8 +1368,15 @@ static ST_retcode cmerge_execute_failed(stata_retcode rc)
 typedef struct {
     const ctools_rowstage *rows;        /* staged master rows to write, or NULL */
     const int32_t *orig_rows;           /* [output_nobs] zero-based master row, -1 none */
-    const cmerge_output_spec_t *specs;  /* [output_nobs] */
+    const int32_t *using_rows;          /* [output_nobs] row of the using keys, -1 none */
+    size_t n_using_only;                /* using-only rows among them */
     size_t output_nobs;
+    size_t obs_before;                  /* output row 0 is observation obs_before + 1 */
+    size_t new_from;                    /* rows from here on are new observations whose master
+                                           variables are copied from observation orig_rows + 1;
+                                           the rows before it stay where they are (rows == NULL) */
+    const int *mvars;                   /* [n_mvars] one-based master variables */
+    size_t n_mvars;
     int nkeys;
     const int *key_idx;                 /* one-based master key variables */
     int n_keepusing;
@@ -1352,6 +1388,7 @@ typedef struct {
 
 #define CMERGE_WRITE_TILE_BYTES ((size_t)64 * 1024)
 #define CMERGE_WRITE_TILE_MAX 256
+#define CMERGE_WRITE_CHUNK_TILES 16  /* tiles a worker takes at a time as it finishes */
 #define CMERGE_WRITE_CELLS_PER_THREAD 65536
 #define CMERGE_WRITE_PREFETCH_ROWS 8
 
@@ -1413,23 +1450,19 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
     #pragma omp parallel num_threads(threads) if (threads > 1) reduction(+:n_updated, n_conflict) reduction(|:values_changed)
     #endif
     {
-        size_t team = 1, tid = 0;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        size_t base = N / team, extra = N % team;
-        size_t start = tid * base + (tid < extra ? tid : extra);
-        size_t end = start + base + (tid < extra);
         char *buf = rs ? (char *)ctools_safe_malloc2(tile, stride) : NULL;
         uint8_t flags[CMERGE_WRITE_TILE_MAX];
         int32_t ku_row[CMERGE_WRITE_TILE_MAX];
         char str_buf[2049];
         if (rs && !buf) cmerge_record_error(&error, STATA_ERR_MEMORY);
 
-        for (size_t t0 = start; t0 < end && (!rs || buf) && !atomic_load(&error); t0 += tile) {
-            const size_t cnt = end - t0 < tile ? end - t0 : tile;
-            const ST_int obs0 = (ST_int)(t0 + 1);
+        #ifdef _OPENMP
+        #pragma omp for schedule(dynamic, CMERGE_WRITE_CHUNK_TILES)
+        #endif
+        for (size_t t0 = 0; t0 < N; t0 += tile) {
+            if ((rs && !buf) || atomic_load(&error)) continue;
+            const size_t cnt = N - t0 < tile ? N - t0 : tile;
+            const ST_int obs0 = (ST_int)(w->obs_before + t0 + 1);
             int io_rc = 0;
 
             /* master variables from the staged rows */
@@ -1437,7 +1470,7 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
                 for (size_t i = 0; i < cnt; i++) {
                     int32_t row = w->orig_rows[t0 + i];
 #if defined(__GNUC__) || defined(__clang__)
-                    if (t0 + i + CMERGE_WRITE_PREFETCH_ROWS < end) {
+                    if (t0 + i + CMERGE_WRITE_PREFETCH_ROWS < N) {
                         int32_t ahead = w->orig_rows[t0 + i + CMERGE_WRITE_PREFETCH_ROWS];
                         if (ahead >= 0)
                             for (size_t b = 0; b < stride && b < 1024; b += CACHE_LINE_SIZE)
@@ -1458,10 +1491,32 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
                             io_rc = (_stata_)->sstore(idx, obs0 + (ST_int)i, (char *)slot);
                     }
                 }
+            } else if (t0 + cnt > w->new_from) {
+                /* later pairings: the master observation again */
+                const size_t i0 = t0 < w->new_from ? w->new_from - t0 : 0;
+                int any = 0;
+                for (size_t i = i0; i < cnt && !any; i++) any = w->orig_rows[t0 + i] >= 0;
+                for (size_t j = 0; any && j < w->n_mvars && !io_rc; j++) {
+                    const ST_int idx = (ST_int)w->mvars[j];
+                    const int string = SF_var_is_string(idx);
+                    for (size_t i = i0; i < cnt && !io_rc; i++) {
+                        const int32_t row = w->orig_rows[t0 + i];
+                        double value;
+                        if (row < 0) continue;
+                        if (string) {
+                            if (!(io_rc = SF_sdata(idx, (ST_int)row + 1, str_buf)))
+                                io_rc = SF_sstore(idx, obs0 + (ST_int)i, str_buf);
+                        } else if (!(io_rc = SF_vdata(idx, (ST_int)row + 1, &value))) {
+                            io_rc = (_stata_)->safestore(idx, obs0 + (ST_int)i, value);
+                        }
+                    }
+                }
+            }
+            if (rs || t0 + cnt > w->new_from) {
                 /* using-only rows take their key values from the using data */
                 for (size_t i = 0; i < cnt && !io_rc; i++) {
                     if (w->orig_rows[t0 + i] >= 0) continue;
-                    int32_t u = w->specs[t0 + i].using_sorted_row;
+                    int32_t u = w->using_rows[t0 + i];
                     if (u < 0 || u >= using_nobs) continue;
                     for (int k = 0; k < w->nkeys && !io_rc; k++) {
                         const stata_variable *key = &ukeys[k];
@@ -1479,7 +1534,7 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
             /* keepusing variables */
             if (w->n_keepusing > 0) {
                 for (size_t i = 0; i < cnt; i++) {
-                    int32_t u = w->specs[t0 + i].using_sorted_row;
+                    int32_t u = w->using_rows[t0 + i];
                     ku_row[i] = u >= 0 && u < using_nobs ? cmerge_using_row(u) : -1;
                     flags[i] = 0;
                 }
@@ -1490,7 +1545,7 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
                 const int shared = w->ku_shared[kv];
                 /* No using-only rows and no updates: this entire shared
                  * column is retained from the master without reading payload. */
-                if (shared && !checking && g_plan.n_using_only == 0) continue;
+                if (shared && !checking && w->n_using_only == 0) continue;
 #if defined(__GNUC__) || defined(__clang__)
                 /* unsorted using rows are read at random: fetch ahead (a
                  * string's pointer first, its bytes once the pointer is in) */
@@ -1500,7 +1555,7 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
                                                                           : (const void *)&src->data.str[ku_row[i]], 0, 0);
 #endif
                 for (size_t i = 0; i < cnt && !io_rc; i++) {
-                    const int8_t result = w->specs[t0 + i].merge_result;
+                    const int result = cmerge_row_code(w->orig_rows[t0 + i], w->using_rows[t0 + i]);
                     const int32_t r = ku_row[i];
                     const ST_int obs = obs0 + (ST_int)i;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1560,7 +1615,7 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
 
             /* _merge, with update's codes 4 and 5 */
             for (size_t i = 0; i < cnt && !io_rc; i++) {
-                const int8_t result = w->specs[t0 + i].merge_result;
+                const int result = cmerge_row_code(w->orig_rows[t0 + i], w->using_rows[t0 + i]);
                 double code = (double)result;
                 if (counting && result == MERGE_RESULT_BOTH) {
                     uint8_t f = flags[i];
@@ -1588,6 +1643,343 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
     *n_conflict_out = n_conflict;
     *values_changed_out = values_changed;
     return rc;
+}
+
+/* ============================================================================
+ * stream: a master that stays where it is, in one visit to its observations
+ *
+ * m:1 and 1:1 on a master in key order leave the master's observations in
+ * place, so the new variables of an observation depend on its keys alone:
+ * each worker reads a tile's keys, finds their using rows and writes the new
+ * variables while the observations are in cache. plan and execute would visit
+ * every observation twice, and keep two row numbers for each. The ado has
+ * created the new variables (unfilled) and nothing else before this call; an
+ * error or a master that proves unordered leaves only those to drop or to
+ * write again. Using-only rows follow in `tail`, after the ado has added
+ * their observations.
+ * ============================================================================ */
+
+static struct {
+    size_t n;          /* using-only rows */
+    int32_t *urow;     /* owned [n]: their rows of the using keys, in key order */
+    int nkeys, n_keepusing, merge_var_idx;
+    int key_idx[CMERGE_MAX_KEYVARS];
+} g_tail;
+
+static void cmerge_tail_free(void)
+{
+    free(g_tail.urow);
+    memset(&g_tail, 0, sizeof(g_tail));
+}
+
+int *ctools_io_ctools_read_strw_from_stata(size_t nvars); /* ctools_transport_internal.h */
+#define CMERGE_STREAM_TILE 256
+#define CMERGE_STREAM_CHUNK 4096
+
+typedef struct {
+    int nkeys;
+    ST_int var[CMERGE_MAX_KEYVARS];
+    int string[CMERGE_MAX_KEYVARS];
+    size_t slot[CMERGE_MAX_KEYVARS];   /* bytes of one value: 8, or the width and a NUL */
+    size_t at[CMERGE_MAX_KEYVARS];     /* offset of the key's block in the tile buffer */
+    size_t bytes;                      /* tile buffer: one row more than a tile */
+} cmerge_tile_keys;
+
+/* The keys of observations obs .. obs + n - 1 into rows [row, row + n) of buf */
+static int cmerge_read_keys(const cmerge_tile_keys *K, char *buf, size_t row, ST_int obs, size_t n)
+{
+    int rc = 0;
+    for (int k = 0; k < K->nkeys && !rc; k++) {
+        char *at = buf + K->at[k] + row * K->slot[k];
+        for (size_t i = 0; i < n && !rc; i++, at += K->slot[k])
+            rc = K->string[k] ? SF_sdata(K->var[k], obs + (ST_int)i, at)
+                              : SF_vdata(K->var[k], obs + (ST_int)i, (double *)(void *)at);
+    }
+    return rc;
+}
+
+/* rows a and b of a tile buffer */
+static inline int cmerge_cmp_tile(const cmerge_tile_keys *K, const char *buf, size_t a, size_t b)
+{
+    for (int k = 0; k < K->nkeys; k++) {
+        const char *x = buf + K->at[k] + a * K->slot[k], *y = buf + K->at[k] + b * K->slot[k];
+        int c;
+        if (K->string[k]) c = strcmp(x, y);
+        else {
+            double p = *(const double *)(const void *)x, q = *(const double *)(const void *)y;
+            c = (p > q) - (p < q);
+        }
+        if (c) return c;
+    }
+    return 0;
+}
+
+/* row a of a tile buffer against using row u */
+static inline int cmerge_cmp_using(const cmerge_tile_keys *K, const char *buf, size_t a, size_t u)
+{
+    const stata_variable *uk = g_using_cache.keys.data.vars;
+    for (int k = 0; k < K->nkeys; k++) {
+        const char *x = buf + K->at[k] + a * K->slot[k];
+        int c;
+        if (K->string[k]) c = strcmp(x, uk[k].data.str[u] ? uk[k].data.str[u] : "");
+        else {
+            double p = *(const double *)(const void *)x, q = uk[k].data.dbl[u];
+            c = (p > q) - (p < q);
+        }
+        if (c) return c;
+    }
+    return 0;
+}
+
+/* Arguments: "<merge_type> <nkeys> <key_idx>... n_keepusing <n> merge_var_idx <idx>
+ * [placeholders_local <name> shared_local <name>]", as execute's. Sets scalar
+ * _cmerge_streamed: 0 when the master is not in key order (or cannot be read
+ * this way) and the ado must plan and execute. */
+static ST_retcode cmerge_stream(const char *args)
+{
+    const double t0 = ctools_timer_ms();
+    char copy[4096], local_ku[40] = "", local_sh[40] = "";
+    cmerge_tail_free();
+    if (strlen(args) >= sizeof(copy)) return 198;
+    strcpy(copy, args);
+    int type = -1, nkeys = 0, n_ku = 0, merge_var = 0, bad = 0, at = 0;
+    int key_idx[CMERGE_MAX_KEYVARS];
+    for (char *t = strtok(copy, " "); t && !bad; t = strtok(NULL, " "), at++) {
+        if (at == 0) bad = !ctools_safe_atoi(t, &type);
+        else if (at == 1) bad = !ctools_safe_atoi(t, &nkeys) || nkeys < 1 || nkeys > CMERGE_MAX_KEYVARS;
+        else if (at < 2 + nkeys) bad = !ctools_safe_atoi(t, &key_idx[at - 2]) || key_idx[at - 2] < 1 || key_idx[at - 2] > SF_nvars();
+        else if (!strcmp(t, "n_keepusing")) bad = !(t = strtok(NULL, " ")) || !ctools_safe_atoi(t, &n_ku) || n_ku < 0 || n_ku > SF_nvars();
+        else if (!strcmp(t, "merge_var_idx")) bad = !(t = strtok(NULL, " ")) || !ctools_safe_atoi(t, &merge_var) || merge_var < 0 || merge_var > SF_nvars();
+        else if (!strcmp(t, "placeholders_local")) bad = !(t = strtok(NULL, " ")) || snprintf(local_ku, sizeof(local_ku), "%s", t) >= (int)sizeof(local_ku);
+        else if (!strcmp(t, "shared_local")) bad = !(t = strtok(NULL, " ")) || snprintf(local_sh, sizeof(local_sh), "%s", t) >= (int)sizeof(local_sh);
+    }
+    int *dest = cmerge_grow(&g_cm_placeholders, &g_cm_placeholders_cap, (size_t)n_ku);
+    int *shared = cmerge_grow(&g_cm_shared, &g_cm_shared_cap, (size_t)n_ku);
+    if (!dest || !shared) return 920;
+    if (!bad && n_ku > 0) {
+        int got = cmerge_macro_ints(local_ku, dest, (size_t)n_ku);
+        if (got > 0) got = cmerge_macro_ints(local_sh, shared, (size_t)n_ku);
+        if (got < 0) {
+            ctools_error_alloc("cmerge");
+            return 920;
+        }
+        bad = !got;
+    }
+    if (bad || (type != MERGE_1_1 && type != MERGE_M_1) || !g_using_cache.loaded || g_using_cache.nkeys != nkeys ||
+        g_using_cache.n_keepusing != n_ku) {
+        SF_error("cmerge: invalid stream arguments\n");
+        return 198;
+    }
+
+    /* the tile layout of the keys */
+    const size_t M = (size_t)SF_nobs(), U = g_using_cache.keys.data.nobs;
+    cmerge_tile_keys K;
+    memset(&K, 0, sizeof(K));
+    K.nkeys = nkeys;
+    int *widths = ctools_io_ctools_read_strw_from_stata((size_t)SF_nvars());
+    int readable = 1;
+    for (int k = 0; k < nkeys && readable; k++) {
+        K.var[k] = (ST_int)key_idx[k];
+        K.string[k] = SF_var_is_string(K.var[k]) != 0;
+        if ((g_using_cache.keys.data.vars[k].type == STATA_TYPE_STRING) != K.string[k]) readable = 0;
+        K.slot[k] = sizeof(double);
+        if (K.string[k]) {
+            const int width = widths ? widths[key_idx[k] - 1] : 0;
+            if (SF_var_is_strl(K.var[k]) || width < 1 || width > CMERGE_STR_MAXLEN) readable = 0;
+            else K.slot[k] = (size_t)width + 1;
+        }
+        K.at[k] = K.bytes;
+        K.bytes += ((CMERGE_STREAM_TILE + 1) * K.slot[k] + 7) & ~(size_t)7;
+    }
+    free(widths);
+    if (!readable) {
+        SF_scal_save("_cmerge_streamed", 0.0);
+        return 0;
+    }
+    /* ordinary shuffled data: seen in its first observations */
+    cmerge_plan_t probe;
+    memset(&probe, 0, sizeof(probe));
+    probe.master_nobs = M;
+    probe.nkeys = nkeys;
+    memcpy(probe.key_idx, key_idx, sizeof(key_idx));
+    if (cmerge_master_shuffled(&probe)) {
+        SF_scal_save("_cmerge_streamed", 0.0);
+        return 0;
+    }
+    stata_retcode sort_rc = cmerge_sort_using();
+    if (sort_rc != STATA_OK) return ctools_stata_rc(sort_rc);
+    if (!cmerge_rows_unique(&g_using_cache.keys.data, nkeys)) {
+        if (type == MERGE_1_1) { /* a master that is not unique is reported first: plan tells */
+            SF_scal_save("_cmerge_streamed", 0.0);
+            return 0;
+        }
+        SF_scal_save("_cmerge_nonunique", 2.0);
+        return 459;
+    }
+
+    unsigned char *met = calloc(U ? U : 1, 1);
+    if (!met) return 920;
+    int threads = 1;
+#ifdef _OPENMP
+    {
+        size_t cells = M * (size_t)(nkeys + n_ku + 1) / CMERGE_WRITE_CELLS_PER_THREAD;
+        threads = ctools_get_max_threads();
+        if (cells < (size_t)threads) threads = (int)cells;
+        if (threads < 1) threads = 1;
+    }
+#endif
+    (void)threads;
+    const stata_variable *ku = g_using_cache.keepusing.data.vars;
+    atomic_int error = 0, unordered = 0, dup = 0;
+    size_t matched = 0;
+#ifdef _OPENMP
+    #pragma omp parallel num_threads(threads) if (threads > 1) reduction(+:matched)
+#endif
+    {
+        char *buf = malloc(K.bytes);
+        int32_t urow[CMERGE_STREAM_TILE];
+        if (!buf) atomic_store(&error, STATA_ERR_MEMORY);
+#ifdef _OPENMP
+        #pragma omp for schedule(dynamic, 1)
+#endif
+        for (size_t c = 0; c < M; c += CMERGE_STREAM_CHUNK) {
+            if (atomic_load(&error) || atomic_load(&unordered) || atomic_load(&dup)) continue;
+            const size_t end = M - c < CMERGE_STREAM_CHUNK ? M : c + CMERGE_STREAM_CHUNK;
+            size_t u = 0;
+            int have_u = 0, rc = 0;
+            for (size_t t = c; t < end && !rc; t += CMERGE_STREAM_TILE) {
+                const size_t n = end - t < CMERGE_STREAM_TILE ? end - t : CMERGE_STREAM_TILE;
+                const ST_int obs = (ST_int)(t + 1);
+                /* row 0 of the buffer is the observation before the tile */
+                if ((rc = cmerge_read_keys(&K, buf, t ? 0 : 1, t ? obs - 1 : obs, t ? n + 1 : n))) break;
+                for (size_t i = t ? 1 : 2; i <= n; i++) {
+                    int cmp = cmerge_cmp_tile(&K, buf, i - 1, i);
+                    if (cmp > 0) atomic_store(&unordered, 1);
+                    if (cmp == 0 && type == MERGE_1_1) atomic_store(&dup, 1);
+                }
+                if (atomic_load(&unordered) || atomic_load(&dup)) break;
+                if (!have_u) {
+                    size_t hi = U;
+                    while (u < hi) {
+                        size_t mid = u + (hi - u) / 2;
+                        if (cmerge_cmp_using(&K, buf, 1, mid) > 0) u = mid + 1;
+                        else hi = mid;
+                    }
+                    have_u = 1;
+                }
+                for (size_t i = 0; i < n; i++) {
+                    int cmp = -1;
+                    while (u < U && (cmp = cmerge_cmp_using(&K, buf, i + 1, u)) > 0) u++;
+                    if (u < U && cmp == 0) {
+                        urow[i] = cmerge_using_row((int32_t)u);
+                        if (!met[u]) __atomic_store_n(&met[u], 1, __ATOMIC_RELAXED);
+                        matched++;
+                    } else {
+                        urow[i] = -1;
+                    }
+                }
+                for (int v = 0; v < n_ku && !rc; v++) {
+                    if (shared[v]) continue;   /* the master's values stand */
+                    const ST_int d = (ST_int)dest[v];
+                    if (ku[v].type == STATA_TYPE_DOUBLE) {
+                        const double *x = ku[v].data.dbl;
+                        for (size_t i = 0; i < n && !rc; i++)
+                            rc = (_stata_)->safestore(d, obs + (ST_int)i, urow[i] < 0 ? SV_missval : x[urow[i]]);
+                    } else {
+                        char *const *x = ku[v].data.str;
+                        for (size_t i = 0; i < n && !rc; i++)
+                            rc = SF_sstore(d, obs + (ST_int)i, urow[i] < 0 || !x[urow[i]] ? "" : x[urow[i]]);
+                    }
+                }
+                for (size_t i = 0; merge_var && i < n && !rc; i++)
+                    rc = (_stata_)->safestore((ST_int)merge_var, obs + (ST_int)i,
+                                              urow[i] < 0 ? MERGE_RESULT_MASTER_ONLY : MERGE_RESULT_BOTH);
+            }
+            if (rc) cmerge_record_error(&error, ctools_spi_status(rc, STATA_ERR_STATA_WRITE));
+        }
+        free(buf);
+    }
+    ctools_memory_barrier();
+    int rc = atomic_load(&error);
+    if (rc) {
+        free(met);
+        SF_error("cmerge: Failed to store output data\n");
+        return ctools_stata_rc((stata_retcode)rc);
+    }
+    if (atomic_load(&unordered)) {   /* the marker did not hold: plan and execute */
+        free(met);
+        SF_scal_save("_cmerge_streamed", 0.0);
+        return 0;
+    }
+    if (atomic_load(&dup)) {
+        free(met);
+        SF_scal_save("_cmerge_nonunique", 1.0);
+        return 459;
+    }
+    /* using-only rows, for tail */
+    size_t n_using = 0;
+    for (size_t u = 0; u < U; u++) n_using += !met[u];
+    if (n_using) {
+        g_tail.urow = ctools_safe_malloc2(n_using, sizeof(int32_t));
+        if (!g_tail.urow) {
+            free(met);
+            return 920;
+        }
+        for (size_t u = 0; u < U; u++)
+            if (!met[u]) g_tail.urow[g_tail.n++] = (int32_t)u;
+        g_tail.nkeys = nkeys;
+        g_tail.n_keepusing = n_ku;
+        g_tail.merge_var_idx = merge_var;
+        memcpy(g_tail.key_idx, key_idx, sizeof(key_idx));
+    }
+    free(met);
+    SF_scal_save("_cmerge_streamed", 1.0);
+    SF_scal_save("_cmerge_N", (double)(M + n_using));
+    SF_scal_save("_cmerge_N_1", (double)(M - matched));
+    SF_scal_save("_cmerge_N_2", (double)n_using);
+    SF_scal_save("_cmerge_N_3", (double)matched);
+    SF_scal_save("_cmerge_N_4", 0.0);
+    SF_scal_save("_cmerge_N_5", 0.0);
+    SF_scal_save("_cmerge_same_order", n_using == 0);
+    static const char *const unused[] = {"_cmerge_p2_load_master", "_cmerge_p2_sort_master", "_cmerge_p2_merge_join",
+        "_cmerge_p2_reorder", "_cmerge_p2_permute", "_cmerge_p2_write_meta", "_cmerge_p2_cleanup"};
+    for (size_t i = 0; i < sizeof(unused) / sizeof(*unused); i++) SF_scal_save((char *)unused[i], 0.0);
+    SF_scal_save("_cmerge_n_output_vars", (double)SF_nvars());
+    SF_scal_save("_cmerge_p2_store", (ctools_timer_ms() - t0) / 1000.0);
+    SF_scal_save("_cmerge_p2_total", (ctools_timer_ms() - t0) / 1000.0);
+    CTOOLS_SAVE_THREAD_INFO("_cmerge");
+    return 0;
+}
+
+/* The using-only rows of stream, in the last observations of the data */
+static ST_retcode cmerge_tail(void)
+{
+    const size_t N = (size_t)SF_nobs();
+    if (g_tail.n == 0) return 0;
+    if (g_tail.n > N) return 198;
+    int32_t *none = ctools_safe_malloc2(g_tail.n, sizeof(int32_t));
+    if (!none) return 920;
+    for (size_t i = 0; i < g_tail.n; i++) none[i] = -1;
+    cmerge_writer_t w;
+    memset(&w, 0, sizeof(w));
+    w.orig_rows = none;
+    w.using_rows = g_tail.urow;
+    w.n_using_only = g_tail.n;
+    w.output_nobs = g_tail.n;
+    w.obs_before = N - g_tail.n;
+    w.nkeys = g_tail.nkeys;
+    w.key_idx = g_tail.key_idx;
+    w.n_keepusing = g_tail.n_keepusing;
+    w.ku_dest = g_cm_placeholders;
+    w.ku_shared = g_cm_shared;
+    w.merge_var_idx = g_tail.merge_var_idx;
+    size_t updated, conflict;
+    int changed;
+    stata_retcode rc = cmerge_write_output(&w, &updated, &conflict, &changed);
+    free(none);
+    cmerge_tail_free();
+    if (rc != STATA_OK) SF_error("cmerge: Failed to store output data\n");
+    return ctools_stata_rc(rc);
 }
 
 /* Arguments: "<merge_type> <nkeys> <key_idx>... master_nobs <N> master_nvars <K>
@@ -2140,20 +2532,28 @@ static ST_retcode cmerge_execute(const char *args)
         token = strtok(NULL, " ");
     }
 
+    int got = 1;
     if (!bad && n_keepusing > 0 && placeholders_local[0]) {
-        bad = !cmerge_macro_ints(placeholders_local, keepusing_placeholder_indices,
-                                 (size_t)n_keepusing);
+        got = cmerge_macro_ints(placeholders_local, keepusing_placeholder_indices,
+                                (size_t)n_keepusing);
     }
-    if (!bad && n_keepusing > 0 && shared_local[0]) {
-        bad = !cmerge_macro_ints(shared_local, shared_flags, (size_t)n_keepusing);
+    if (!bad && got > 0 && n_keepusing > 0 && shared_local[0]) {
+        got = cmerge_macro_ints(shared_local, shared_flags, (size_t)n_keepusing);
     }
+    if (got < 0) {
+        cmerge_release_all();
+        ctools_error_alloc("cmerge");
+        return 920;
+    }
+    if (!got) bad = 1;
     if (!bad && n_keepusing > 0 && !placeholders_local[0] && keepusing_idx != n_keepusing) {
         bad = 1;
     }
 
     /* The plan must describe this master. */
     int matches = !bad && merge_type == g_plan.merge_type && nkeys == g_plan.nkeys &&
-                  master_nobs == g_plan.master_nobs && master_nobs <= (size_t)SF_nobs() &&
+                  master_nobs == g_plan.master_nobs &&
+                  master_nobs <= (size_t)SF_nobs() &&
                   (dta || g_plan.output_nobs <= (size_t)SF_nobs()) &&
                   (dta || !g_using_cache.has_strl);
     for (int k = 0; matches && k < nkeys; k++) {
@@ -2172,6 +2572,11 @@ static ST_retcode cmerge_execute(const char *args)
         return 198;
     }
 
+    if (dta && !cmerge_plan_specs()) {
+        cmerge_release_all();
+        SF_error("cmerge: memory allocation failed\n");
+        return 920;
+    }
     if (dta) {
         return cmerge_execute_dta(master_nvars, master_key_indices, nkeys, n_keepusing,
                                   keepusing_placeholder_indices, shared_flags, merge_var_idx,
@@ -2179,9 +2584,18 @@ static ST_retcode cmerge_execute(const char *args)
     }
 
     const size_t output_nobs = g_plan.output_nobs;
-    cmerge_output_spec_t *output_specs = g_plan.specs;
     const int32_t *master_orig_rows = g_plan.orig_rows;
-    const size_t n_using_only = g_plan.n_using_only;
+    /* using-only rows of the output: none when keep() left them out, which
+     * the last row tells (they are the last ones unless pairings follow) */
+    size_t n_using_only = g_plan.n_using_only;
+    if (g_plan.filtered && n_using_only) {
+        size_t in_output = 0;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(+:in_output) if (output_nobs >= MIN_OBS_PER_THREAD * 2)
+        #endif
+        for (size_t i = 0; i < output_nobs; i++) in_output += master_orig_rows[i] < 0;
+        n_using_only = in_output;
+    }
 
     /* Original master variables: everything except the new keepusing
      * placeholders and _merge, which are all missing here and are filled by
@@ -2212,7 +2626,12 @@ static ST_retcode cmerge_execute(const char *args)
 
     /* Only a true identity output can reuse the master already in Stata:
      * using-only keys can insert rows anywhere in the output. */
-    int skip_master_store = g_plan.identity && n_using_only == 0 && output_nobs == master_nobs;
+    /* An output that begins with the master in place writes only its new
+     * observations. The later pairings among them copy master cells, which
+     * update must not have changed meanwhile. */
+    const size_t n_new = output_nobs > master_nobs ? output_nobs - master_nobs : 0;
+    int skip_master_store = g_plan.in_place && !fault_store &&
+                            (n_new == n_using_only || !(update_mode || replace_mode));
     /* update and replace rewrite matched master values of shared variables. */
     int shared_rewritten = 0;
     for (int kv = 0; kv < n_keepusing && (update_mode || replace_mode); kv++) {
@@ -2221,6 +2640,29 @@ static ST_retcode cmerge_execute(const char *args)
     int writes_master = n_stage_vars > 0 && (!skip_master_store || shared_rewritten);
     int need_copy = !g_plan.nocopy && n_stage_vars > 0 && (writes_master || g_plan.hold_undo);
     int write_rows = n_stage_vars > 0 && !skip_master_store;
+
+    /* update on a master that stays in place rewrites its shared variables
+     * only: their old values are all an undo needs. (The ado's own later
+     * keep if, hold_undo, needs every variable.) */
+    int *copy_vars = stage_vars;
+    size_t n_copy_vars = n_stage_vars;
+    int *shared_vars = NULL;
+    if (need_copy && !write_rows && !g_plan.hold_undo) {
+        shared_vars = ctools_safe_malloc2((size_t)n_keepusing + 1, sizeof(int));
+        if (shared_vars) {
+            n_copy_vars = 0;
+            for (int kv = 0; kv < n_keepusing; kv++)
+                if (shared_flags[kv]) shared_vars[n_copy_vars++] = keepusing_placeholder_indices[kv];
+            copy_vars = shared_vars;
+            stage_ok = ctools_rowstage_supported(copy_vars, n_copy_vars, NULL, master_nobs);
+            if (!stage_ok) {
+                free(shared_vars);
+                shared_vars = NULL;
+                copy_vars = stage_vars;
+                n_copy_vars = n_stage_vars;
+            }
+        }
+    }
 
     double t_load = g_plan.t_load;
     double t_permute = 0.0;
@@ -2237,8 +2679,10 @@ static ST_retcode cmerge_execute(const char *args)
     if (need_copy || write_rows) {
         t_start = ctools_timer_ms();
         stata_retcode load_rc = stage_ok
-            ? ctools_rowstage_load(&rows, stage_vars, n_stage_vars, NULL, 1, master_nobs)
+            ? ctools_rowstage_load(&rows, copy_vars, n_copy_vars, NULL, 1, master_nobs)
             : cmerge_load_columns(&cols, stage_vars, n_stage_vars, master_nobs);
+        free(shared_vars);
+        shared_vars = NULL;
         t_load += ctools_timer_ms() - t_start;
         if (load_rc != STATA_OK) {
             free(stage_vars);
@@ -2271,13 +2715,23 @@ static ST_retcode cmerge_execute(const char *args)
     int values_changed = 0;   /* update/replace rewrote some master values */
     double t_write_meta = 0.0;
     const int fused = !fault_store && (have == CMERGE_UNDO_ROWS || !write_rows);
+    if (!fused && !cmerge_plan_specs()) {
+        free(stage_vars);
+        ctools_rowstage_free(&rows);
+        ctools_filtered_data_free(&cols);
+        cmerge_release_all();
+        SF_error("cmerge: memory allocation failed\n");
+        return 920;
+    }
+    cmerge_output_spec_t *output_specs = g_plan.specs;
     if (fused) {
         t_start = ctools_timer_ms();
         cmerge_writer_t wr;
         memset(&wr, 0, sizeof(wr));
         wr.rows = write_rows ? src_rows : NULL;
         wr.orig_rows = master_orig_rows;
-        wr.specs = output_specs;
+        wr.using_rows = g_plan.using_rows;
+        wr.n_using_only = n_using_only;
         wr.output_nobs = output_nobs;
         wr.nkeys = nkeys;
         wr.key_idx = master_key_indices;
@@ -2287,6 +2741,9 @@ static ST_retcode cmerge_execute(const char *args)
         wr.update_mode = update_mode;
         wr.replace_mode = replace_mode;
         wr.merge_var_idx = merge_var_idx;
+        wr.new_from = write_rows ? output_nobs : master_nobs;
+        wr.mvars = stage_vars ? stage_vars : g_undo.col_vars;
+        wr.n_mvars = n_stage_vars;
         stata_retcode write_rc = cmerge_write_output(&wr, &n_updated, &n_conflict, &values_changed);
         t_store = ctools_timer_ms() - t_start;
         /* Without an undo copy, the source of the output goes now (on the
@@ -2500,13 +2957,16 @@ static ST_retcode cmerge_execute(const char *args)
     double t_cleanup_start = ctools_timer_ms();
     const size_t n_master_only = g_plan.n_master_only;
     const size_t n_matched = g_plan.n_matched;
+    const size_t n_using_found = g_plan.n_using_only; /* counted before keep() */
     const int is_identity_permutation = g_plan.identity;
     const double t_sort = g_plan.t_sort, t_merge = g_plan.t_join;
     const double t_reorder = g_plan.t_reorder, t_plan = g_plan.t_total;
     ctools_release_later(g_plan.specs);
     ctools_release_later(g_plan.orig_rows);
+    ctools_release_later(g_plan.using_rows);
     g_plan.specs = NULL;
     g_plan.orig_rows = NULL;
+    g_plan.using_rows = NULL;
     cmerge_plan_free();
 
     /* Free using cache (protected by lock); its columns go on the release
@@ -2530,7 +2990,7 @@ static ST_retcode cmerge_execute(const char *args)
     /* Save merge results to Stata scalars */
     SF_scal_save("_cmerge_N", (double)output_nobs);
     SF_scal_save("_cmerge_N_1", (double)n_master_only);
-    SF_scal_save("_cmerge_N_2", (double)n_using_only);
+    SF_scal_save("_cmerge_N_2", (double)n_using_found);
     SF_scal_save("_cmerge_N_3", (double)(n_matched - n_updated - n_conflict));
     SF_scal_save("_cmerge_N_4", (double)n_updated);
     SF_scal_save("_cmerge_N_5", (double)n_conflict);
@@ -2562,9 +3022,9 @@ static ST_retcode cmerge_execute(const char *args)
  * variables first, in their original order and with the storage types they
  * had during execute; the dataset must have at least the original number of
  * observations. Without an undo copy only the release happens. */
-static ST_retcode cmerge_rollback(void)
+static ST_retcode cmerge_rollback(int unchanged)
 {
-    stata_retcode rc = g_undo.held ? cmerge_undo_restore() : STATA_OK;
+    stata_retcode rc = g_undo.held && !unchanged ? cmerge_undo_restore() : STATA_OK;
     cmerge_release_all();
     if (rc != STATA_OK) {
         SF_error("cmerge: could not restore the master observations\n");
@@ -2622,8 +3082,17 @@ ST_retcode cmerge_main(const char *args)
     const char *rest = args + strlen(phase);
     while (*rest == ' ') rest++;
 
-    if (strcmp(phase, "load_using") == 0) {
+    if (strcmp(phase, "describe") == 0) {
+        return cmerge_file_describe();
+    }
+    else if (strcmp(phase, "load_using") == 0) {
         return cmerge_load_using(rest);
+    }
+    else if (strcmp(phase, "stream") == 0) {
+        return cmerge_stream(rest);
+    }
+    else if (strcmp(phase, "tail") == 0) {
+        return cmerge_tail();
     }
     else if (strcmp(phase, "plan") == 0) {
         return cmerge_plan(rest);
@@ -2632,12 +3101,18 @@ ST_retcode cmerge_main(const char *args)
         return cmerge_execute(rest);
     }
     else if (strcmp(phase, "rollback") == 0) {
-        return cmerge_rollback();
+        /* rollback unchanged: the ado changed nothing yet */
+        return cmerge_rollback(strcmp(rest, "unchanged") == 0);
     }
     else if (strcmp(phase, "commit") == 0) {
         /* The merge stands: the undo copy goes on the release helper */
         ctools_rowstage_release(&g_undo.rows);
         ctools_filtered_data_release(&g_undo.cols);
+        if (g_using_cache.loaded) {
+            ctools_filtered_data_release(&g_using_cache.keys);
+            if (!g_using_cache.ku_spans && !g_using_cache.ku_arena)
+                ctools_filtered_data_release(&g_using_cache.keepusing);
+        }
         cmerge_release_all();
         return 0;
     }
@@ -2653,7 +3128,7 @@ ST_retcode cmerge_main(const char *args)
 }
 
 /* ============================================================================
- * Cleanup function for ctools_cleanup system
+ * Lifecycle cleanup (ctools_runtime.c)
  * ============================================================================ */
 
 void cmerge_cleanup_cache(void)
@@ -2668,6 +3143,8 @@ void cmerge_cleanup_cache(void)
     cache_lock_release();
     cmerge_plan_free();
     cmerge_undo_free();
+    cmerge_tail_free();
+    cmerge_file_free();
     free(g_cm_ku_indices);
     free(g_cm_placeholders);
     free(g_cm_shared);

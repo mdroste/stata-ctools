@@ -118,7 +118,12 @@ static readstat_error_t sas7bcat_parse_value_labels(const char *value_start, siz
             goto cleanup;
         }
         if (ctx->value_label_handler) {
-            label = realloc(label, 4 * label_len + 1);
+            char *grown = realloc(label, 4 * label_len + 1); /* ctools */
+            if (grown == NULL) {
+                retval = READSTAT_ERROR_MALLOC;
+                goto cleanup;
+            }
+            label = grown;
             retval = readstat_convert(label, 4 * label_len + 1,
                     &lbp2[10], label_len, ctx->converter);
             if (retval != READSTAT_OK)
@@ -372,8 +377,18 @@ readstat_error_t readstat_parse_sas7bcat(readstat_parser_t *parser, const char *
 
     sas7bcat_ctx_t *ctx = calloc(1, sizeof(sas7bcat_ctx_t));
     sas_header_info_t *hinfo = calloc(1, sizeof(sas_header_info_t));
+    if (ctx == NULL || hinfo == NULL) { /* ctools */
+        free(ctx);
+        free(hinfo);
+        return READSTAT_ERROR_MALLOC;
+    }
 
     ctx->block_pointers = malloc((ctx->block_pointers_capacity = 200) * sizeof(uint64_t));
+    if (ctx->block_pointers == NULL) { /* ctools */
+        free(ctx);
+        free(hinfo);
+        return READSTAT_ERROR_MALLOC;
+    }
 
     ctx->value_label_handler = parser->handlers.value_label;
     ctx->metadata_handler = parser->handlers.metadata;

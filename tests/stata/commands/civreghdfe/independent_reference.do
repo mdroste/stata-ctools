@@ -62,5 +62,24 @@ capture noisily {
 }
 if _rc test_fail "civreghdfe four-observation model: N 4, df_r 2" "r(`=_rc')"
 else test_pass "civreghdfe four-observation model: N 4, df_r 2"
+* every regressor constant within the absorbed effects: all omitted, rc 0
+foreach spec in "(one = z)" "one" "one (= z)" {
+    capture noisily {
+        clear
+        set obs 100
+        gen g = mod(_n, 5)
+        gen one = 1
+        gen double z = rnormal()
+        gen double y = rnormal()
+        quietly ivreghdfe y `spec', absorb(g)
+        local ref_N = e(N)
+        local ref_rss = e(rss)
+        quietly civreghdfe y `spec', absorb(g)
+        assert e(N) == `ref_N' & reldif(e(rss), `ref_rss') < 1e-10
+        assert colsof(e(b)) == 1 & el(e(b), 1, 1) == 0
+    }
+    if _rc test_fail "civreghdfe with only a constant regressor: `spec'" "r(`=_rc')"
+    else test_pass "civreghdfe with only a constant regressor: `spec'"
+}
 print_summary "civreghdfe_independent_reference"
     global CTOOLS_TEST_COMPLETE "checks"

@@ -11,12 +11,20 @@
  * pass adds them up and the main pass uses the sums. Random-number calls
  * continue Stata's mt64 stream (ctools_stata_rng.h) in a serial pass before
  * the others, observation by observation in Stata's order; the main pass
- * reads the draws. */
+ * reads the draws.
+ *
+ * verbose: a pass loads, evaluates and stores tile by tile, so no wall
+ * clock separates the three. Each worker laps its own clock between them
+ * (ce_lap), and cg_share divides the pass's wall time in proportion to the
+ * workers' totals. Without verbose no clock is read. */
 #include "cgenerate_impl.h"
+#include "ctools_bygroups.h"
+#include "creplace/creplace_impl.h"
 #include "ctools_config.h"
 #include "ctools_expr.h"
 #include "ctools_parse.h"
 #include "ctools_fastmath.h"
+#include "ctools_release.h"
 #include "ctools_runtime.h"
 #include "ctools_stata_rng.h"
 #include "ctools_transport_internal.h"
@@ -30,7 +38,8 @@
 #endif
 
 #define CG_TEXT 16384
-#define CG_MAXBY 64
+#define CG_MAXBY CTOOLS_BYGROUPS_MAX
+#define CG_PARTS 8 /* parts of an if condition evaluated one after the other */
 /* Rows per segment: 32 tiles. Rows per worker: below this a worker costs
  * more to start than it saves (benchmarks/cgenerate.do). */
 #define CG_SEGMENT (32 * CE_TILE)
@@ -53,6 +62,7 @@ typedef struct
 typedef struct
 {
     ce_scratch scr, fscr; /* the expression's values, the if condition's */
+    ce_clock clock;       /* verbose: shared by the two scratches */
     int rows[CE_TILE], gstart[CE_TILE], gsize[CE_TILE];
     double sumv[CE_MAX_SUMS][CE_TILE];
     double *sump[CE_MAX_SUMS];
@@ -67,6 +77,13 @@ typedef struct
     /* shared[k]: the filter's node that has read the variable of expression
      * node share[k] already; nshare of them (cg_share_reads) */
     int share[CE_MAX_NODES], shared[CE_MAX_NODES], nshare;
+    /* The condition a & b & c by parts (cg_split_condition): a part reads its
+     * variables only for the rows the parts before it selected. negate: rows
+     * where the part is 0. carry: variables read so far that a later part or
+     * the expression needs. */
+    int nparts, part[CG_PARTS], negate[CG_PARTS], ncarry[CG_PARTS];
+    short carry[CG_PARTS][CE_MAX_NODES];
+    unsigned char partneed[CG_PARTS][CE_MAX_NODES];
     int nobs, in1, in2;
     /* by-groups: zero-based first row of each group, ngroups + 1 entries */
     int *gfirst, ngroups, grouped;
@@ -88,8 +105,40 @@ typedef struct
     unsigned char rneed[CE_MAX_NODES];
     ctools_mt64 rng;
     int rand_filter;
-    double t_groups, t_rand, t_sums, t_main;
+    int timed;                    /* verbose */
+    double t_groups, t[CE_TIMES]; /* wall seconds: by-groups, each kind of work */
+    int aligned;                  /* segments must not cut a group */
+    int segment;                  /* rows per segment */
+    int first_row, last_row;      /* rows the segments cover */
+    unsigned char pconst[CE_MAX_NODES], qconst[CE_MAX_NODES]; /* cg_split_constants */
 } cg_plan;
+
+static double cg_now(int timed) { return timed ? ctools_timer_seconds() : 0; }
+
+/* A worker's clock starts with its share of a parallel region. */
+static void cg_clock_start(const cg_plan *g, cg_worker *w)
+{
+    if (g->timed)
+        w->clock.last = ctools_timer_seconds();
+}
+
+/* Divide the wall seconds of one pass over the kinds of work its workers
+ * did, and clear their clocks. */
+static void cg_share(cg_plan *g, cg_worker *workers, double wall)
+{
+    double spent[CE_TIMES] = {0}, all = 0;
+    if (!g->timed)
+        return;
+    for (int w = 0; w < g->workers; w++)
+        for (int k = 0; k < CE_TIMES; k++)
+        {
+            spent[k] += workers[w].clock.spent[k];
+            all += workers[w].clock.spent[k];
+            workers[w].clock.spent[k] = 0;
+        }
+    for (int k = 0; k < CE_TIMES && all > 0; k++)
+        g->t[k] += wall * spent[k] / all;
+}
 
 static void cg_plan_free(cg_plan *g)
 {
@@ -156,154 +205,31 @@ static int cg_local_int(const char *name, int fallback)
     return atoi(text);
 }
 
-/* By-groups. Stata has checked that the data are sorted by the keys, so a
- * group starts where any key differs from the row above: exact numeric
- * equality (each missing code its own value) and byte equality of strings,
- * as ctools_group_ranges(). Workers compare their rows in parallel; the
- * starts are then joined in order. */
-typedef struct
-{
-    int *at;
-    int n, cap;
-} cg_starts;
-
-typedef char cg_keytext[CE_STR_MAX + 1];
-
-/* Read row's keys into cur/scur; returns whether they differ from prev/sprev. */
-static int cg_read_keys(const cg_plan *g, int row, const double *prev, cg_keytext *sprev,
-                        double *cur, cg_keytext *scur, int *rc)
-{
-    int differs = 0;
-    for (int k = 0; k < g->nby; k++)
-    {
-        int v = g->bypos[k];
-        if (scur && SF_var_is_string(v))
-        {
-            if ((*rc = SF_sdata(v, row, scur[k])))
-                return 0;
-            differs |= sprev && strcmp(scur[k], sprev[k]) != 0;
-        }
-        else
-        {
-            if ((*rc = SF_vdata(v, row, &cur[k])))
-                return 0;
-            differs |= prev && cur[k] != prev[k];
-        }
-    }
-    return differs;
-}
-
+/* By-groups (ctools_bygroups.h). */
 static ST_retcode cg_groups(cg_plan *g)
 {
-    const int nobs = g->nobs;
-    const int nchunks = (nobs + CG_SEGMENT - 1) / CG_SEGMENT;
-    cg_starts *found = (cg_starts *)calloc((size_t)(nchunks ? nchunks : 1), sizeof(cg_starts));
-    if (!found)
-        return 920;
-    int strings = 0;
-    for (int k = 0; k < g->nby; k++)
-        strings |= SF_var_is_string(g->bypos[k]) != 0;
-    int error = 0;
-#pragma omp parallel num_threads(g->workers) reduction(max : error)
-    {
-        /* (a reduction(max) copy starts at INT_MIN, not 0: keep own flags) */
-        double keys[2][CG_MAXBY];
-        cg_keytext *text[2] = {NULL, NULL};
-        int nomemory = 0;
-        if (strings)
-        {
-            text[0] = (cg_keytext *)malloc((size_t)g->nby * sizeof(cg_keytext));
-            text[1] = (cg_keytext *)malloc((size_t)g->nby * sizeof(cg_keytext));
-            nomemory = !text[0] || !text[1];
-        }
-#pragma omp for schedule(dynamic, 1)
-        for (int c = 0; c < nchunks; c++)
-        {
-            if (nomemory)
-            {
-                error = 920;
-                continue;
-            }
-            int first = 1 + c * CG_SEGMENT;
-            int last = first + CG_SEGMENT - 1 < nobs ? first + CG_SEGMENT - 1 : nobs;
-            cg_starts *s = &found[c];
-            int rc = 0, prev = 0;
-            /* The row above the chunk, or nothing before row 1. */
-            int have = first > 1;
-            if (have)
-                cg_read_keys(g, first - 1, NULL, NULL, keys[prev], text[prev], &rc);
-            for (int row = first; row <= last && !rc; row++)
-            {
-                int cur = !prev;
-                int differs = cg_read_keys(g, row, have ? keys[prev] : NULL,
-                                           have ? text[prev] : NULL, keys[cur], text[cur], &rc);
-                if (rc)
-                    break;
-                if (!have || differs)
-                {
-                    if (s->n == s->cap)
-                    {
-                        int cap = s->cap ? 2 * s->cap : 64;
-                        int *grown = (int *)realloc(s->at, (size_t)cap * sizeof(int));
-                        if (!grown)
-                        {
-                            rc = 920;
-                            break;
-                        }
-                        s->at = grown;
-                        s->cap = cap;
-                    }
-                    s->at[s->n++] = row - 1;
-                }
-                have = 1;
-                prev = cur;
-            }
-            if (rc > error)
-                error = rc;
-        }
-        free(text[0]);
-        free(text[1]);
-    }
-    long long total = 0;
-    for (int c = 0; c < nchunks; c++)
-        total += found[c].n;
-    if (!error && !(g->gfirst = (int *)malloc((size_t)(total + 1) * sizeof(int))))
-        error = 920;
-    if (!error)
-    {
-        int n = 0;
-        for (int c = 0; c < nchunks; c++)
-        {
-            if (found[c].n)
-                memcpy(g->gfirst + n, found[c].at, (size_t)found[c].n * sizeof(int));
-            n += found[c].n;
-        }
-        g->gfirst[n] = nobs;
-        g->ngroups = n;
+    int rc = ctools_bygroups(g->bypos, g->nby, g->nobs, g->workers, &g->gfirst, &g->ngroups);
+    if (!rc)
         g->grouped = 1;
-    }
-    for (int c = 0; c < nchunks; c++)
-        free(found[c].at);
-    free(found);
-    return error;
+    return rc;
 }
 
 /* Segments: CG_SEGMENT rows, or whole groups of about that many rows when a
  * running sum must not cross a segment. */
 static ST_retcode cg_make_segments(cg_plan *g)
 {
-    const int nobs = g->nobs;
-    int cap = nobs / CG_SEGMENT + 2;
+    const int nobs = g->last_row, size = g->segment;
+    int cap = nobs / size + 2;
     g->segments = (cg_segment *)malloc((size_t)cap * sizeof(cg_segment));
     if (!g->segments)
         return 920;
     int n = 0;
-    if (!g->fused)
+    if (!g->aligned)
     {
-        for (int first = 1; first <= nobs; first += CG_SEGMENT)
+        for (long long first = g->first_row; first <= nobs; first += size)
         {
-            int last = first + CG_SEGMENT - 1 < nobs ? first + CG_SEGMENT - 1 : nobs;
-            g->segments[n++] = (cg_segment){first, last};
+            int last = nobs - first >= size ? (int)first + size - 1 : nobs;
+            g->segments[n++] = (cg_segment){(int)first, last};
         }
     }
     else
@@ -312,7 +238,7 @@ static ST_retcode cg_make_segments(cg_plan *g)
         while (k < g->ngroups)
         {
             int start = g->gfirst[k], end = start;
-            while (k < g->ngroups && end - start < CG_SEGMENT)
+            while (k < g->ngroups && end - start < size)
                 end = g->gfirst[++k];
             if (n == cap)
             {
@@ -380,41 +306,60 @@ static int cg_select(const cg_plan *g, cg_worker *w, ce_rows *r, int start, int 
     for (int i = 0; i < n; i++)
         w->rows[i] = lo + i;
     cg_tile_groups(g, w, n);
-    if (g->filter >= 0)
+    for (int c = 0; g->filter >= 0 && c < g->nparts && n; c++)
     {
+        int at[CE_TILE], k = 0;
         r->count = n;
-        int rc = ce_eval_tile(&g->q, g->qneed, r, &w->fscr);
+        int rc = ce_eval_tile(&g->q, g->partneed[c], r, &w->fscr);
         if (rc)
             return rc;
         /* No branch on the condition: which rows it selects is often
-         * unpredictable. Every position up to i is written before k passes
-         * it, so the rows are compacted in place. */
-        const double *keep = ce_slot(&w->fscr, g->filter);
-        int k = 0;
-        if (g->grouped)
-            for (int i = 0; i < n; i++)
-            {
-                w->rows[k] = w->rows[i];
-                w->gstart[k] = w->gstart[i];
-                w->gsize[k] = w->gsize[i];
-                k += keep[i] != 0;
-            }
-        else
-            for (int i = 0; i < n; i++)
-            {
-                w->rows[k] = lo + i;
-                k += keep[i] != 0;
-            }
-        n = k;
-        /* Variables the condition has read, for the expression. */
-        for (int v = 0; v < g->nshare; v++)
+         * unpredictable. */
+        const double *keep = ce_slot(&w->fscr, g->part[c]);
+        const int negate = g->negate[c];
+        for (int i = 0; i < n; i++)
         {
-            const double *from = ce_slot(&w->fscr, g->shared[v]);
-            double *to = ce_slot(&w->scr, g->share[v]);
-            for (int i = 0; i < n; i++)
-                to[i] = from[w->rows[i] - lo];
+            at[k] = i;
+            k += (keep[i] != 0) != negate;
         }
+        if (k < n)
+        {
+            for (int i = 0; i < k; i++)
+                w->rows[i] = w->rows[at[i]];
+            for (int i = 0; g->grouped && i < k; i++)
+            {
+                w->gstart[i] = w->gstart[at[i]];
+                w->gsize[i] = w->gsize[at[i]];
+            }
+            for (int v = 0; v < g->ncarry[c]; v++)
+            {
+                const int node = g->carry[c][v];
+                if (g->q.nodes[node].op == CE_SVAR)
+                {
+                    /* (the bytes stay in the condition's arena until the next tile) */
+                    ce_str *text = ce_sslot(&w->fscr, node);
+                    for (int i = 0; i < k; i++)
+                        text[i] = text[at[i]];
+                }
+                else
+                {
+                    double *value = ce_slot(&w->fscr, node);
+                    for (int i = 0; i < k; i++)
+                        value[i] = value[at[i]];
+                }
+            }
+        }
+        n = k;
     }
+    /* Variables the condition has read, for the expression. */
+    for (int v = 0; v < g->nshare; v++)
+        if (g->p.nodes[g->share[v]].op == CE_SVAR)
+            memcpy(ce_sslot(&w->scr, g->share[v]), ce_sslot(&w->fscr, g->shared[v]),
+                   (size_t)n * sizeof(ce_str));
+        else
+            memcpy(ce_slot(&w->scr, g->share[v]), ce_slot(&w->fscr, g->shared[v]),
+                   (size_t)n * sizeof(double));
+    ce_lap(w->scr.clock, CE_TIME_EVAL);
     *nactive = n;
     return 0;
 }
@@ -465,9 +410,15 @@ static void cg_accumulate(const cg_plan *g, cg_worker *w, double *acc, int start
 static int cg_workers_init(cg_plan *g, cg_worker **out)
 {
     int nodes = g->p.count > g->q.count ? g->p.count : g->q.count;
-    cg_worker *w = (cg_worker *)calloc((size_t)g->workers, sizeof(cg_worker));
+    cg_worker *w = (cg_worker *)malloc((size_t)g->workers * sizeof(cg_worker));
     if (!w)
         return 920;
+    for (int k = 0; k < g->workers; k++)
+    {
+        memset(&w[k].scr, 0, sizeof(w[k].scr));
+        memset(&w[k].fscr, 0, sizeof(w[k].fscr));
+        memset(&w[k].clock, 0, sizeof(w[k].clock));
+    }
     for (int k = 0; k < g->workers; k++)
     {
         if (ce_scratch_init(&w[k].scr, nodes, g->strings) ||
@@ -483,6 +434,11 @@ static int cg_workers_init(cg_plan *g, cg_worker **out)
         }
         for (int s = 0; s < CE_MAX_SUMS; s++)
             w[k].sump[s] = w[k].sumv[s];
+        if (g->timed)
+        {
+            w[k].clock.now = ctools_timer_seconds;
+            w[k].scr.clock = w[k].fscr.clock = &w[k].clock;
+        }
     }
     *out = w;
     return 0;
@@ -505,6 +461,7 @@ static void cg_workers_free(cg_plan *g, cg_worker *w)
 static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
 {
     const int nobs = g->nobs, nsum = g->p.nsum;
+    double t0 = cg_now(g->timed);
     /* (the draw pass may have marked the selection already) */
     unsigned char *active = g->active;
     if (!active && !(active = (unsigned char *)calloc((size_t)(nobs ? nobs : 1), 1)))
@@ -521,6 +478,7 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
     {
         cg_worker *w = &workers[cg_thread()];
         ce_rows r = {w->rows, 0, nobs, NULL, NULL, w->sump, g->draws};
+        cg_clock_start(g, w);
 #pragma omp for schedule(dynamic, 1)
         for (int s = 0; s < g->nsegments; s++)
         {
@@ -544,12 +502,15 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
                     for (int k = 0; k < nsum; k++)
                         g->sums[k][w->rows[i] - 1] = w->sumv[k][i];
                 }
+                ce_lap(w->scr.clock, CE_TIME_SUM);
             }
         }
     }
     g->active = active;
     if (error)
         return error;
+    double t1 = cg_now(g->timed);
+    cg_share(g, workers, t1 - t0);
     const double missing = SV_missval;
     for (int k = 0; k < nsum; k++)
     {
@@ -561,6 +522,7 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
                 v[i] = ce_finite(acc, missing);
             }
     }
+    g->t[CE_TIME_SUM] += cg_now(g->timed) - t1;
     return 0;
 }
 
@@ -579,6 +541,7 @@ static ST_retcode cg_draws(cg_plan *g, cg_worker *w)
     const double missing = SV_missval;
     unsigned char *active = NULL;
     int has_args = 0, rc = 0;
+    double t0 = cg_now(g->timed);
     for (int k = 0; k < rp->nrand; k++)
         has_args |= rp->nodes[rp->rands[k]].d > 0;
     /* One call with constant arguments draws a tile at once. */
@@ -598,6 +561,7 @@ static ST_retcode cg_draws(cg_plan *g, cg_worker *w)
                  g->grouped ? w->gsize : NULL,
                  w->sump,
                  g->draws};
+    cg_clock_start(g, w);
     for (int start = g->in1; start <= g->in2 && !rc; start += CE_TILE)
     {
         int count = g->in2 - start + 1 < CE_TILE ? g->in2 - start + 1 : CE_TILE, n = 0;
@@ -622,6 +586,7 @@ static ST_retcode cg_draws(cg_plan *g, cg_worker *w)
             ctools_srng_fill(&g->rng, one->c, one_a, one_b, missing, value, n);
             for (int i = 0; i < n; i++)
                 g->draws[0][w->rows[i] - 1] = value[i];
+            ce_lap(w->scr.clock, CE_TIME_DRAW);
             continue;
         }
         r.count = n;
@@ -635,7 +600,9 @@ static ST_retcode cg_draws(cg_plan *g, cg_worker *w)
                 double b = call->d > 1 ? ce_slot(&w->scr, call->b)[i] : 0;
                 g->draws[k][w->rows[i] - 1] = ctools_srng_draw(&g->rng, call->c, a, b, missing);
             }
+        ce_lap(w->scr.clock, CE_TIME_DRAW);
     }
+    cg_share(g, w, cg_now(g->timed) - t0);
     if (rc)
         free(active);
     else
@@ -708,6 +675,7 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
                      g->grouped ? w->gsize : NULL,
                      w->sump,
                      g->draws};
+        cg_clock_start(g, w);
 #pragma omp for schedule(dynamic, 1)
         for (int s = 0; s < g->nsegments; s++)
         {
@@ -753,6 +721,7 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
                     if ((rc = cg_sum_terms(g, w, &r, n)))
                         break;
                     cg_accumulate(g, w, acc, start, count, n, &group);
+                    ce_lap(w->scr.clock, CE_TIME_SUM);
                 }
                 else if (g->p.nsum)
                     for (int k = 0; k < g->p.nsum; k++)
@@ -806,6 +775,7 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
                         off[row - first + 1] = (uint32_t)used;
                     }
                 }
+                ce_lap(w->scr.clock, mode == CG_FILL ? CE_TIME_STORE : CE_TIME_EVAL);
             }
             if (mode == CG_KEEP_STR)
             {
@@ -824,7 +794,7 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
 
 /* ---- plan --------------------------------------------------------------- */
 
-/* Numeric variables both the if condition and the expression name: the
+/* Variables both the if condition and the expression name: the
  * condition has read them for every row of the tile, so cg_select passes the
  * selected rows' values on instead of reading them again. */
 static void cg_share_reads(cg_plan *g)
@@ -832,8 +802,11 @@ static void cg_share_reads(cg_plan *g)
     if (g->filter < 0 || g->active || g->p.nsum || g->p.nrand || g->q.nrand)
         return;
     for (int a = 0; a < g->p.count; a++)
-        for (int b = 0; g->pneed[a] && g->p.nodes[a].op == CE_VAR && b < g->q.count; b++)
-            if (g->qneed[b] && g->q.nodes[b].op == CE_VAR && g->q.nodes[b].a == g->p.nodes[a].a)
+        for (int b = 0; g->pneed[a] && b < g->q.count &&
+                        (g->p.nodes[a].op == CE_VAR || g->p.nodes[a].op == CE_SVAR);
+             b++)
+            if (g->qneed[b] && g->q.nodes[b].op == g->p.nodes[a].op &&
+                g->q.nodes[b].a == g->p.nodes[a].a)
             {
                 g->share[g->nshare] = a;
                 g->shared[g->nshare++] = b;
@@ -841,9 +814,121 @@ static void cg_share_reads(cg_plan *g)
             }
 }
 
+/* 1 when the if condition and the random-number calls' arguments, which are
+ * evaluated in exact mode, use only functions that mode has here. */
+static int cg_draws_exact(cg_plan *g)
+{
+    unsigned char need[CE_MAX_NODES] = {0};
+    const ce_parser *rp = g->q.nrand ? &g->q : &g->p;
+    ce_mark_needed(&g->q, g->filter, need, 1);
+    if (!ce_exact_available(&g->q, need))
+        return 0;
+    memset(need, 0, sizeof(need));
+    for (int k = 0; k < rp->nrand; k++)
+    {
+        const ce_node *call = &rp->nodes[rp->rands[k]];
+        if (call->d > 0)
+            ce_mark_needed(rp, call->a, need, 0);
+        if (call->d > 1)
+            ce_mark_needed(rp, call->b, need, 0);
+    }
+    return ce_exact_available(rp, need);
+}
+
+static void cg_add_parts(cg_plan *g, int node, int negate, int strings)
+{
+    const ce_node *n = &g->q.nodes[node];
+    if (n->op == CE_NOT)
+        cg_add_parts(g, n->a, !negate, strings);
+    else if (n->op == (negate ? CE_OR : CE_AND))
+    {
+        cg_add_parts(g, n->a, negate, strings);
+        cg_add_parts(g, n->b, negate, strings);
+    }
+    else
+    {
+        unsigned char need[CE_MAX_NODES] = {0};
+        int text = 0;
+        ce_mark_needed(&g->q, node, need, 1);
+        for (int k = 0; k < g->q.count; k++)
+            text |= need[k] && (g->q.nodes[k].op == CE_SVAR || g->q.nodes[k].op == CE_SLAG);
+        if (text != strings)
+            return;
+        if (g->nparts < CG_PARTS)
+        {
+            g->part[g->nparts] = node;
+            g->negate[g->nparts] = negate;
+        }
+        g->nparts++;
+    }
+}
+
+/* a & b (and !(a | b), as in !missing(x, y)) selects the rows where every
+ * part does, so the parts can be evaluated in turn, those that read strings
+ * last. More than CG_PARTS: the condition whole. Constants are left out of
+ * the masks when the caller has filled their slots (qneed without them). */
+static void cg_split_condition(cg_plan *g)
+{
+    unsigned char seen[CE_MAX_NODES] = {0};
+    if (g->filter < 0)
+        return;
+    g->nparts = 0;
+    cg_add_parts(g, g->filter, 0, 0);
+    cg_add_parts(g, g->filter, 0, 1);
+    if (g->nparts > CG_PARTS || g->q.nrand)
+    {
+        g->nparts = 1;
+        g->part[0] = g->filter;
+        g->negate[0] = 0;
+    }
+    for (int c = 0; c < g->nparts; c++)
+    {
+        ce_mark_needed(&g->q, g->part[c], g->partneed[c], 1);
+        for (int k = 0; k < g->q.count; k++)
+        {
+            /* variables of an earlier part are carried, other nodes computed again */
+            const int variable = g->q.nodes[k].op == CE_VAR || g->q.nodes[k].op == CE_SVAR;
+            if (!g->qneed[k] && !variable)
+            {
+                const int op = g->q.nodes[k].op;
+                if (op == CE_CONST || op == CE_SCONST)
+                    g->partneed[c][k] = 0;
+            }
+            if (variable && g->partneed[c][k])
+            {
+                if (seen[k])
+                    g->partneed[c][k] = 0;
+                seen[k] = 1;
+            }
+        }
+    }
+    /* what later parts or the expression need of what has been read */
+    memset(seen, 0, sizeof(seen));
+    for (int c = 0; c < g->nparts; c++)
+    {
+        for (int k = 0; k < g->q.count; k++)
+            seen[k] |= g->partneed[c][k] && (g->q.nodes[k].op == CE_VAR || g->q.nodes[k].op == CE_SVAR);
+        g->ncarry[c] = 0;
+        for (int k = 0; k < g->q.count; k++)
+        {
+            int later = 0;
+            for (int v = 0; v < g->nshare; v++)
+                later |= g->shared[v] == k;
+            for (int d = c + 1; d < g->nparts && !later; d++)
+            {
+                unsigned char need[CE_MAX_NODES] = {0};
+                ce_mark_needed(&g->q, g->part[d], need, 1);
+                later = need[k];
+            }
+            if (seen[k] && later)
+                g->carry[c][g->ncarry[c]++] = (short)k;
+        }
+    }
+}
+
 /* keep: values kept for store (eval); probe: parse only (the caller
  * reports the result's kind), so no random state, groups or buffers. */
-static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe)
+static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe, int timed)
 {
     *out = NULL;
     cg_plan *g = (cg_plan *)calloc(1, sizeof(cg_plan));
@@ -863,6 +948,7 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe)
         rc = -1;
     if (!rc)
     {
+        g->timed = timed;
         g->nobs = SF_nobs();
         g->in1 = cg_local_int("___cg_in1", 1);
         g->in2 = cg_local_int("___cg_in2", g->nobs);
@@ -898,7 +984,11 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe)
         /* With random draws the if condition is exact, as are the calls'
          * arguments (cg_draws): which rows draw, and how, follow Stata. */
         if (g->p.nrand || g->q.nrand)
+        {
             g->q.fast = 0;
+            if (!rc && !cg_draws_exact(g))
+                rc = -1; /* a function Stata's executable does not import */
+        }
         if (!rc && !probe && (g->p.nrand || g->q.nrand))
         {
             /* Draws in both the condition and the expression interleave
@@ -947,6 +1037,7 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe)
     if (g->filter >= 0)
         ce_mark_needed(&g->q, g->filter, g->qneed, 1);
     cg_share_reads(g);
+    cg_split_condition(g);
     for (int k = 0; k < g->p.nsum; k++)
         ce_mark_needed(&g->p, g->p.nodes[g->p.sums[k]].a, g->sneed, 0);
     const ce_parser *rp = g->rand_filter ? &g->q : &g->p;
@@ -972,19 +1063,23 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe)
     if (workers > CTOOLS_MAX_THREADS)
         workers = CTOOLS_MAX_THREADS;
     g->workers = workers;
-    double t0 = ctools_timer_seconds();
+    double t0 = cg_now(g->timed);
     if (g->nby && (g->p.uses_rows || g->q.uses_rows) && g->nobs && (rc = cg_groups(g)))
     {
         cg_plan_free(g);
         return rc;
     }
+    g->t_groups = cg_now(g->timed) - t0;
     g->fused = g->grouped && g->p.nsum > 0;
+    g->aligned = g->fused;
+    g->segment = CG_SEGMENT;
+    g->first_row = 1;
+    g->last_row = g->nobs;
     if ((rc = cg_make_segments(g)))
     {
         cg_plan_free(g);
         return rc;
     }
-    g->t_groups = ctools_timer_seconds() - t0;
     *out = g;
     return 0;
 }
@@ -996,11 +1091,45 @@ static int cg_save_number(const char *name, double value)
     return SF_macro_save((char *)name, text);
 }
 
-static ST_retcode cg_run(int keep, int fault)
+/* The step times verbose shows. A step the statement does not have is left
+ * out; setup is the rest of the call: the plan, the buffers and freeing
+ * them. */
+typedef struct
+{
+    int timed, grouped, nrand, nsum, workers;
+    double start, groups, t[CE_TIMES];
+} cg_times;
+
+static int cg_save_times(const cg_times *v)
+{
+    double setup = ctools_timer_seconds() - v->start - v->groups;
+    for (int k = 0; k < CE_TIMES; k++)
+        setup -= v->t[k];
+    int rc = cg_save_number("___cg_t_setup", setup > 0 ? setup : 0);
+    if (!rc && v->grouped)
+        rc = cg_save_number("___cg_t_groups", v->groups);
+    if (!rc && v->nrand)
+        rc = cg_save_number("___cg_t_rand", v->t[CE_TIME_DRAW]);
+    if (!rc && v->nsum)
+        rc = cg_save_number("___cg_t_sums", v->t[CE_TIME_SUM]);
+    if (!rc)
+        rc = cg_save_number("___cg_t_load", v->t[CE_TIME_LOAD]);
+    if (!rc)
+        rc = cg_save_number("___cg_t_eval", v->t[CE_TIME_EVAL]);
+    if (!rc)
+        rc = cg_save_number("___cg_t_store", v->t[CE_TIME_STORE]);
+    if (!rc)
+        rc = cg_save_number("___cg_threads", v->workers);
+    return rc ? rc : cg_save_number("___cg_lanes", ctools_fm_lanes());
+}
+
+static ST_retcode cg_run(int keep, int fault, int timed)
 {
     cg_plan *g = NULL;
     cg_worker *workers = NULL;
-    int rc = cg_plan_build(&g, keep, 0);
+    cg_times times = {0};
+    times.start = cg_now(timed);
+    int rc = cg_plan_build(&g, keep, 0, timed);
     if (rc < 0)
         return 0; /* refused before any write: __cg_done stays 0 */
     if (rc)
@@ -1011,15 +1140,10 @@ static ST_retcode cg_run(int keep, int fault)
         return rc;
     }
     const int nrand = g->rand_filter ? g->q.nrand : g->p.nrand;
-    double t0 = ctools_timer_seconds();
     if (nrand && (rc = cg_draws(g, &workers[0])))
         goto done;
-    g->t_rand = ctools_timer_seconds() - t0;
-    t0 = ctools_timer_seconds();
     if (g->p.nsum && !g->fused && (rc = cg_sum_prepass(g, workers)))
         goto done;
-    g->t_sums = ctools_timer_seconds() - t0;
-    t0 = ctools_timer_seconds();
     long long nmiss = 0;
     int is_str = g->p.nodes[g->root].is_str, width = 0, too_long = 0;
     if (keep)
@@ -1031,9 +1155,11 @@ static ST_retcode cg_run(int keep, int fault)
             !(cg_kept.num = (double *)malloc((size_t)(g->nobs ? g->nobs : 1) * sizeof(double))))
             rc = 920;
     }
+    double t0 = cg_now(g->timed);
     if (!rc)
         rc = cg_main(g, workers, !keep ? CG_FILL : is_str ? CG_KEEP_STR : CG_KEEP_NUM, &nmiss,
                      &width, &too_long);
+    cg_share(g, workers, cg_now(g->timed) - t0);
     if (!rc && fault)
         rc = 459; /* validation hook: fail after every row was written */
     if (rc || too_long)
@@ -1042,16 +1168,9 @@ static ST_retcode cg_run(int keep, int fault)
         cgenerate_cleanup_state();
         goto done;
     }
-    g->t_main = ctools_timer_seconds() - t0;
     char text[32];
     snprintf(text, sizeof(text), "%lld", nmiss);
-    if ((rc = SF_macro_save("___cg_nmiss", text)) ||
-        (rc = cg_save_number("___cg_t_groups", g->t_groups)) ||
-        (rc = cg_save_number("___cg_t_rand", g->t_rand)) ||
-        (rc = cg_save_number("___cg_t_sums", g->t_sums)) ||
-        (rc = cg_save_number("___cg_t_main", g->t_main)) ||
-        (rc = cg_save_number("___cg_threads", g->workers)) ||
-        (rc = cg_save_number("___cg_lanes", ctools_fm_lanes())))
+    if ((rc = SF_macro_save("___cg_nmiss", text)))
         goto done;
     if (nrand)
     {
@@ -1070,15 +1189,24 @@ static ST_retcode cg_run(int keep, int fault)
             goto done;
     }
     rc = SF_macro_save("___cg_done", "1");
+    times.timed = timed;
+    times.grouped = g->grouped;
+    times.nrand = nrand;
+    times.nsum = g->p.nsum;
+    times.workers = g->workers;
+    times.groups = g->t_groups;
+    memcpy(times.t, g->t, sizeof(times.t));
 done:
-    if (rc && keep)
-        cgenerate_cleanup_state();
     cg_workers_free(g, workers);
     cg_plan_free(g);
+    if (!rc && times.timed)
+        rc = cg_save_times(&times);
+    if (rc && keep)
+        cgenerate_cleanup_state();
     return rc;
 }
 
-static ST_retcode cg_store(int fault)
+static ST_retcode cg_store(int fault, int timed)
 {
     char type[32];
     if (!cg_kept.kind || cg_kept.nobs != SF_nobs() || cg_local("___cg_type", type, sizeof(type)))
@@ -1090,7 +1218,7 @@ static ST_retcode cg_store(int fault)
     if (workers < 1)
         workers = 1;
     int error = 0;
-    double t0 = ctools_timer_seconds();
+    double t0 = cg_now(timed);
     if (cg_kept.kind == 1)
     {
         const double *num = cg_kept.num;
@@ -1140,14 +1268,576 @@ static ST_retcode cg_store(int fault)
             }
         }
     }
-    double elapsed = ctools_timer_seconds() - t0;
+    double t1 = cg_now(timed);
     cgenerate_cleanup_state();
     if (!error && fault)
         error = 459; /* validation hook: fail after every row was written */
     if (error)
         return error;
-    int rc = cg_save_number("___cg_t_store", elapsed);
-    return rc ? rc : SF_macro_save("___cg_done", "1");
+    int rc = SF_macro_save("___cg_done", "1");
+    if (!rc && timed)
+        rc = cg_save_number("___cg_t_store", t1 - t0);
+    if (!rc && timed)
+        rc = cg_save_number("___cg_t_free", ctools_timer_seconds() - t1);
+    return rc;
+}
+
+/* ---- replace in place (creplace) ----------------------------------------
+ * The target is plugin variable 1. Tiles are selected and evaluated as for a
+ * new variable; the target's old value is one more variable of the
+ * expression, so it is read once however often the statement names it. Only
+ * values that change are stored, which is also the count replace prints.
+ *
+ * A result that does not fit the target's storage type makes Stata promote
+ * the variable. Where the parse cannot rule that out, integer targets keep
+ * an undo log (rows and old values, by segment) and string targets measure
+ * the results first; a misfit leaves the data as they were and the
+ * statement to Stata.
+ *
+ * A statement that subscripts its own target sees the values it has replaced
+ * already: replace works through the observations in order. Such rows are
+ * evaluated and stored one at a time, in order, within pieces that do not
+ * depend on each other: by-groups, or, for lags in a statement with an if
+ * condition, the rows after a run of unselected rows as long as the longest
+ * lag. The rows before that run in each segment follow afterwards, in
+ * order, once the segments above are final. */
+enum { CG_BYTE, CG_INT, CG_LONG, CG_FLOAT, CG_DOUBLE, CG_STR };
+
+typedef struct
+{
+    int kind, width;      /* CG_BYTE..., str# width */
+    double lo, hi;        /* integer types: the values they hold */
+    int old;              /* the expression's node that reads the target */
+    int fits;             /* every result fits the storage type */
+    int self, lag;        /* the expression subscripts the target; its longest lag */
+    int self_if;          /* so does the condition */
+    int pure;             /* the expression is target[_n - lag] */
+    int measure;          /* find the longest string only */
+    int *urow, *ucount;   /* undo log: rows, and entries by segment */
+    double *uval;
+    int *until;           /* self without groups: rows left for the serial pass end here */
+    volatile int misfit;
+    int block;            /* rows read, computed and stored at a time */
+    cr_stream stream;     /* op >= 0: one loop does the statement (creplace_impl.h) */
+} cg_target;
+
+static CTOOLS_INLINE int cg_is_code(double v)
+{
+    uint64_t b;
+    memcpy(&b, &v, sizeof(b));
+    return (b - UINT64_C(0x7fe0000000000000) <= UINT64_C(0x00001a0000000000)) &
+           !(b & UINT64_C(0x000000ffffffffff));
+}
+
+/* Store the changed ones of n numeric results. */
+static int cg_put_numbers(cg_target *t, const int *rows, int n, const double *v, const double *old,
+                          int segment, int base, long long *changes, long long *to_missing)
+{
+    const double missing = SV_missval;
+    double f[CE_TILE];
+    int at[CE_TILE], k = 0, rc;
+    if (t->kind == CG_FLOAT)
+    {
+        int odd = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double a = fabs(v[i]);
+            int plain = (a >= 0x1p-126) & (a <= 0x1.fffffep+126);
+            double r = (double)(float)v[i];
+            f[i] = plain ? r : v[i];
+            odd |= !(plain | (v[i] == 0) | cg_is_code(v[i]));
+        }
+        v = f;
+        if (odd) /* Stata converts the rare ones: store and read back */
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double value = v[i];
+                if (value == old[i])
+                    continue;
+                if ((rc = SF_vstore(1, rows[i], value)) || (rc = SF_vdata(1, rows[i], &value)))
+                    return rc;
+                *changes += value != old[i];
+                *to_missing += value != old[i] && value >= missing;
+            }
+            return 0;
+        }
+    }
+    else if (t->kind != CG_DOUBLE && !t->fits)
+    {
+        int bad = 0;
+        for (int i = 0; i < n; i++)
+            bad |= !(((v[i] >= t->lo) & (v[i] <= t->hi) & (v[i] == trunc(v[i]))) | cg_is_code(v[i]));
+        if (bad)
+        {
+            t->misfit = 1;
+            return 0;
+        }
+    }
+    for (int i = 0; i < n; i++)
+    {
+        at[k] = i;
+        k += v[i] != old[i];
+    }
+    if (t->urow)
+    {
+        int *urow = t->urow + base + t->ucount[segment];
+        double *uval = t->uval + base + t->ucount[segment];
+        for (int j = 0; j < k; j++)
+        {
+            urow[j] = rows[at[j]];
+            uval[j] = old[at[j]];
+        }
+        t->ucount[segment] += k;
+    }
+    int misses = 0;
+    for (int j = 0; j < k; j++)
+    {
+        double value = v[at[j]];
+        misses += value >= missing;
+        if ((rc = SF_vstore(1, rows[at[j]], value)))
+            return rc;
+    }
+    *changes += k;
+    *to_missing += misses;
+    return 0;
+}
+
+static CTOOLS_INLINE int cg_same(ce_str a, ce_str b)
+{
+    if (a.len != b.len)
+        return 0;
+    if (a.len > 16)
+        return !memcmp(a.s, b.s, (size_t)a.len);
+    int differ = 0;
+    for (int i = 0; i < a.len; i++)
+        differ |= a.s[i] ^ b.s[i];
+    return !differ;
+}
+
+static int cg_put_strings(cg_target *t, const int *rows, int n, const ce_str *v, const ce_str *old,
+                          long long *changes)
+{
+    char buffer[CE_STR_MAX + 1];
+    const char *ready = NULL;
+    int ready_len = 0, longest = 0, rc;
+    if (!t->fits || t->measure)
+    {
+        for (int i = 0; i < n; i++)
+            longest = v[i].len > longest ? v[i].len : longest;
+        if (longest > t->width)
+            t->misfit = 1;
+        if (t->measure || t->misfit)
+            return 0;
+    }
+    for (int i = 0; i < n; i++)
+    {
+        if (cg_same(v[i], old[i]))
+            continue;
+        if (v[i].s != ready || v[i].len != ready_len) /* (a constant: once per tile) */
+        {
+            memcpy(buffer, v[i].s, (size_t)v[i].len);
+            buffer[v[i].len] = 0;
+            ready = v[i].s;
+            ready_len = v[i].len;
+        }
+        if ((rc = SF_sstore(1, rows[i], buffer)))
+            return rc;
+        (*changes)++;
+    }
+    return 0;
+}
+
+/* One row of a statement that subscripts its target: evaluated from what the
+ * data hold now, then stored. */
+static int cg_self_row(cg_plan *g, cg_target *t, cg_worker *w, ce_rows *one, int i, int segment,
+                       int base, long long *changes, long long *to_missing)
+{
+    const int row = w->rows[i];
+    int rc, start = g->grouped ? w->gstart[i] : 0, size = g->grouped ? w->gsize[i] : g->nobs;
+    if (t->pure && t->kind != CG_STR)
+    {
+        double v = SV_missval, old;
+        if (row - t->lag > start && (rc = SF_vdata(1, row - t->lag, &v)))
+            return rc;
+        if ((rc = SF_vdata(1, row, &old)))
+            return rc;
+        return cg_put_numbers(t, &row, 1, &v, &old, segment, base, changes, to_missing);
+    }
+    one->rows = &row;
+    one->count = 1;
+    one->gstart = g->grouped ? &start : NULL;
+    one->gsize = g->grouped ? &size : NULL;
+    ce_arena_rewind(&w->scr);
+    if ((rc = ce_eval_tile(&g->p, g->pneed, one, &w->scr)))
+        return rc;
+    if (t->kind == CG_STR)
+        return cg_put_strings(t, &row, 1, ce_sslot(&w->scr, g->root), ce_sslot(&w->scr, t->old),
+                              changes);
+    return cg_put_numbers(t, &row, 1, ce_slot(&w->scr, g->root), ce_slot(&w->scr, t->old), segment,
+                          base, changes, to_missing);
+}
+
+/* Rows first..last of such a statement, in order. */
+static int cg_self_rows(cg_plan *g, cg_target *t, cg_worker *w, int s, int first, int last,
+                        long long *changes, long long *to_missing)
+{
+    ce_rows r = {w->rows, 0, g->nobs, g->grouped ? w->gstart : NULL, g->grouped ? w->gsize : NULL,
+                 w->sump, g->draws};
+    ce_rows one = r;
+    const int base = g->segments[s].first - g->first_row;
+    int rc = 0;
+    /* where the condition subscripts the target, it too is evaluated row by row */
+    const int step = t->self_if ? 1 : CE_TILE;
+    for (int start = first; start <= last && !rc && !t->misfit; start += step)
+    {
+        int count = last - start + 1 < step ? last - start + 1 : step, n = 0;
+        ce_arena_rewind(&w->fscr);
+        if ((rc = cg_select(g, w, &r, start, count, &n)))
+            break;
+        for (int i = 0; i < n && !rc; i++)
+            rc = cg_self_row(g, t, w, &one, i, s, base, changes, to_missing);
+    }
+    return rc;
+}
+
+/* Without by-groups: the end of the first run of lag unselected rows in each
+ * segment (its last row when there is none). Their values are final, so
+ * the rows after the run depend on nothing above it. *left: the rows up to
+ * there, which must wait for the segments above. Writes nothing. */
+static ST_retcode cg_self_anchors(cg_plan *g, cg_worker *workers, cg_target *t, long long *left)
+{
+    long long waiting = 0;
+    int error = 0;
+#pragma omp parallel for num_threads(g->workers) schedule(dynamic, 1) reduction(+ : waiting)          \
+    reduction(max : error)
+    for (int s = 1; s < g->nsegments; s++)
+    {
+        cg_worker *w = &workers[cg_thread()];
+        ce_rows r = {w->rows, 0, g->nobs, NULL, NULL, w->sump, g->draws};
+        const int first = g->segments[s].first, last = g->segments[s].last;
+        int run = 0, row = first, rc = 0;
+        for (int start = first; start <= last && run < t->lag && !rc; start += CE_TILE)
+        {
+            int count = last - start + 1 < CE_TILE ? last - start + 1 : CE_TILE, n = 0, i = 0;
+            ce_arena_rewind(&w->fscr);
+            if ((rc = cg_select(g, w, &r, start, count, &n)))
+                break;
+            for (row = start; row < start + count && run < t->lag; row++)
+                if (i < n && w->rows[i] == row)
+                    i++, run = 0;
+                else
+                    run++;
+        }
+        t->until[s] = row - 1;
+        waiting += row - first;
+        if (rc > error)
+            error = rc;
+    }
+    *left = waiting;
+    return error;
+}
+
+/* Constants fill their slots once per worker, not once per block. */
+static void cg_split_constants(const ce_parser *p, unsigned char *need, unsigned char *constant)
+{
+    for (int k = 0; k < p->count; k++)
+        if (need[k] && (p->nodes[k].op == CE_CONST || p->nodes[k].op == CE_SCONST))
+        {
+            constant[k] = 1;
+            need[k] = 0;
+        }
+}
+
+static int cg_fill_constants(cg_plan *g, cg_worker *w)
+{
+    ce_rows all = {w->rows, CE_TILE, g->nobs, NULL, NULL, NULL, NULL};
+    int rc = ce_eval_tile(&g->p, g->pconst, &all, &w->scr);
+    return !rc && g->filter >= 0 ? ce_eval_tile(&g->q, g->qconst, &all, &w->fscr) : rc;
+}
+
+static ST_retcode cg_replace_pass(cg_plan *g, cg_worker *workers, cg_target *t, long long *changes,
+                                  long long *to_missing)
+{
+    const int serial = t->self && !g->grouped;
+    long long changed = 0, misses = 0;
+    int error = 0;
+#pragma omp parallel num_threads(g->workers) reduction(+ : changed, misses) reduction(max : error)
+    {
+        cg_worker *w = &workers[cg_thread()];
+        ce_rows r = {w->rows, 0, g->nobs, g->grouped ? w->gstart : NULL,
+                     g->grouped ? w->gsize : NULL, w->sump, g->draws};
+        cg_clock_start(g, w);
+#pragma omp for schedule(dynamic, 1)
+        for (int s = 0; s < g->nsegments; s++)
+        {
+            const int first = g->segments[s].first, last = g->segments[s].last;
+            const int base = first - g->first_row;
+
+            double acc[CE_MAX_SUMS] = {0};
+            int group = 0, rc = 0;
+            if (t->misfit)
+                continue;
+            if (t->self)
+            {
+                rc = cg_self_rows(g, t, w, s, serial && s ? t->until[s] + 1 : first, last, &changed,
+                                  &misses);
+                if (rc > error)
+                    error = rc;
+                continue;
+            }
+            if (g->fused)
+            {
+                int lo = 0, hi = g->ngroups - 1;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) / 2;
+                    if (g->gfirst[mid] < first - 1)
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+                group = lo;
+            }
+            if (t->stream.op >= 0)
+            {
+                rc = creplace_stream(t->stream, 1, t->kind == CG_FLOAT, first, last, &changed, &misses);
+                if (rc > error)
+                    error = rc;
+                continue;
+            }
+            const int block = t->block;
+            for (int start = first; start <= last && !rc && !t->misfit; start += block)
+            {
+                int count = last - start + 1 < block ? last - start + 1 : block, n = 0;
+                if (g->strings)
+                {
+                    ce_arena_rewind(&w->scr);
+                    ce_arena_rewind(&w->fscr);
+                }
+                if ((rc = cg_select(g, w, &r, start, count, &n)))
+                    break;
+                if (g->fused)
+                {
+                    if ((rc = cg_sum_terms(g, w, &r, n)))
+                        break;
+                    cg_accumulate(g, w, acc, start, count, n, &group);
+                }
+                else if (g->p.nsum)
+                    for (int k = 0; k < g->p.nsum; k++)
+                        for (int i = 0; i < n; i++)
+                            w->sumv[k][i] = g->sums[k][w->rows[i] - 1];
+                if (!n)
+                    continue;
+                r.count = n;
+                if ((rc = ce_eval_tile(&g->p, g->pneed, &r, &w->scr)))
+                    break;
+                rc = t->kind == CG_STR
+                         ? cg_put_strings(t, w->rows, n, ce_sslot(&w->scr, g->root),
+                                          ce_sslot(&w->scr, t->old), &changed)
+                         : cg_put_numbers(t, w->rows, n, ce_slot(&w->scr, g->root),
+                                          ce_slot(&w->scr, t->old), s, base, &changed, &misses);
+                ce_lap(w->scr.clock, CE_TIME_STORE);
+            }
+            if (rc > error)
+                error = rc;
+        }
+    }
+    if (serial && !error && !t->misfit) /* the rows left at the start of each segment */
+        for (int s = 1; s < g->nsegments && !error && !t->misfit; s++)
+            error = cg_self_rows(g, t, &workers[0], s, g->segments[s].first, t->until[s], &changed,
+                                 &misses);
+    *changes = changed;
+    *to_missing = misses;
+    return error;
+}
+
+/* Which of a parser's needed subscripts are the target's; -1 when one is not
+ * target[_n - constant] (and need_lag is set). */
+static int cg_self_lags(const ce_parser *p, const unsigned char *need, int need_lag, int *lag)
+{
+    int found = 0;
+    for (int k = 0; k < p->count; k++)
+    {
+        const ce_node *n = &p->nodes[k];
+        if (!need[k] || (n->op != CE_LAG && n->op != CE_SLAG) || n->a != 1)
+            continue;
+        found = 1;
+        const ce_node *at = &p->nodes[n->b];
+        int c = 0;
+        if (at->op == CE_SUB && p->nodes[at->a].op == CE_ROW && p->nodes[at->b].op == CE_CONST &&
+            p->nodes[at->b].value >= 1 && p->nodes[at->b].value <= 1000 &&
+            p->nodes[at->b].value == floor(p->nodes[at->b].value))
+            c = (int)p->nodes[at->b].value;
+        else if (need_lag)
+            return -1;
+        if (c > *lag)
+            *lag = c;
+    }
+    return found;
+}
+
+/* Rows are read, computed and stored 64 at a time: what 64 rows of a few
+ * variables touch fits the first-level cache of every supported CPU (32 KB
+ * on many x86 ones), where 256 rows of a statement with a condition need
+ * more. */
+
+/* creplace: __cr_done stays 0, and the data as they were, when the statement
+ * is not for the plugin. */
+ST_retcode cgenerate_replace(const char *type)
+{
+    static const struct { const char *name; double lo, hi; } types[] = {
+        {"byte", -127, 100}, {"int", -32767, 32740}, {"long", -2147483647.0, 2147483620.0},
+        {"float", 0, 0}, {"double", 0, 0}};
+    cg_plan *g = NULL;
+    cg_worker *workers = NULL;
+    cg_target t = {0};
+    long long changes = 0, to_missing = 0;
+    int rc = cg_plan_build(&g, 1, 1, 0); /* parsed, nothing else */
+    if (rc)
+        return rc < 0 ? 0 : rc;
+    const int is_str = g->p.nodes[g->root].is_str;
+    t.kind = CG_STR;
+    for (int k = 0; k < 5; k++)
+        if (!strcmp(type, types[k].name))
+        {
+            t.kind = k;
+            t.lo = types[k].lo;
+            t.hi = types[k].hi;
+        }
+    if (t.kind == CG_STR)
+        t.width = !strncmp(type, "str", 3) ? atoi(type + 3) : 0;
+    if ((t.kind == CG_STR) != is_str || (is_str && t.width < 1) || g->p.nrand || g->q.nrand ||
+        (t.old = ce_variable(&g->p, 1)) < 0)
+        goto refuse;
+    g->first_row = g->in1;
+    g->last_row = g->in2;
+    g->strings = g->p.has_strings || g->q.has_strings;
+    ce_mark_needed(&g->p, g->root, g->pneed, 1);
+    ce_mark_needed(&g->p, t.old, g->pneed, 1);
+    if (g->filter >= 0)
+        ce_mark_needed(&g->q, g->filter, g->qneed, 1);
+    for (int k = 0; k < g->p.nsum; k++)
+        ce_mark_needed(&g->p, g->p.nodes[g->p.sums[k]].a, g->sneed, 0);
+    /* replace's results to the last bit need the functions Stata calls */
+    if (!ce_exact_available(&g->p, g->pneed) || !ce_exact_available(&g->p, g->sneed) ||
+        !ce_exact_available(&g->q, g->qneed))
+        goto refuse;
+    /* its own subscripts: by-groups take any, otherwise lags after an if */
+    int dummy = 0, own = cg_self_lags(&g->p, g->pneed, !g->nby, &t.lag);
+    int own_if = g->filter >= 0 ? cg_self_lags(&g->q, g->qneed, 0, &dummy) : 0;
+    int own_sum = g->p.nsum ? cg_self_lags(&g->p, g->sneed, 0, &dummy) : 0;
+    if (own < 0 || own_sum || ((own || own_if) && g->p.nsum) ||
+        (!g->nby && ((own && g->filter < 0) || own_if)))
+        goto refuse;
+    t.self = own || own_if;
+    t.self_if = own_if;
+    const ce_node *root = &g->p.nodes[g->root];
+    t.pure = own && t.lag > 0 && (root->op == CE_LAG || root->op == CE_SLAG) && root->a == 1 &&
+             g->p.nodes[root->b].op == CE_SUB && g->p.nodes[g->p.nodes[root->b].a].op == CE_ROW &&
+             g->p.nodes[g->p.nodes[root->b].b].op == CE_CONST &&
+             g->p.nodes[g->p.nodes[root->b].b].value == t.lag;
+    t.fits = t.kind == CG_FLOAT || t.kind == CG_DOUBLE || t.pure ||
+             (is_str ? ce_string_bound(&g->p, g->root) <= t.width
+                     : ce_whole_within(&g->p, g->root, t.lo, t.hi));
+    if (is_str && !t.fits && t.self)
+        goto refuse;
+    if (!t.self)
+        cg_share_reads(g);
+    cg_split_constants(&g->p, g->pneed, g->pconst);
+    if (g->filter >= 0)
+        cg_split_constants(&g->q, g->qneed, g->qconst);
+    cg_split_condition(g);
+    int useful = (g->last_row - g->first_row + 1) / CG_MIN_ROWS;
+    g->workers = ctools_get_openmp_threads();
+    g->workers = g->workers > useful ? useful : g->workers;
+    g->workers = g->workers > CTOOLS_MAX_THREADS ? CTOOLS_MAX_THREADS : g->workers;
+    g->workers = g->workers < 1 ? 1 : g->workers;
+    if (g->nby && (g->p.uses_rows || g->q.uses_rows) && (rc = cg_groups(g)))
+        goto done;
+    t.block = CE_TILE / 4;
+    t.stream.op = -1;
+    if (g->filter < 0 && !is_str && t.fits && !t.self && !g->p.nsum && !g->grouped)
+        t.stream = creplace_stream_plan(&g->p, g->root, 1);
+    g->fused = g->grouped && g->p.nsum > 0;
+    g->aligned = g->fused || (g->grouped && t.self);
+    /* half of what a new variable takes: the pass is shorter, and the last
+     * segments of the slower cores are what the others wait for */
+    g->segment = CG_SEGMENT / 2;
+    if ((rc = cg_make_segments(g)) || (rc = cg_workers_init(g, &workers)))
+        goto done;
+    for (int k = 0; k < g->workers; k++)
+        if ((rc = cg_fill_constants(g, &workers[k])))
+            goto done;
+    if (t.self && !g->grouped)
+    {
+        long long left = 0;
+        if (!(t.until = (int *)calloc((size_t)g->nsegments, sizeof(int))))
+            rc = 920;
+        if (rc || (rc = cg_self_anchors(g, workers, &t, &left)))
+            goto done;
+        /* one row after another costs more here than in replace */
+        if (left > (g->last_row - g->first_row + 1) / 16)
+            goto refuse;
+    }
+    if (!is_str && !t.fits)
+    {
+        size_t n = (size_t)(g->last_row - g->first_row + 1);
+        t.urow = (int *)malloc(n * sizeof(int));
+        t.uval = (double *)malloc(n * sizeof(double));
+        t.ucount = (int *)calloc((size_t)g->nsegments, sizeof(int));
+        if (!t.urow || !t.uval || !t.ucount)
+            goto refuse;
+    }
+    if (g->p.nsum && !g->fused && (rc = cg_sum_prepass(g, workers)))
+        goto done;
+    if (is_str && !t.fits)
+    {
+        t.measure = 1;
+        rc = cg_replace_pass(g, workers, &t, &changes, &to_missing);
+        t.measure = 0;
+        t.fits = 1;
+    }
+    if (!rc && !t.misfit)
+        rc = cg_replace_pass(g, workers, &t, &changes, &to_missing);
+    if ((t.misfit || rc) && t.ucount) /* put the old values back */
+    {
+        int bad = 0;
+#pragma omp parallel for num_threads(g->workers) schedule(dynamic, 1) reduction(max : bad)
+        for (int s = 0; s < g->nsegments; s++)
+        {
+            const int base = g->segments[s].first - g->first_row;
+            for (int k = 0; k < t.ucount[s]; k++)
+                if (SF_vstore(1, t.urow[base + k], t.uval[base + k]))
+                    bad = 1;
+        }
+        if (!rc && bad)
+            rc = 459;
+    }
+    if (rc)
+        SF_macro_save("___cr_partial", "1");
+    if (!rc && !t.misfit)
+    {
+        char text[32];
+        snprintf(text, sizeof(text), "%lld", changes);
+        rc = SF_macro_save("___cr_changes", text);
+        snprintf(text, sizeof(text), "%lld", to_missing);
+        if (!rc)
+            rc = SF_macro_save("___cr_missing", text);
+        if (!rc)
+            rc = SF_macro_save("___cr_done", "1");
+    }
+    goto done;
+refuse:
+    rc = 0;
+done:
+    ctools_release_later(t.urow); /* large: returned while Stata goes on */
+    ctools_release_later(t.uval);
+    free(t.ucount);
+    free(t.until);
+    cg_workers_free(g, workers);
+    cg_plan_free(g);
+    return rc;
 }
 
 ST_retcode cgenerate_main(const char *args)
@@ -1157,18 +1847,19 @@ ST_retcode cgenerate_main(const char *args)
         sscanf(args, "%15s", op);
     /* "fault": the validation hook CTOOLS_cgenerate_fault of cgenerate.ado */
     int fault = ctools_parse_bool_option(args, "fault");
+    int timed = ctools_parse_bool_option(args, "verbose");
     if (!strcmp(op, "fill"))
-        return cg_run(0, fault);
+        return cg_run(0, fault, timed);
     if (!strcmp(op, "eval"))
-        return cg_run(1, 0);
+        return cg_run(1, 0, timed);
     if (!strcmp(op, "store"))
-        return cg_store(fault);
+        return cg_store(fault, timed);
     if (!strcmp(op, "probe"))
     {
         /* __cg_kind: num or str, or nothing when the statement is not for
          * the plugin; nothing is drawn, kept or written */
         cg_plan *g = NULL;
-        int rc = cg_plan_build(&g, 1, 1);
+        int rc = cg_plan_build(&g, 1, 1, 0);
         if (rc > 0)
             return rc;
         rc = g ? SF_macro_save("___cg_kind", g->p.nodes[g->root].is_str ? "str" : "num") : 0;

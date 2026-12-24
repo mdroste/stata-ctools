@@ -367,11 +367,17 @@ static ST_retcode fit_polynomial_joint(
         if (*r2 > 1.0) *r2 = 1.0;
     }
 
-    /* Polynomial in d with the controls at their means, then in powers of x */
+    /* Polynomial in d with the controls at their means (the factor-variable
+     * terms at 0, as binsreg has them), then in powers of x */
     a[0] = ybar + (G > 0 ? 0.0 : b[0]);
     for (j = 1; j <= p; j++) {
         a[j] = b[j - off];
         if (G > 0) a[0] -= a[j] * dmean[j];
+    }
+    if (config->at_zero) {
+        for (k = 0; k < K; k++) {
+            if (config->at_zero[k]) a[0] -= b[1 + p + k - off] * wbar[k];
+        }
     }
     poly_to_x_basis(a, p, xbar, scale, coefs);
     for (j = 0; j <= p && j < 4; j++) basis_out[j] = a[j];

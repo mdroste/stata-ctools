@@ -93,8 +93,9 @@ void csql_map_store(csql_map m, void *data, size_t row, double z, int *invalid)
     case CSQL_MAP_INTEGER: ((int32_t *)data)[row] = (int32_t)z; break;
     case CSQL_MAP_FLOAT: ((float *)data)[row] = (float)z; break;
     case CSQL_MAP_DATE: {
-        double d = floor(z) - CSQL_DAYS_1960_1970;
-        if (d < -2147483647.0 || d > 2147483646.0) *invalid = 1;
+        double d = z - CSQL_DAYS_1960_1970;
+        if (z != floor(z)) *invalid = 1;
+        else if (!(d > -2147483647.0 && d < 2147483647.0)) *invalid = 2; /* the ends are infinite */
         else ((duckdb_date *)data)[row].days = (int32_t)d;
         break;
     }
@@ -103,18 +104,19 @@ void csql_map_store(csql_map m, void *data, size_t row, double z, int *invalid)
     case CSQL_MAP_DATE_H:
     case CSQL_MAP_DATE_W: {
         static const char per[] = {'m', 'q', 'h', 'w'};
-        double f = floor(z);
-        if (!(f > -1e8 && f < 1e8)) {
+        if (z != floor(z)) {
             *invalid = 1;
             break;
         }
-        int64_t day = csql_day_of_period((int64_t)f, per[m - CSQL_MAP_DATE_M]) - CSQL_DAYS_1960_1970;
-        ((duckdb_date *)data)[row].days = (int32_t)day;
+        int64_t day = z > -1e9 && z < 1e9 ? csql_day_of_period((int64_t)z, per[m - CSQL_MAP_DATE_M]) - CSQL_DAYS_1960_1970
+                                          : INT64_MAX;
+        if (day > -INT64_C(2147483647) && day < INT64_C(2147483647)) ((duckdb_date *)data)[row].days = (int32_t)day;
+        else *invalid = 2;
         break;
     }
     case CSQL_MAP_TIMESTAMP: {
         double us = (z - (double)CSQL_MS_1960_1970) * 1000.0;
-        if (!(us > -9.2e18 && us < 9.2e18)) *invalid = 1;
+        if (!(us > -9.2e18 && us < 9.2e18)) *invalid = 2;
         else ((duckdb_timestamp *)data)[row].micros = (int64_t)(us < 0 ? us - 0.5 : us + 0.5);
         break;
     }
@@ -287,14 +289,12 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
         csql_map m = b->map[j];
         for (size_t i = 0; i < n; i++) {
             ST_double z = 0;
-            int bad = 1;
             SF_vdata(var, CSQL_OBS(i), &z);
-            if (m == CSQL_MAP_DATE && !csql_is_missing(z) && z != floor(z)) {
-                snprintf(pre->error, sizeof(pre->error), "fractional daily date in variable %s; specify nodatetime to preserve its value", b->def.ctx->stata->vars[var - 1].name);
-                return 459;
-            }
-            if (!csql_is_missing(z)) csql_map_store(m, data, i, z, &bad);
-            if (!bad) csql_valid_set(valid, i);
+            int bad;
+            if (csql_is_missing(z)) continue;
+            csql_map_store(m, data, i, z, &bad);
+            if (bad) return csql_date_error(pre, m, bad, b->def.ctx->stata->vars[var - 1].name);
+            csql_valid_set(valid, i);
         }
 #undef CSQL_OBS
     }

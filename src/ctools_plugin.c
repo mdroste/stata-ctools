@@ -5,36 +5,9 @@
     This is the single entry point for all ctools commands. It dispatches
     to the appropriate command handler based on the first argument.
 
-    Supported commands:
-    - csort: High-performance radix sort
-    - creghdfe: C-accelerated reghdfe (high-dimensional fixed effects regression)
-    - civreghdfe: C-accelerated ivreghdfe (IV with high-dimensional fixed effects)
-    - cimport: High-performance CSV import (replaces import delimited)
-    - cexport: High-performance CSV export (replaces export delimited)
-    - cmerge: C-accelerated merge (replaces merge)
-    - cqreg: C-accelerated quantile regression (replaces qreg)
-    - cbinscatter: C-accelerated binned scatter plots
-    - cencode: C-accelerated string encoding (replaces encode)
-    - cwinsor: C-accelerated winsorization (replaces winsor2)
-    - cdestring: C-accelerated string to numeric conversion (replaces destring)
-    - cdecode: C-accelerated numeric to string decoding (replaces decode)
-    - crangestat: C-accelerated range statistics (replaces rangestat)
-    - cegen: C-accelerated extensions to generate (replaces egen)
-    - creshape: C-accelerated reshape between wide and long form (replaces reshape)
-    - cfuzzyjoin: C-accelerated fuzzy joins (replaces reclink, matchit and strgroup)
-    - csql: SQL queries on Stata data and on Parquet, CSV, JSON and .dta files (DuckDB)
+    ctools_commands.def lists the commands and their handlers.
 
-    Usage from Stata:
-        plugin call ctools_plugin ..., "csort <args>"
-        plugin call ctools_plugin ..., "creghdfe <args>"
-        plugin call ctools_plugin ..., "civreghdfe <args>"
-        plugin call ctools_plugin ..., "cimport <args>"
-        plugin call ctools_plugin ..., "cexport <args>"
-        plugin call ctools_plugin ..., "cmerge <args>"
-        plugin call ctools_plugin ..., "cqreg <args>"
-        plugin call ctools_plugin ..., "cbinscatter <args>"
-        plugin call ctools_plugin ..., "cencode <args>"
-        plugin call ctools_plugin ..., "cwinsor <args>"
+    From Stata: plugin call ctools_plugin [varlist] [if] [in], "<command> <args>"
 */
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -294,6 +267,8 @@ static ST_retcode thread_settings_call(const char *args)
 #include "ctsfill/ctsfill_impl.h"
 #include "cstatsby/cstatsby_impl.h"
 #include "cappend/cappend_impl.h"
+#include "csummarize/csummarize_impl.h"
+#include "ctools_mark.h"
 #include "formats/ctools_dta.h"
 #include "hdfe/hdfe_missing.h"
 
@@ -310,6 +285,28 @@ static int ctools_host_cancel(void)
 }
 
 /*
+    The text of the caller's local __ctools_args (argument "argslocal"): an ado
+    file passes lists there that could exceed Stata's limit on the length of a
+    plugin argument. NULL when the local is not set or memory runs out.
+*/
+static char *read_args_local(void)
+{
+    for (size_t cap = 4096; cap <= (size_t)64 * 1024 * 1024; cap *= 2) {
+        char *buf = (char *)malloc(cap);
+        if (!buf) return NULL;
+        buf[0] = buf[cap - 1] = '\0';
+        if (SF_macro_use("___ctools_args", buf, (ST_int)(cap - 1)) != 0 || !buf[0]) {
+            free(buf);
+            return NULL;
+        }
+        /* A longer value is cut without notice: read it again */
+        if (strlen(buf) + 2 < cap) return buf;
+        free(buf);
+    }
+    return NULL;
+}
+
+/*
     Main plugin entry point.
 
     Arguments (passed from Stata):
@@ -319,9 +316,20 @@ static int ctools_host_cancel(void)
     Returns:
         0 on success, Stata error code on failure
 */
+/* Calls that allocate next to nothing and use no thread pool may start while
+ * the helper is still returning the memory of the call before them: the
+ * second half of a command that computes in one call and stores in the next
+ * would otherwise wait for the columns of the first half to be freed. */
+static int overlaps_release(const char *args)
+{
+    const size_t n = strlen(args);
+    return n >= 16 && !strncmp(args, "ccollapse ", 10) && !strcmp(args + n - 6, " store");
+}
+
 STDLL stata_call(int argc, char *argv[])
 {
     char *cmd_str;
+    char cmd_local[4096];
     char *cmd_name;
     char *cmd_args;
     char *space_pos;
@@ -356,7 +364,8 @@ STDLL stata_call(int argc, char *argv[])
     }
 
     /* The previous command's memory is returned before this one allocates */
-    ctools_release_wait();
+    if (!(argc > 0 && argv[0] && overlaps_release(argv[0])))
+        ctools_release_wait();
 
     /* Initialize OpenMP safely before any parallel code runs */
     ctools_init_openmp();
@@ -379,13 +388,17 @@ STDLL stata_call(int argc, char *argv[])
         return 198;
     }
 
-    /* Make a copy of the command string to parse */
-    cmd_str = strdup(argv[0]);
+    /* Make a copy of the command string to parse: on the stack unless it is
+     * long, so a call that writes back held observations (csort put, creshape
+     * store, a rollback) cannot fail here. Should the heap copy fail, the
+     * state stays: what an earlier call holds may be the only copy. */
+    const size_t cmd_bytes = strlen(argv[0]) + 1;
+    cmd_str = cmd_bytes <= sizeof(cmd_local) ? cmd_local : (char *)malloc(cmd_bytes);
     if (cmd_str == NULL) {
         SF_error("ctools: memory allocation failed\n");
-        ctools_command_reset();
         return 920;
     }
+    memcpy(cmd_str, argv[0], cmd_bytes);
 
     /* Find the first space to separate command from args */
     space_pos = strpbrk(cmd_str, " \t\r\n");
@@ -400,11 +413,25 @@ STDLL stata_call(int argc, char *argv[])
         cmd_args = "";
     }
 
+    char *long_args = NULL;
+    if (!strcmp(cmd_args, "argslocal")) {
+        long_args = read_args_local();
+        if (long_args == NULL) {
+            SF_error("ctools: could not read the plugin arguments\n");
+            if (cmd_str != cmd_local) free(cmd_str);
+            ctools_command_reset();
+            return 920;
+        }
+        cmd_args = long_args;
+        while (*cmd_args == ' ' || *cmd_args == '\t') cmd_args++;
+    }
+
     /* Parse threads(N) argument and set thread limit if specified */
     thread_count = parse_threads_arg(cmd_args);
     if (thread_count < 0) {
         SF_error("ctools: threads() must be an integer from 1 through 256\n");
-        free(cmd_str);
+        free(long_args);
+        if (cmd_str != cmd_local) free(cmd_str);
         ctools_command_reset();
         return 198;
     }
@@ -414,7 +441,8 @@ STDLL stata_call(int argc, char *argv[])
         if (thread_count < 0) {
             SF_error("ctools: global CTOOLS_THREADS must be an integer from 1 through 256; "
                      "clear it with ctools, threads(default)\n");
-            free(cmd_str);
+            free(long_args);
+            if (cmd_str != cmd_local) free(cmd_str);
             ctools_command_reset();
             return 198;
         }
@@ -440,7 +468,8 @@ STDLL stata_call(int argc, char *argv[])
     }
     else SF_error("ctools: unknown command or invalid command phase\n");
 
-    free(cmd_str);
+    free(long_args);
+    if (cmd_str != cmd_local) free(cmd_str);
     ctools_command_finish(rc);
 
     /* Clean up thread pool at end of each plugin call: after the queued

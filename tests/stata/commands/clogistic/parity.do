@@ -107,6 +107,9 @@ _bin_error logit "foreign i.foreign#c.mpg weight"
 * logit gives up on this one (r(430)); so does clogistic
 _bin_error logit "foreign c.mpg##i.rep78 weight, asis"
 
+* Levels that depend on the rows with missing values (binary_helpers.do)
+_bin_factor_samples logit
+
 * -------------------------------------------------------------------------
 * Time-series operators
 * -------------------------------------------------------------------------
@@ -141,6 +144,51 @@ _bin_same logit y x1 x2 x3 i.g [iw=w], testname("50K iweights")
 generate byte yr = runiform() < invlogit(-7 + x1)
 _bin_same logit yr x1 x2 x3, testname("rare events")
 _bin_same logit yr x1 x2 x3, opts(vce(robust)) testname("rare events robust")
+
+_bin_large_designs logit
+
+* e(rank), e(df_m) and p with variances below invsym()'s 1e-19
+sysuse auto, clear
+generate double huge = price * 1e8
+generate double big = weight * 1e6
+generate double tiny = mpg * 1e-9
+foreach x in "mpg huge" "tiny big" {
+    foreach v in oim opg robust "cluster turn" {
+        foreach m in logit clogistic {
+            quietly `m' foreign `x', vce(`v')
+            foreach s in rank df_m chi2 p {
+                local `s'_`m' = e(`s')
+            }
+        }
+        if `rank_clogistic' == `rank_logit' & `df_m_clogistic' == `df_m_logit' & ///
+            reldif(`chi2_clogistic', `chi2_logit') < 1e-7 & reldif(`p_clogistic', `p_logit') < 1e-6 ///
+            test_pass "rank of a badly scaled e(V): `x', `v'"
+        else test_fail "rank of a badly scaled e(V): `x', `v'" "rank `rank_clogistic' against `rank_logit'"
+    }
+}
+
+* an outlier far on the wrong side enters with its exact log likelihood
+* (logit bounds it, and may not converge)
+clear
+set seed 11
+quietly set obs 3000
+generate double x = rnormal()
+generate byte y = 0.8 * x + logit(runiform()) > 0
+quietly replace x = -60 in 1
+quietly replace y = 1 in 1
+capture quietly clogistic y x
+local rc = _rc
+if !`rc' {
+    quietly predict double xb, xb
+    generate double l = ln(invlogit(cond(y, 1, -1) * xb))
+    quietly summarize l
+    local sum = r(sum)
+    quietly summarize xb in 1
+    local far = r(mean)
+}
+if !`rc' & "`e(ctools_cmd)'" == "clogistic" & e(converged) == 1 & reldif(e(ll), `sum') < 1e-10 ///
+    test_pass "outlier on the wrong side: exact likelihood (xb `far')"
+else test_fail "outlier on the wrong side" "rc `rc', ll `e(ll)' against `sum'"
 
 print_summary "clogistic parity"
 global CTOOLS_TEST_COMPLETE "checks"

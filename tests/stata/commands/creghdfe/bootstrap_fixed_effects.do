@@ -12,7 +12,7 @@ program define _fe_oracle
     * Per observation: the SD over replicates of each effect's level value
     * (o_se1..), the number of replicates estimating it (o_n1..), and the SD
     * of their sum (o_dse). Data: e(sample) only; m1..mR the draws.
-    syntax, reps(integer) absorb(string) model(string) [weight(string)]
+    syntax, reps(integer) absorb(string) model(string) [weight(string) noCONStant]
     local G : word count `absorb'
     local wexp = cond("`weight'" == "", "", "[aw=`weight']")
     forvalues r = 1/`reps' {
@@ -30,7 +30,7 @@ program define _fe_oracle
         quietly save `full'
         quietly keep if m`r' > 0
         quietly expand m`r'
-        quietly reghdfe `model' `wexp', absorb(`fes') tolerance(1e-12)
+        quietly reghdfe `model' `wexp', absorb(`fes') tolerance(1e-12) `constant'
         quietly save `expanded'
         forvalues g = 1/`G' {
             local v : word `g' of `absorb'
@@ -97,6 +97,30 @@ if r(N) == 0 & `warned' == 1 & `splits' == 0 ///
     test_pass "two effects: per-level and d SEs equal the oracle; normalization warning set"
 else test_fail "two effects" "`r(N)' rows differ; warning `warned'; splits `splits'"
 
+* noconstant: the first effect holds the constant, and so do its standard
+* errors and bounds, and d's
+clear
+set seed 99
+set obs 320
+gen id = ceil(_n / 8)
+gen yr = mod(_n - 1, 8) + 1
+gen x = rnormal() + id / 40
+gen y = 20 + 0.4 * x + id / 10 + yr / 5 + rnormal()
+creghdfe y x, absorb(id yr, savefe) noconstant ///
+    fevce(bootstrap, reps(20) seed(22) draws(stata) nreps ci dse(dse) nodots)
+local splits = e(fe_split_reps)
+keep if e(sample)
+count if !inrange(__hdfe1__, __felb1__, __feub1__)
+local badbounds = r(N)
+set seed 22
+bsref_draws, reps(20) generate(m)
+_fe_oracle, reps(20) absorb(id yr) model(y x) noconstant
+count if reldif(__fese1__, o_se1) > 1e-6 | reldif(__fese2__, o_se2) > 1e-6 | ///
+    __fenrep1__ != o_n1 | __fenrep2__ != o_n2 | reldif(dse, o_dse) > 1e-6
+if r(N) == 0 & `splits' == 0 & `badbounds' == 0 ///
+    test_pass "noconstant: SEs and bounds are those of the effects with the constant"
+else test_fail "noconstant" "`r(N)' rows differ; splits `splits'; effect outside its bounds on `badbounds' rows"
+
 * Both targets from one set of replicates: e(V) as with vce(bootstrap) alone,
 * the SEs as with fevce(bootstrap) alone
 sysuse auto, clear
@@ -128,6 +152,32 @@ foreach bad in "fevce(bootstrap, reps(5) seed(1))" ///
     if _rc == 198 test_pass "refuses: `bad'"
     else test_fail "refuses: `bad'" "rc=`=_rc'"
 }
+
+* HDF-04: a resampling variable with missing values in the sample is an
+* error, not another sample for the fit; rows outside the sample do not count
+clear
+set obs 400
+set seed 9
+gen id = 1 + mod(_n, 10)
+gen z = rnormal()
+gen x = z + rnormal()
+gen y = 0.3*x + rnormal()
+gen hd_g = ceil(_n/8)
+quietly replace hd_g = . in 1/2
+foreach spec in "fevce(bootstrap, reps(5) seed(1) cluster(hd_g) nodots)" "fevce(bootstrap, reps(5) seed(1) strata(hd_g) nodots)" {
+    capture drop __hdfe* __fe*
+    capture creghdfe y x, absorb(id, savefe) vce(robust) `spec'
+    local rc_in = _rc
+    capture drop __hdfe* __fe*
+    capture creghdfe y x if _n > 2, absorb(id, savefe) vce(robust) `spec'
+    if `rc_in' == 459 & _rc == 0 test_pass "missing resampling values: `spec'"
+    else test_fail "missing resampling values: `spec'" "rc `rc_in' and `=_rc'"
+}
+capture creghdfe y x, absorb(id) vce(bootstrap, reps(5) seed(1) cluster(hd_g) nodots)
+local rc_cluster = _rc
+creghdfe y x, absorb(id) vce(bootstrap, reps(5) seed(1) strata(hd_g) nodots)
+if `rc_cluster' == 459 & e(N) == 398 test_pass "vce(bootstrap): r(459) for clusters, rows without a stratum left out"
+else test_fail "vce(bootstrap) with missing resampling values" "rc `rc_cluster', N `=e(N)'"
 
 noi print_summary "creghdfe_fe_bootstrap"
 }

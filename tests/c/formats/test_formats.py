@@ -76,6 +76,20 @@ def test_io_formats_native():
     print("PASS binary codecs, truncation, and cache cleanup (ASan/UBSan)")
 
 
+def test_readstat_allocations_native():
+    """SAS, SPSS and XPORT files written and read with each allocation failing once."""
+    with tempfile.TemporaryDirectory(prefix="ctools-readstat-") as tmp:
+        renamed = [f"-D{name}=test_{name}" for name in ("malloc", "calloc", "realloc")]
+        run_asan(tmp, harness("readstat_allocations.c"),
+                 [*sorted((VENDOR / "readstat").rglob("*.c")), *sorted((VENDOR / "zlib").glob("*.c")),
+                  *sorted((VENDOR / "miniz").glob("*.c"))],
+                 flags=[*asan("-DHAVE_ZLIB=1", "-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE", *renamed),
+                        "-I", str(VENDOR / "readstat"), "-I", str(VENDOR / "zlib"),
+                        *system(gnu=False, lookup=False), *libm(["-liconv"])],
+                 args=[tmp], timeout=600)
+    print("PASS ReadStat allocation failures (ASan/UBSan)")
+
+
 def test_io_parity_native():
     with tempfile.TemporaryDirectory(prefix="ctools-io-parity-") as directory:
         run_test(Path(directory), "io_parity", harness("io_parity.c"), modules=("ctools_types.c",))
@@ -116,6 +130,11 @@ def test_xlsx_integrity_output_rollback_native():
                 folder / name, "w", compression=method, compresslevel=0
             ) as archive:
                 archive.writestr("sheet.xml", b"<v>123</v>")
+        with zipfile.ZipFile(folder / "slashes.xlsx", "w") as archive:
+            for name in ("xl\\workbook.xml", "/xl/styles.xml", "xl\\both.xml", "xl/both.xml"):
+                info = zipfile.ZipInfo("_")
+                info.filename = name
+                archive.writestr(info, b"<v>123</v>")
         original = (folder / "valid.xlsx").read_bytes()
         data = bytearray(original)
         data[data.index(b"<v>123") + 3] ^= 8
@@ -167,6 +186,15 @@ def test_xlsx_edit_native():
         run_asan(tmp, harness("xlsx_edit.c"), ["formats/xlsx_xml.c", "ctools_types.c", "ctools_hash.c", *ZIP_CODECS],
                  flags=asan() + system() + libm(), provided=("formats/excel_address.c",))
     print("PASS XLSX edits preserve styles/formulas/XML, namespaces, truncated tags (ASan/UBSan)")
+
+
+def test_xlsx_edit_failures_native():
+    """An XLSX edit with every allocation of the editor failing in turn."""
+    with tempfile.TemporaryDirectory(prefix="ctools-xlsx-edit-") as tmp:
+        run_asan(tmp, harness("xlsx_edit_failures.c"),
+                 ["formats/xlsx_xml.c", "ctools_types.c", "ctools_hash.c", "ctools_threads.c", *ZIP_CODECS],
+                 flags=asan() + system() + libm(),
+                 provided=("formats/excel_address.c",), args=[tmp])
 
 
 def test_xlsx_strl_native():
@@ -331,3 +359,11 @@ def test_memory_styles_native():
         for failure in range(5):
             memory_run(exe, failure)
         print("styles: all parser/growth failures passed", flush=True)
+
+
+def test_memory_xls_native():
+    """.xls reading with every allocation failing in turn (memory_xls.c)."""
+    with tempfile.TemporaryDirectory(prefix="ctools-memory-safety-") as tmp:
+        fixtures(Path(tmp))
+        exe = memory_build(tmp, "xls", flags=["-D_DARWIN_C_SOURCE", "-D_GNU_SOURCE", *libm(["-liconv"])])
+        memory_run(exe, *(Path(tmp) / f"{name}.xls" for name in ("string_numbers", "display_formats", "legacy")))

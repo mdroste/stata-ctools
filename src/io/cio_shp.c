@@ -189,7 +189,9 @@ int cio_scan_shp(cio_dataset *dataset, const char *path)
             uint32_t parts = ismulti ? 1 : cio_dbf_u32(body + 36),
                      points = cio_dbf_u32(body + (ismulti ? 36 : 40));
             size_t prefix = ismulti ? 40 : 44 + (size_t)parts * 4 * (kind == 31 ? 2 : 1);
-            if (!parts || prefix > bytes || (size_t)points > (bytes - prefix) / 16)
+            /* A record without parts or points is an empty shape: it adds
+             * no observation, as in native. */
+            if ((!parts && points) || prefix > bytes || (size_t)points > (bytes - prefix) / 16)
                 goto done;
             size_t rangez = prefix + (size_t)points * 16,
                    rangem = rangez + (hasz ? 16 + (size_t)points * 8 : 0);

@@ -72,5 +72,51 @@ capture noisily {
 }
 if _rc test_fail "RNG-02 global scalars after plain and verbose calls" "r(`=_rc')"
 else test_pass "RNG-02 global scalars after plain and verbose calls"
+* set dp comma: fractional interval bounds
+capture noisily {
+    preserve
+    clear
+    set obs 40
+    gen double t = _n / 4
+    gen double v = mod(_n * 7, 11)
+    local case = 0
+    foreach bounds in "-1.5 1.5" "-.25 ." ". .75" "-1e-3 1e10" {
+        local ++case
+        rangestat (sum) r`case'=v, interval(t `bounds')
+        set dp comma
+        capture noisily crangestat (sum) c`case'=v, interval(t `bounds')
+        local rc = _rc
+        set dp period
+        assert `rc' == 0
+        assert reldif(c`case', r`case') < 1e-12
+    }
+    restore
+}
+if _rc test_fail "fractional interval bounds under set dp comma" "r(`=_rc')"
+else test_pass "fractional interval bounds under set dp comma"
+* More statistics and by() variables than Stata's plugin argument can list
+capture noisily {
+    clear
+    set obs 30
+    gen int t = _n
+    mata: (void) st_addvar("byte", "v" :+ strofreal(1..1500))
+    mata: st_store(., "v" :+ strofreal(1..1500), J(1, 1500, mod(1::30, 3)))
+    preserve
+    rangestat (mean) v1-v600, interval(t -2 0)
+    keep *_mean
+    tempfile expected
+    save `expected'
+    restore, preserve
+    crangestat (mean) v1-v600, interval(t -2 0)
+    keep *_mean
+    cf _all using `expected'
+    restore
+    gen byte g = v1
+    crangestat (sum) few=t, interval(t -9 0) by(g)
+    crangestat (sum) many=t, interval(t -9 0) by(v1-v1500)
+    assert few == many
+}
+if _rc test_fail "600 statistics and 1,500 by() variables" "r(`=_rc')"
+else test_pass "600 statistics and 1,500 by() variables"
 print_summary "crangestat argument checks"
 global CTOOLS_TEST_COMPLETE "checks"

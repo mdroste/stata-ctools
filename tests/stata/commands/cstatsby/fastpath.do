@@ -131,5 +131,18 @@ _csb_data 3000
 replace y = .
 _csb_pair "summarize, nothing on the whole sample" generic : , by(g) clear : summarize y
 
+
+* mean with one usable row: mean itself fails when a row with weight 0
+* stands beside it, and has results without one
+clear
+input byte g double(y x) byte fw
+1 1 2 1
+1 5 3 2
+1 7 9 0
+2 4 3 2
+2 9 9 0
+3 6 1 2
+end
+_csb_pair "mean, one row with and without a zero weight" fast : _b _se e(N), by(g) clear : mean y x [fw=fw]
 print_summary "cstatsby fast route"
 global CTOOLS_TEST_COMPLETE "checks"

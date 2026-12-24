@@ -52,27 +52,6 @@ void ctools_error_alloc(const char *module);
  */
 void ctools_verbose(const char *module, int verbose, const char *fmt, ...);
 
-/* Convenience macros for common patterns */
-
-/* Check allocation and return error code if NULL */
-#define CTOOLS_CHECK_ALLOC(ptr, module, retval) \
-    do { \
-        if ((ptr) == NULL) { \
-            ctools_error_alloc(module); \
-            return (retval); \
-        } \
-    } while (0)
-
-/* Check allocation with cleanup before return */
-#define CTOOLS_CHECK_ALLOC_CLEANUP(ptr, module, cleanup, retval) \
-    do { \
-        if ((ptr) == NULL) { \
-            ctools_error_alloc(module); \
-            cleanup; \
-            return (retval); \
-        } \
-    } while (0)
-
 /* ============================================================================
  * High-Resolution Timer
  *
@@ -102,48 +81,6 @@ double ctools_timer_seconds(void);
  * Returns: milliseconds since an arbitrary epoch (use for elapsed time only)
  */
 double ctools_timer_ms(void);
-
-/*
- * Convenience macro for timing a code block.
- * Usage:
- *   double elapsed;
- *   CTOOLS_TIME_BLOCK(elapsed) {
- *       // code to time
- *   }
- *   printf("Elapsed: %.3f ms\n", elapsed);
- */
-#define CTOOLS_TIME_BLOCK(elapsed_ms) \
-    for (double _t_start = ctools_timer_ms(), _t_done = 0; \
-         !_t_done; \
-         elapsed_ms = ctools_timer_ms() - _t_start, _t_done = 1)
-
-/*
- * Simple timer start/end macros for phase timing.
- * Usage:
- *   CTOOLS_TIMER_START(load);
- *   // ... loading code ...
- *   CTOOLS_TIMER_END(load);
- *   printf("Load took %.3f sec\n", _timer_load_elapsed);
- */
-#define CTOOLS_TIMER_START(name) \
-    double _timer_##name##_start = ctools_timer_seconds()
-
-#define CTOOLS_TIMER_END(name) \
-    double _timer_##name##_elapsed = ctools_timer_seconds() - _timer_##name##_start
-
-/*
- * Timer macros that store elapsed time in a variable.
- * Usage:
- *   double t_load;
- *   CTOOLS_TIMER_BEGIN(load);
- *   // ... loading code ...
- *   CTOOLS_TIMER_STORE(load, t_load);
- */
-#define CTOOLS_TIMER_BEGIN(name) \
-    double _timer_##name##_begin = ctools_timer_seconds()
-
-#define CTOOLS_TIMER_STORE(name, var) \
-    (var) = ctools_timer_seconds() - _timer_##name##_begin
 
 /* ============================================================================
  * Lifecycle Cleanup
@@ -201,6 +138,7 @@ typedef enum {
     CTOOLS_CMD_CSTATSBY,
     CTOOLS_CMD_CBINARY,
     CTOOLS_CMD_CAPPEND,
+    CTOOLS_CMD_CSUMMARIZE,
     CTOOLS_CMD_OTHER
 } ctools_command_t;
 
@@ -219,7 +157,7 @@ void ctools_command_finish(int rc);
 void ctools_command_reset(void);
 void cio_cleanup(void);
 
-/* Idempotent cleanup hooks, registered alongside handlers in commands.def. */
+/* Idempotent cleanup hooks, registered alongside handlers in ctools_commands.def. */
 void csplit_cleanup_cache(void);
 void crangejoin_cleanup_cache(void);
 void cjoinby_cleanup_cache(void);
@@ -239,7 +177,7 @@ void civreghdfe_cleanup_state(void);
 /* cppmlhdfe: Clears the PPML state - usually already cleaned */
 void cppmlhdfe_cleanup_state(void);
 
-/* cexport: Clears any export context - usually stack-allocated */
+/* cexport: Frees its context after an interrupted export */
 void cexport_cleanup_state(void);
 
 /* ccollapse: Frees the collapsed dataset compute keeps for store */

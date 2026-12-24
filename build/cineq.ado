@@ -8,8 +8,16 @@ program define cineq, rclass
     version 14.1
     * The plugin's scalars (_cineq_*) are read by _cineq_impl and dropped
     * here, also when it fails.
+    local __cineq_mats
     capture noisily _cineq_impl `0'
     local rc = _rc
+    if `rc' {
+        * after Break: the matrices the plugin fills, and its results
+        foreach m of local __cineq_mats {
+            capture matrix drop `m'
+        }
+        capture plugin call ctools_plugin, "cineq clear"
+    }
     local __s : all scalars "_cineq_*"
     if "`__s'" != "" scalar drop `__s'
     if `rc' exit `rc'
@@ -417,7 +425,7 @@ program define _cineq_impl, rclass
     local range `in'
     if `"`if'"' != "" {
         tempvar touse
-        mark `touse' `if' `in'
+        _ctools_mark `touse' `macval(if)' `in'
         local markeropt marker
         local range
     }
@@ -541,7 +549,9 @@ program define _cineq_impl, rclass
         foreach m in R I B SE LB UB NR S V X {
             tempname U`m'
             capture matrix rename __cineq_`m' `U`m''
+            local fixed `fixed' __cineq_`m'
         }
+        c_local __cineq_mats `fixed'
         matrix __cineq_R = J(`G', `KD', .)
         matrix __cineq_I = J(`G', 3, .)
         local fetchopt
@@ -574,6 +584,7 @@ program define _cineq_impl, rclass
                     capture matrix drop __cineq_`m'
                     capture matrix rename `U`m'' __cineq_`m'
                 }
+                c_local __cineq_mats
                 capture plugin call ctools_plugin, "cineq clear"
                 exit `allocrc'
             }
@@ -591,6 +602,7 @@ program define _cineq_impl, rclass
             capture matrix rename __cineq_`m' ``m''
             capture matrix rename `U`m'' __cineq_`m'
         }
+        c_local __cineq_mats
         if `rc' {
             capture plugin call ctools_plugin, "cineq clear"
             exit `rc'
@@ -951,16 +963,17 @@ program define _cineq_impl, rclass
                 local i 0
                 foreach v of local by {
                     local ++i
-                    format `v' `bfm`i''
+                    * (label values widens a default format: format comes after)
                     if "`bvl`i''" != "" label values `v' `bvl`i''
-                    label variable `v' `"`blb`i''"'
+                    format `v' `bfm`i''
+                    mata: st_varlabel(st_local("v"), st_local("blb`i'"))
                     local names `bch`i''
                     forvalues j = `: word count `names''(-1)1 {
                         local c : word `j' of `names'
-                        char `v'[`c'] `"`bcv`i'_`j''"'
+                        mata: st_global("`v'[`c']", st_local("bcv`i'_`j'"))
                     }
                 }
-                label data `"`dlabel'"'
+                label data `"`macval(dlabel)'"'
                 if !`rc' {
                     forvalues i = 1/`nl' {
                         label variable `lv`i'' `"`ll`i''"'
@@ -1537,9 +1550,10 @@ program define _cineq_table
                 if "`vl`k''" != "" & !missing(`x') & `x' == floor(`x') local t : label `vl`k'' `x'
                 else local t = string(`x', "`vf`k''")
             }
-            local t = usubstr(`"`macval(t)'"', 1, 24)
+            * (in Mata: the text can hold quotes that end a string literal)
+            mata: st_local("t", usubstr(st_local("t"), 1, 24))
+            mata: st_local("kw`k'", strofreal(max((`kw`k'', udstrlen(st_local("t"))))))
             local t`r'_`k' : copy local t
-            local kw`k' = max(`kw`k'', udstrlen(`"`macval(t)'"'))
         }
     }
     local keyw 0
@@ -1602,14 +1616,19 @@ program define _cineq_table
             local blank `"`blank' %`kw`k''s "" " ""'
         }
         if `nk' == 0 local blank `"" ""'
+        * the key texts are shown from string scalars, set for each row
+        local line
+        forvalues k = 1/`nk' {
+            tempname ks`k'
+            local line `"`line' %`kw`k''s `ks`k'' " ""'
+        }
+        if `nk' == 0 local line `"" ""'
         forvalues r = 1/`rows' {
-            local line
             forvalues k = 1/`nk' {
-                local line `"`macval(line)' %`kw`k''s `"`macval(t`r'_`k')'"' " ""'
+                mata: st_strscalar("`ks`k''", st_local("t`r'_`k'"))
             }
-            if `nk' == 0 local line `"" ""'
             local cells : subinstr local tmpl "@R" "`r'", all
-            di as txt `macval(line)' "{c |}" as res `cells'
+            di as txt `line' "{c |}" as res `cells'
             if `boot' {
                 local cells : subinstr local stmpl "@R" "`r'", all
                 di as txt `blank' "{c |}" as res `cells'
@@ -1711,7 +1730,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "8"
+    local __ado_protocol "9"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1767,6 +1786,91 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc {
+            * the plugin's first use; the command reports a load that fails
+            capture _ctools_load
+            if !_rc {
+                capture program ctools_plugin, plugin using("`__ctools_plugin'")
+                capture plugin call ctools_plugin, "mark scan"
+            }
+            if _rc local _ctm_ok
+        }
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" mark `touse' `macval(0)'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

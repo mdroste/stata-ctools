@@ -343,6 +343,14 @@ static ST_double column_scale(const creghdfe_columns *C, const creghdfe_columns_
     return 1.0 / stdevs[k];
 }
 
+ST_double creghdfe_column_plain_sd(const creghdfe_columns *C, ST_int k)
+{
+    creghdfe_columns plain = *C;
+    plain.weights = NULL;
+    const ST_double mean = creghdfe_column_sum(&plain, k) / (ST_double)C->N;
+    return C->N > 1 ? sqrt(column_ss(&plain, k, mean) / (ST_double)(C->N - 1)) : 0.0;
+}
+
 void creghdfe_column_build(const creghdfe_columns *C, const creghdfe_columns_opts *opts, ST_int k,
                            ST_double *data, ST_double *raw, ST_double *tss, ST_double *stdevs,
                            ST_double *norm2)

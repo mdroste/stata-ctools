@@ -17,21 +17,15 @@
     Performs a merge operation between master (in memory) and using datasets.
     Supports 1:1, m:1, 1:m, and m:m merge types.
 
-    Arguments format:
-        "merge_type keyvar_indices using_nobs using_nvars [options]"
-
-    Where:
-        merge_type: 0=1:1, 1=m:1, 2=1:m, 3=m:m
-        keyvar_indices: space-separated 1-based variable indices for key variables
-        using_nobs: number of observations in using dataset
-        using_nvars: number of variables in using dataset
-        options: verbose, assert(), keep(), generate(), etc.
-
-    The .ado file handles:
-        - Loading using dataset into a temporary frame
-        - Passing using data via Stata's data interface
-        - Creating the _merge variable
-        - Setting sort order after merge
+    The first word of args is the phase:
+        load_using  reads the using observations (in memory, in a frame)
+        plan        sorts both sides and pairs them; nothing is written
+        execute     writes the merged observations
+        rollback    puts the master back after a failed execute
+        commit      keeps the result and frees the undo copy
+        clear       frees everything
+    cmerge.ado creates the observations and variables between plan and
+    execute, and sets labels and the sort marker afterwards.
 
     Returns:
         0 on success, Stata error code on failure

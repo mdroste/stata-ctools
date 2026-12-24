@@ -38,6 +38,7 @@ by the package and validation inventories.
 | `cexport_xlsx` | `CTOOLS_CMD_CEXPORT` | `cexport_xlsx_main` | `cexport_cleanup_state` |
 | `cdecode_scan` | `CTOOLS_CMD_CDECODE` | `cdecode_scan_main` | `NULL` |
 | `group` | `CTOOLS_CMD_OTHER` | `cgroup_main` | `NULL` |
+| `mark` | `CTOOLS_CMD_OTHER` | `ctools_mark_main` | `NULL` |
 | `hdfe_markout` | `CTOOLS_CMD_OTHER` | `hdfe_markout_main` | `NULL` |
 | `fvlevels` | `CTOOLS_CMD_OTHER` | `hdfe_fvlevels_main` | `NULL` |
 | `strlcheck` | `CTOOLS_CMD_OTHER` | `cgroup_strlcheck_main` | `NULL` |
@@ -52,5 +53,6 @@ by the package and validation inventories.
 | `cineq` | `CTOOLS_CMD_CINEQ` | `cineq_main` | `cineq_cleanup_state` |
 | `ctsfill` | `CTOOLS_CMD_CTSFILL` | `ctsfill_main` | `ctsfill_cleanup_state` |
 | `cstatsby` | `CTOOLS_CMD_CSTATSBY` | `cstatsby_main` | `cstatsby_cleanup_state` |
+| `csummarize` | `CTOOLS_CMD_CSUMMARIZE` | `csummarize_main` | `csummarize_cleanup_state` |
 | `cappend` | `CTOOLS_CMD_CAPPEND` | `cappend_main` | `NULL` |
 | `dta` | `CTOOLS_CMD_OTHER` | `ctools_dta_main` | `NULL` |

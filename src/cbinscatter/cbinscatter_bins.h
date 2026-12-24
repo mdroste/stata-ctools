@@ -36,25 +36,6 @@ ST_retcode compute_quantile_cutpoints(
     ST_double *cutpoints
 );
 
-/*
- * Assign bin IDs based on cutpoints
- * Ties go to lower bin (consistent with Stata binscatter)
- *
- * Parameters:
- *   x           - x values (not sorted)
- *   N           - number of observations
- *   cutpoints   - quantile cutpoints (size nquantiles + 1)
- *   nquantiles  - number of bins
- *   bin_ids     - output: bin assignment for each observation (1-based)
- */
-void assign_bins(
-    const ST_double *x,
-    ST_int N,
-    const ST_double *cutpoints,
-    ST_int nquantiles,
-    ST_int *bin_ids
-);
-
 /* ========================================================================
  * Single Group Processing
  * ======================================================================== */

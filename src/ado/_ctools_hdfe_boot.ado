@@ -43,10 +43,10 @@
 *     (omitted and base levels). Floats unless double.
 *
 * _ctools_hdfe_boot level, cmd(name) bslevel(#) bsgiven(0|1) [diopts(string)
-*     cmdlevel(string)]
+*     cmdlevel(string) cmdopts(string)]
 *     The level of vce(bootstrap)'s results when the command's own level()
-*     can also be given (in diopts(), the display options, or as
-*     cmdlevel()), as Stata's bootstrap treats them: the command's level()
+*     can also be given (in cmdopts(), the options before _get_diopts saw
+*     them, or as cmdlevel()), as Stata's bootstrap treats them: the command's level()
 *     sets the bootstrap's unless vce(bootstrap, level()) gave another, an
 *     error (r(198)). Returns r(level) (bslevel when the command gave none)
 *     and r(diopts), diopts with level(r(level)), so that the table at
@@ -78,6 +78,19 @@
 *     the 2 * reps * units values; variables left by an earlier call are
 *     reused. Returns r(varlist), the variables of this call's values. The
 *     plugin applies bsample's mapping to them.
+*
+* _ctools_hdfe_boot strata, touse(varname) strata(varlist) cmd(name)
+*     [model(varlist)]
+*     vce(bootstrap, strata()): takes the rows with a missing stratum out of
+*     touse, so that fit and replicates use the same rows (the bootstrap
+*     prefix leaves them out of the replicates alone), and says how many
+*     there were, not counting those with a missing model() variable.
+*
+* _ctools_hdfe_boot complete, touse(varname) complete(varname) vars(names)
+*     cmd(name)
+*     r(459) when an observation of the final sample touse is not in
+*     complete, the rows with values of the resampling variables vars: the
+*     replicates would come from another sample than the fit.
 *
 * _ctools_hdfe_boot wildparse, spec(string)
 *     spec is the text of wildbootstrap() (its options, or empty). Returns
@@ -122,11 +135,40 @@ program define _ctools_hdfe_boot, rclass
     else if "`sub'" == "run" Run `0'
     else if "`sub'" == "savefinish" SaveFinish `0'
     else if "`sub'" == "level" BootLevel `0'
+    else if "`sub'" == "strata" BootStrata `0'
+    else if "`sub'" == "complete" BootComplete `0'
     else {
         di as error "_ctools_hdfe_boot: unknown subcommand `sub'"
         exit 198
     }
     return add
+end
+
+program define BootStrata
+    version 14.1
+    syntax, TOUSE(varname) STRATA(varlist) CMD(name) [MODEL(varlist)]
+    tempvar kept lost
+    quietly generate byte `kept' = `touse'
+    markout `kept' `strata', strok
+    quietly generate byte `lost' = `touse' & !`kept'
+    if "`model'" != "" markout `lost' `model'
+    quietly count if `lost'
+    if r(N) {
+        di as text "note: " as result r(N) as text " observation" cond(r(N) == 1, "", "s") ///
+            " with missing values in `strata' left out of the sample"
+    }
+    quietly replace `touse' = `kept'
+end
+
+program define BootComplete
+    version 14.1
+    syntax, TOUSE(varname) COMPLETE(varname) VARS(string) CMD(name)
+    capture assert `complete' if `touse', fast
+    if _rc == 9 {
+        di as error "`cmd': missing values in `vars' not allowed: the bootstrap would resample other observations than the fit uses"
+        exit 459
+    }
+    else if _rc exit _rc
 end
 
 program define Parse, rclass
@@ -193,7 +235,7 @@ program define Parse, rclass
         }
         local draws supplied
     }
-    * draws(stata), bsample's draws, by default (plan 14, question 2): the
+    * draws(stata), bsample's draws, by default: the
     * results reproduce bootstrap ...: cmd for the same seed
     if "`draws'" == "" local draws stata
     if !inlist("`draws'", "fast", "stata", "supplied") {
@@ -427,7 +469,13 @@ program define SaveFinish
 end
 
 program define BootLevel, rclass
-    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string)]
+    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string) CMDOPTS(string asis)]
+    if `"`cmdopts'"' != "" {
+        * _get_diopts drops a level() equal to c(level), so diopts lacks it
+        local 0 `", `cmdopts'"'
+        syntax [, Level(string) *]
+        local cmdlevel `"`level'"'
+    }
     local 0 `", `diopts'"'
     syntax [, Level(string) *]
     if `"`cmdlevel'"' == "" local cmdlevel `"`level'"'

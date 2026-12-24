@@ -38,19 +38,6 @@ size_t ci_decomp_columns(const ci_plan *plan)
     return columns;
 }
 
-double ci_ge_between(double alpha, const double *v, const double *r, size_t K)
-{
-    ci_sum s = {0, 0};
-    for (size_t k = 0; k < K; k++)
-    {
-        if (v[k] <= 0.0)
-            continue;
-        const double d = r[k] - 1.0;
-        ci_sum_add(&s, v[k] * ci_ge_term(alpha, d, r[k], log(r[k])));
-    }
-    return ci_sum_value(&s) * ci_ge_scale(alpha);
-}
-
 typedef struct
 {
     double m;
@@ -63,7 +50,7 @@ static int ci_cmp_mean(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *out)
+stata_retcode ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *out)
 {
     const double mv = plan->missval;
     const size_t K = in->K, nstats = plan->nstats;
@@ -72,7 +59,10 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
     double *v = K <= 64 ? vstack : malloc(K * sizeof(*v));
     double *r = K <= 64 ? rstack : malloc(K * sizeof(*r));
     ci_mean_weight *mw = NULL;
-    const int ok = v && r && isfinite(m) && m < mv;
+    stata_retcode rc = STATA_ERR_MEMORY;
+    if (!v || !r)
+        goto done;
+    const int ok = isfinite(m) && m < mv;
     if (ok)
     {
         for (size_t k = 0; k < K; k++)
@@ -158,26 +148,25 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
              * subgroups in ascending order of their means, each a tie */
             if (!mw)
                 mw = malloc((K ? K : 1) * sizeof(*mw));
-            if (mw)
+            if (!mw)
+                goto done;
+            for (size_t k = 0; k < K; k++)
             {
-                for (size_t k = 0; k < K; k++)
-                {
-                    mw[k].m = v[k] > 0.0 ? ci_mom_mean(&in->mom[k]) : m;
-                    mw[k].W = v[k];
-                }
-                qsort(mw, K, sizeof(*mw), ci_cmp_mean);
-                ci_sum g = {0, 0};
-                double C = 0.0;
-                for (size_t k = 0; k < K; k++)
-                {
-                    C += mw[k].W;
-                    const double d = (mw[k].m - m) / m;
-                    ci_sum_add(&g, mw[k].W * (2.0 * C - mw[k].W - 1.0) *
-                                    (isfinite(d) ? d : mw[k].m / m - 1.0));
-                }
-                between = ci_sum_value(&g);
-                overlap = in->whole[j] - within - between;
+                mw[k].m = v[k] > 0.0 ? ci_mom_mean(&in->mom[k]) : m;
+                mw[k].W = v[k];
             }
+            qsort(mw, K, sizeof(*mw), ci_cmp_mean);
+            ci_sum g = {0, 0};
+            double C = 0.0;
+            for (size_t k = 0; k < K; k++)
+            {
+                C += mw[k].W;
+                const double d = (mw[k].m - m) / m;
+                ci_sum_add(&g, mw[k].W * (2.0 * C - mw[k].W - 1.0) *
+                                (isfinite(d) ? d : mw[k].m / m - 1.0));
+            }
+            between = ci_sum_value(&g);
+            overlap = in->whole[j] - within - between;
         }
         out[at] = ci_storable(within, mv);
         out[at + 1] = ci_storable(between, mv);
@@ -185,9 +174,12 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
             out[at + 2] = ci_storable(overlap, mv);
         at += ncol;
     }
+    rc = STATA_OK;
+done:
     free(mw);
     if (v != vstack)
         free(v);
     if (r != rstack)
         free(r);
+    return rc;
 }

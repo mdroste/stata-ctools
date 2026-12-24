@@ -78,6 +78,7 @@ ST_retcode adjust_bins_binsreg(
     const ST_double *weights,
     ST_int N,
     ST_int K,
+    const unsigned char *at_zero,
     ByGroupResult *result
 ) {
     ST_retcode rc = CBINSCATTER_OK;
@@ -196,6 +197,12 @@ ST_retcode adjust_bins_binsreg(
             w_overall_means[k] /= total_weight;
         }
     }
+    /* binsreg evaluates factor-variable terms at 0, not at their means */
+    if (at_zero) {
+        for (ST_int k = 0; k < K; k++) {
+            if (at_zero[k]) w_overall_means[k] = 0.0;
+        }
+    }
 
     /* Step 6: Update bin y_means
      *
@@ -245,6 +252,7 @@ ST_retcode adjust_bins_binsreg_hdfe(
     ST_int weight_type,
     ST_int maxiter,
     ST_double tolerance,
+    const unsigned char *at_zero,
     ByGroupResult *result
 ) {
     ST_retcode rc = CBINSCATTER_OK;
@@ -410,6 +418,20 @@ ST_retcode adjust_bins_binsreg_hdfe(
         sum_weighted_beta = t;
     }
     ST_double const_adj = y_mean - sum_weighted_beta;
+    /* That constant has every control at its mean; binsreg evaluates
+     * factor-variable terms at 0 */
+    if (at_zero && controls != NULL && total_weight > 0) {
+        for (ST_int k = 0; k < K_ctrl; k++) {
+            if (!at_zero[k] || coef[num_bins + k] == 0.0) continue;
+            ST_double sum = 0.0;
+            for (ST_int i = 0; i < N; i++) {
+                ST_int b = bin_ids[i] - 1;
+                if (b < 0 || b >= num_bins) continue;
+                sum += (weights ? weights[i] : 1.0) * controls[(size_t)k * N + i];
+            }
+            const_adj -= coef[num_bins + k] * (sum / total_weight);
+        }
+    }
 
     /* Final values: beta[b] + const_adj */
     for (ST_int b = 0; b < num_bins; b++) {

@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.package_contract import ARCHIVE_FILES, check_package
+from scripts.package_contract import ARCHIVE_FILES, check_package, manifest_files
 
 PLATFORMS = ('mac_arm', 'mac_x86', 'windows', 'linux')
 
@@ -38,9 +38,10 @@ def stage(source, output, selected, revision, binaries=None):
     lines = (source / 'ctools.pkg').read_text().splitlines()
     keep = {f'ctools_{p}.plugin' for p in selected}
     staged_lines = [line for line in lines if not line.startswith('d Platforms: ')
-                    and not (line.startswith('f ') and line.endswith('.plugin') and line[2:] not in keep)]
+                    and not any(name.endswith('.plugin') and name not in keep
+                                for _, name in manifest_files([line]))]
     staged_lines.insert(1, 'd Platforms: ' + ' '.join(selected))
-    entries = [line[2:] for line in staged_lines if line.startswith('f ')]
+    entries = list(dict.fromkeys(name for _, name in manifest_files(staged_lines)))
     entries.extend(['stata.toc', *ARCHIVE_FILES])
     for entry in entries:
         if Path(entry).name != entry or not entry_path(entry).is_file():

@@ -20,18 +20,18 @@
 {cmdab:cencode}
 {varlist}
 {ifin}
-{cmd:,} {{opth gen:erate(newvarlist)} | {opt replace}} [{it:options}]
+{cmd:,} {{opt gen:erate(newvars)} | {opt replace}} [{it:options}]
 
 {synoptset 24 tabbed}{...}
 {synopthdr}
 {synoptline}
 {syntab:Required (one of)}
-{synopt:{opth gen:erate(newvarlist)}}names of new numeric variables{p_end}
+{synopt:{opt gen:erate(newvars)}}names of the new numeric variables, one per source{p_end}
 {synopt:{opt replace}}replace {it:varlist} with the encoded variables (ctools only){p_end}
 
 {syntab:Options}
 {synopt:{opth lab:el(name)}}name for value label (default: same as {it:newvar}){p_end}
-{synopt:{opt noext:end}}do not extend existing value label{p_end}
+{synopt:{opt noext:end}}do not extend the value label named in {opt label()}{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
 {synoptline}
@@ -72,8 +72,8 @@ Each value label can contain at most 65,536 entries. Encoding more than
 {dlgtab:Required (one of)}
 
 {phang}
-{opth generate(newvarlist)} specifies the names of the new numeric variables to be
-created. The number of names must match the number of variables in {it:varlist}.
+{opt generate(newvars)} names the new numeric variables, one for each variable in
+{it:varlist}. Write every name; ranges such as {cmd:id1-id2} are not allowed.
 
 {phang}
 {opt replace} replaces each string variable with its encoded numeric values,
@@ -91,9 +91,10 @@ With multiple source variables, {opt label()} uses and extends the same value
 label for each variable in order.
 
 {phang}
-{opt noextend} specifies that if the value label already exists, it should not
-be extended with additional values. An unlabeled nonempty string causes an
-error. By default, new strings are added to the existing label.
+{opt noextend}, which requires {opt label()}, uses the existing value label
+without adding to it. A nonempty string that the label does not contain, or a
+label that does not exist, is an error (r(459)). By default, new strings are
+added to the label.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads (1–256).
