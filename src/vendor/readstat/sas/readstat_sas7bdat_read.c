@@ -174,24 +174,26 @@ static readstat_error_t sas7bdat_parse_column_text_subheader(const char *subhead
         retval = READSTAT_ERROR_PARSE;
         goto cleanup;
     }
-    ctx->text_blob_count++;
-    ctx->text_blobs = readstat_realloc(ctx->text_blobs, ctx->text_blob_count * sizeof(char *));
-    ctx->text_blob_lengths = readstat_realloc(ctx->text_blob_lengths,
-            ctx->text_blob_count * sizeof(ctx->text_blob_lengths[0]));
-    if (ctx->text_blobs) /* ctools: freed with the others if the next allocations fail */
-        ctx->text_blobs[ctx->text_blob_count-1] = NULL;
-    if (ctx->text_blobs == NULL || ctx->text_blob_lengths == NULL) {
-        retval = READSTAT_ERROR_MALLOC;
-        goto cleanup;
-    }
+    /* ctools: keep earlier blobs reachable for cleanup if either array
+     * fails to grow. Count only fully initialized entries. */
+    size_t count = (size_t)ctx->text_blob_count + 1;
+    char **blobs = readstat_realloc_keep(ctx->text_blobs, count * sizeof(*blobs));
+    if (blobs == NULL)
+        return READSTAT_ERROR_MALLOC;
+    ctx->text_blobs = blobs;
+    size_t *lengths = readstat_realloc_keep(ctx->text_blob_lengths, count * sizeof(*lengths));
+    if (lengths == NULL)
+        return READSTAT_ERROR_MALLOC;
+    ctx->text_blob_lengths = lengths;
 
     if ((blob = readstat_malloc(len-signature_len)) == NULL) {
         retval = READSTAT_ERROR_MALLOC;
         goto cleanup;
     }
     memcpy(blob, subheader+signature_len, len-signature_len);
-    ctx->text_blob_lengths[ctx->text_blob_count-1] = len-signature_len;
-    ctx->text_blobs[ctx->text_blob_count-1] = blob;
+    ctx->text_blob_lengths[ctx->text_blob_count] = len-signature_len;
+    ctx->text_blobs[ctx->text_blob_count] = blob;
+    ctx->text_blob_count++;
 
 cleanup:
     return retval;
@@ -553,11 +555,14 @@ static readstat_error_t sas7bdat_parse_single_row(const char *data, sas7bdat_ctx
         goto cleanup;
     }
     if (ctx->handle.value) {
-        ctx->scratch_buffer_len = 4*ctx->max_col_width+1;
-        ctx->scratch_buffer = readstat_realloc(ctx->scratch_buffer, ctx->scratch_buffer_len);
-        if (ctx->scratch_buffer == NULL) {
-            retval = READSTAT_ERROR_MALLOC;
-            goto cleanup;
+        /* ctools: reuse the conversion buffer across rows. */
+        size_t needed = 4*ctx->max_col_width+1;
+        if (needed > ctx->scratch_buffer_len) {
+            char *scratch = readstat_realloc_keep(ctx->scratch_buffer, needed);
+            if (scratch == NULL)
+                return READSTAT_ERROR_MALLOC;
+            ctx->scratch_buffer = scratch;
+            ctx->scratch_buffer_len = needed;
         }
 
         retval = sas7bdat_decode_row(ctx, data, ctx->parsed_row_count, ctx->scratch_buffer,

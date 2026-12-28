@@ -82,22 +82,14 @@ static void *cse_aligned(size_t n)
 #define CSE_DIGEST 0x95ddd8f93d24a41cULL
 
 /* What the plugin's other modules provide */
-static int threads = 1, cancelled;
+static int threads = 1;
 int ctools_get_max_threads(void) { return threads; }
-int ctools_cancel_requested(void) { return cancelled; }
 double ctools_timer_seconds(void) { return 0; }
 void ctools_error_alloc(const char *module) { (void)module; }
 int *ctools_io_ctools_read_strw_from_stata(size_t nvars)
 {
     (void)nvars;
     return NULL;
-}
-int ctools_release_queue(void *p, int kind, ctools_release_fn fn)
-{
-    (void)p;
-    (void)kind;
-    (void)fn;
-    return 0;
 }
 
 /* ---- mock Stata: variables 1..COLS, then the weight, marker and key ------- */
@@ -182,8 +174,13 @@ static void make_data(int n)
     for (int i = 0; i < n; i++)
     {
         double u = uniform();
-        data[1][i] = (uniform() + uniform() + uniform() - 1.5) * 3;
-        data[2][i] = ldexp(uniform() - .5, (int)(uniform() * 200) - 100);
+        /* Sequence the draws explicitly so GCC and Clang use the same data. */
+        const double a = uniform();
+        const double b = uniform();
+        const double c = uniform();
+        data[1][i] = (a + b + c - 1.5) * 3;
+        const double fraction = uniform() - .5;
+        data[2][i] = ldexp(fraction, (int)(uniform() * 200) - 100);
         data[3][i] = floor(uniform() * 7) - 3;
         data[4][i] = u < .3 ? MISS : u < .5 ? MISS + 0x1p+1011 : uniform() * 1e6;
         data[5][i] = u < .5 ? 0.0 : -0.0;
@@ -435,11 +432,11 @@ static void check_refusals(void)
     assert(!command("cols=2 first=9 wtype=none", 2, CS_R_PLAIN));
     assert(cell(0, CS_R_N) == 1000 && cell(1, CS_R_N) == 0 && cell(1, CS_R_MEAN) == MISS);
     /* Break */
-    cancelled = 1;
+    ctools_cancel_request();
     assert(command("cols=6 wtype=none", 6, CS_R_PLAIN) == 1);
     assert(command("detail cols=6 wtype=none", 6, CS_R_DETAIL) == 1);
     assert(command("cols=6 wtype=none by=1 bypos=9", 6, CS_R_PLAIN) == 1);
-    cancelled = 0;
+    ctools_cancel_end();
 }
 
 int main(void)

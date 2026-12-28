@@ -43,6 +43,13 @@ int ctools_get_max_threads(void)
 {
     return workers;
 }
+/* Only the recognizer is under test. Dispatch to the separate "run" engine
+ * would bypass the paths this harness exercises. */
+ST_retcode cgenerate_replace(const char *type)
+{
+    (void)type;
+    abort();
+}
 static int cr_mock_read(int var, int row, double *out)
 {
     assert(row >= 1 && row <= ROWS && var >= 1 && var <= 2);

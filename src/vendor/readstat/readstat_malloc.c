@@ -24,6 +24,14 @@ void *readstat_calloc(size_t count, size_t size) {
     return calloc(count, size);
 }
 
+/* ctools: callers that need the old contents for cleanup must retain the
+ * original pointer even when the requested size exceeds ReadStat's cap. */
+void *readstat_realloc_keep(void *ptr, size_t len) {
+    if (len > MAX_MALLOC_SIZE || len == 0)
+        return NULL;
+    return realloc(ptr, len);
+}
+
 void *readstat_realloc(void *ptr, size_t len) {
     if (len > MAX_MALLOC_SIZE || len == 0) {
         if (ptr)
