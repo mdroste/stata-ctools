@@ -376,8 +376,8 @@ int cio_scan_xls(cio_dataset *dataset, const char *path)
                     /* Text keeps each cell's own display format */
                     uint8_t code = cio_xls_native_format(w, cell);
                     int date = kind == XLS_NUMBER ? cio_excel_date_kind(code) : 0;
-                    if (c->format_numbers && !date)
-                        c->numbers[i] = cell->d;
+                    if (!date && cio_excel_number_text(c, i, cell->d, dataset->defer_excel_text))
+                        continue;
                     if (date)
                         cio_excel_date_text(cio_excel_days(cell->d, w->is1904), code, numeric,
                                             sizeof(numeric));

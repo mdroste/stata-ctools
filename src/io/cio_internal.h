@@ -28,7 +28,7 @@ typedef struct
     int is_string, width, date_kind, binary, force_double, format_numbers;
     /* Not in the SAS/SPSS namelist: its values are never stored. */
     int skip;
-    size_t *lengths;
+    size_t *lengths; /* binary columns only, ordinary text is NUL-terminated */
     double *numbers;
     char **strings;
     /* A numeric header cell: native labels it with its %18.0g text. */
@@ -70,6 +70,7 @@ typedef struct
     int maxvar; /* c(maxvar), the variables a ReadStat file may have (0: 32767) */
     int shp_blob, shp_z, shp_m, shp_order;
     int raw_storage;
+    int defer_excel_text; /* the ado will format nonmissing numbers from the raw column */
     /* SAS/SPSS selection, applied while reading as native does: select holds
      * the namelist (names separated by blanks), resolved once every variable
      * is known; row_first..row_last (1-based, 0 for all) is the in range,
@@ -83,6 +84,16 @@ typedef struct
     const char *rows_path;
     const cio_map *rows_map;
 } cio_dataset;
+/* Dates keep their Excel text. For other numbers the ado uses strofreal()
+ * exactly on values < . and widens the destination before storing them.
+ * Leave those string slots empty when the caller requests that transfer. */
+static inline int cio_excel_number_text(cio_column *c, size_t i, double value, int defer)
+{
+    if (!c->format_numbers)
+        return 0;
+    c->numbers[i] = value;
+    return defer && isfinite(value) && value < SV_missval;
+}
 typedef struct
 {
     FILE *fp;
@@ -119,6 +130,11 @@ int cio_shp_dims(unsigned type, int *z, int *m, int *point, int *multi);
 int cio_shp_add_row(cio_dataset *dataset, int id, double x, double y, double z, double m, int order,
                     const unsigned char *blob, size_t bytes);
 int cio_scan_shp(cio_dataset *dataset, const char *path);
+static inline size_t cio_blob_size(const cio_column *c, size_t row)
+{
+    return c->binary ? c->lengths[row] : (c->strings[row] ? strlen(c->strings[row]) : 0);
+}
+int cio_blob_file(const cio_dataset *dataset);
 int cio_blob_info(cio_dataset *dataset, int col, int obs, size_t offset);
 int cio_shp_export(void);
 /* libxls leaves a sheet name NULL when it cannot decode it; read it as "". */

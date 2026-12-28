@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated interval joins (ctools)
 *! original: rangejoin 1.1.3 (April 13, 2021) by Robert Picard
 *! original: see help crangejoin for details
@@ -553,6 +553,10 @@ program define _crangejoin_master
     }
     global CTOOLS_crangejoin_done 1
     mata: _crangejoin_keymeta_apply(tokens(st_local("by")))
+    * A join produces a new dataset. A bare save, replace must never
+    * overwrite the original master.
+    global S_FN
+    global S_FNDATE
     if "$CTOOLS_crangejoin_fault" == "committed" error 1
 end
 
@@ -596,7 +600,7 @@ void _crangejoin_keymeta_save(string rowvector vars)
         st_global(p+"names",invtokens(names'))
         for (j=1;j<=rows(names);j++) {
             st_global(p+strofreal(j),st_global(vars[i]+"["+names[j]+"]"))
-            if (substr(names[j],1,4)=="note")
+            if (regexm(names[j],"^note[0-9]+$"))
                 st_global(p+"n"+substr(names[j],5,.),st_global(vars[i]+"["+names[j]+"]"))
         }
     }
@@ -612,7 +616,7 @@ void _crangejoin_keymeta_apply(string rowvector vars)
         owner=vars[i]
         names=tokens(st_global(p+"names"))
         for (j=1;j<=cols(names);j++) {
-            if (substr(names[j],1,4)=="note") continue
+            if (regexm(names[j],"^note[0-9]+$")) continue
             if (st_global(owner+"["+names[j]+"]")=="")
                 st_global(owner+"["+names[j]+"]",st_global(p+strofreal(j)))
         }
@@ -711,7 +715,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -774,7 +778,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -784,23 +788,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 
@@ -1012,30 +1021,49 @@ program define _ctools_undo_rollback
         * The observations are back in their order: a stable sort only sets
         * the marker again
         if "`sortedby'" != "" sort `sortedby', stable
-        else _ctools_undo_unsort
+        else _ctools_unsort
     }
     mata: st_updata(${`p'changed})
     macro drop `p'*
 end
 
-* Drop the sort marker without moving data: change one value of the first sort
-* variable with replace, which Stata notices, then put it back through Mata.
-program define _ctools_undo_unsort
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
     local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
+    if "`marked'" == "" exit
+    local changed = c(changed)
     local v : word 1 of `marked'
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_undo_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_undo_hold)
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
     }
-    else {
-        mata: __ctools_undo_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_undo_hold)
-    }
-    mata: mata drop __ctools_undo_hold
 end
 
 * _ctools_use — load key and keepusing() variables of a file, each named once

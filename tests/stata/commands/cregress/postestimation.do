@@ -55,32 +55,78 @@ if "`e(cmd)'" == "cregress" & mreldif(e(b), keep_b) == 0 & "`e(wtype)'" == "awei
 else test_fail "predict hat keeps the estimates" "e(cmd) `e(cmd)'"
 drop h
 
+* Compare a named return matrix before another r-class command can
+* replace it. Check the stripes and the missing cells as well as values.
+capture program drop _cr_estat_matrix
+program define _cr_estat_matrix
+    args key ref
+    local available : r(matrices)
+    if !`: list key in available' exit 111
+    tempname cand
+    matrix `cand' = r(`key')
+    if "`: rowfullnames `ref''" != "`: rowfullnames `cand''" | ///
+        "`: colfullnames `ref''" != "`: colfullnames `cand''" exit 9
+    mata: st_local("diff", strofreal(any((st_matrix("`cand'"):>=.) :!= (st_matrix("`ref'"):>=.))))
+    if `diff' | mreldif(`ref',`cand') > 1e-9 exit 9
+end
+
 * estat: regress's subcommands and the general ones
-local subs "hettest" "hettest, rhs fstat" "imtest" "imtest, white" "ovtest" "szroeter, rhs" ///
-    "vif" "esize" "ic" "summarize"
-foreach sub of local subs {
+foreach sub in "hettest" "hettest, rhs fstat" "imtest" "imtest, white" "ovtest" "szroeter, rhs" ///
+    "vif" "esize" "ic" "summarize" {
     quietly regress price mpg weight foreign
     capture quietly estat `sub'
     local rrc = _rc
+    if `rrc' {
+        test_fail "estat `sub'" "regress reference failed, r(`rrc')"
+        continue
+    }
     local rnames : r(scalars)
     foreach n of local rnames {
         local r_`n' = r(`n')
     }
+    local matrices : r(matrices)
+    local layout PT
+    local matrices : list matrices - layout
+    foreach n of local matrices {
+        matrix ref_`n' = r(`n')
+    }
     quietly cregress price mpg weight foreign
     capture quietly estat `sub'
     local bad
-    if _rc != `rrc' local bad rc=`=_rc'
+    if _rc local bad rc=`=_rc'
     else {
+        local cnames : r(scalars)
+        if "`rnames'`matrices'" == "" local bad no_results
+        if "`sub'" == "hettest" & missing(r(chi2),r(df),r(p)) local bad missing_hettest
         * (r(PT_*): the display table's layout, not a statistic)
         foreach n of local rnames {
             if substr("`n'", 1, 3) == "PT_" continue
-            if reldif(`r_`n'', r(`n')) > 1e-9 local bad `bad' r(`n')
+            if !`: list n in cnames' | reldif(`r_`n'', r(`n')) > 1e-9 local bad `bad' r(`n')
+        }
+        foreach n of local matrices {
+            capture _cr_estat_matrix `n' ref_`n'
+            if _rc local bad `bad' r(`n')
         }
     }
     if "`e(cmd)'" != "cregress" local bad `bad' e(cmd)
     if "`bad'" == "" test_pass "estat `sub'"
     else test_fail "estat `sub'" "`bad'"
 }
+
+capture noisily {
+    quietly cregress price mpg weight foreign
+    quietly estat ic
+    matrix expected_ic = r(S)
+    _cr_estat_matrix S expected_ic
+    matrix expected_ic[1,1] = expected_ic[1,1]+1
+    capture _cr_estat_matrix S expected_ic
+    assert _rc == 9
+    quietly summarize weight, meanonly
+    capture _cr_estat_matrix S expected_ic
+    assert _rc == 111
+}
+if _rc test_fail "estat rejects a changed or absent return matrix" "r(`=_rc')"
+else test_pass "estat rejects a changed or absent return matrix"
 
 * margins and tests
 foreach m in ", dydx(*)" ", at(mpg=(20 30))" "rep78" ", dydx(mpg) over(foreign)" {

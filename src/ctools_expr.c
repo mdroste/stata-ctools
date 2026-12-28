@@ -61,6 +61,14 @@ static int ce_add_node(ce_parser *p, int op, int a, int b, double value)
     {
         node->has_sum = p->nodes[b].has_sum; /* a is a variable, b the index */
         node->has_rand = p->nodes[b].has_rand;
+        /* In x - x[_n-1], x is already available for this tile. */
+        if (op == CE_LAG)
+            for (int i = 0; i < n; i++)
+                if (p->nodes[i].op == CE_VAR && p->nodes[i].a == a)
+                {
+                    node->d = i;
+                    break;
+                }
     }
     else if (op > CE_N && op != CE_SVAR && op != CE_SCONST)
     {
@@ -654,6 +662,7 @@ static int ce_power_operand(ce_parser *p)
         if (++p->depth > p->max_depth)
             return ce_fail(p);
         p->p++;
+        ce_space(p);
         if (c != '-' && *p->p == '-') /* !-x is an error in Stata */
             return ce_fail(p);
         int child = ce_power_operand(p);
@@ -697,6 +706,7 @@ static int ce_unary(ce_parser *p)
         if (++p->depth > p->max_depth)
             return ce_fail(p);
         p->p++;
+        ce_space(p);
         if (c != '-' && *p->p == '-') /* !-x is an error in Stata */
             return ce_fail(p);
         int child = ce_unary(p);
@@ -1271,18 +1281,50 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
             CE_MAP(ce_invcloglog(a[i], missing));
             break;
         case CE_LAG:
+        {
+            /* Reuse a plain read only if this pass actually evaluated it.
+             * Check the row number too: an if may leave holes in the tile. */
+            if (p->nodes[n->b].op != CE_CONST && p->nodes[n->b].op != CE_N)
+            {
+                const double *source = n->d >= 0 && (!need || need[n->d]) ? ce_slot(s, n->d) : NULL;
+                for (int i = 0; i < count; i++)
+                {
+                    int target = ce_target_row(r, i, b[i], missing);
+                    int at = target - rows[0];
+                    if (!target)
+                        out[i] = missing;
+                    else if (source && (unsigned)at < (unsigned)count && rows[at] == target)
+                        out[i] = source[at];
+                    else
+                    {
+                        int rc = SF_vdata(n->a, target, &out[i]);
+                        if (rc)
+                            return rc;
+                    }
+                }
+                break;
+            }
+            /* A subscript such as x[1] or x[_N] often addresses the same
+             * cell throughout a group. Only reuse a valid absolute row
+             * within this tile, before any results are written back. */
+            int previous = 0;
             for (int i = 0; i < count; i++)
             {
                 int target = ce_target_row(r, i, b[i], missing);
-                out[i] = missing;
-                if (target)
+                if (!target)
+                    out[i] = missing;
+                else if (target == previous)
+                    out[i] = out[i - 1];
+                else
                 {
                     int rc = SF_vdata(n->a, target, &out[i]);
                     if (rc)
                         return rc;
                 }
+                previous = target;
             }
             break;
+        }
         case CE_SUM:
         {
             const double *sum = r->sums[(int)n->value];
@@ -1308,13 +1350,25 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
         {
             ce_str *so = ce_sslot(s, node);
             int width = p->strw && p->strw[n->a - 1] > 0 ? p->strw[n->a - 1] : CE_STR_MAX;
+            int previous = 0;
             for (int i = 0; i < count; i++)
             {
                 int target = rows[i];
-                if (n->op == CE_SLAG && !(target = ce_target_row(r, i, b[i], missing)))
+                if (n->op == CE_SLAG)
                 {
-                    so[i] = (ce_str){"", 0};
-                    continue;
+                    target = ce_target_row(r, i, b[i], missing);
+                    if (!target)
+                    {
+                        previous = 0;
+                        so[i] = (ce_str){"", 0};
+                        continue;
+                    }
+                    if (target == previous)
+                    {
+                        so[i] = so[i - 1]; /* immutable until the tile arena is reset */
+                        continue;
+                    }
+                    previous = target;
                 }
                 char *buf = ce_alloc(s, ce_padded((size_t)width));
                 if (!buf)

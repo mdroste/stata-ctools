@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! predict and estat after cregress
 
 * predict after cregress (e(predict)): xb (the default), stdp, residuals
@@ -108,6 +108,14 @@ program define Refit, rclass
     local vars `"`e(cregress_vars)'"'
     local wgt `"`e(cregress_wgt)'"'
     local opts `"`e(cregress_opts)'"'
+    * A refit cannot reproduce random draws or stored results from the
+    * original command. Re-evaluating them changes the diagnostic silently.
+    local rng runiform(int)?|rnormal|rbeta|rbinomial|rcauchy|rchi2|rexponential|rgamma|rgeometric
+    local rng `rng'|rhypergeometric|rigaussian|rlaplace|rlogistic|rnbinomial|rpareto|rpoisson|rt|rweibull(ph)?|uniform
+    if ustrregexm(strlower(`"`macval(wgt)'"'), "(^|[^a-z0-9_])(`rng'|r|e|s) *[(]|_(b|se|coef) *\[") {
+        di as error "cregress_p: generate a weight variable before fitting to use this diagnostic with random or stored-result weights"
+        exit 198
+    }
     _estimates hold `hold', restore
     quietly regress `vars' if `touse' `wgt', `opts'
     `call'

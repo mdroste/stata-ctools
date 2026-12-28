@@ -190,6 +190,15 @@ Functions return internal codes (`stata_retcode`). Convert them with
 allocates memory for those observations only. `ctools_data_select()` makes the
 map without loading anything.
 
+Streaming exporters can opt into `ctools_data_select_stream()`. With
+`CTOOLS_LOAD_SKIP_IF` it returns a one-based start and count without allocating
+an identity map. For a true filter it owns the usual map of absolute row
+numbers. Use `ctools_stream_obs()` for either representation. A call to
+`ctools_data_load_batch()` borrows a slice of that map or takes a contiguous
+range. The batch owns its columns only. Keep the selection alive through the
+last batch and free it once. The serial and parallel cases in
+`tests/c/transport/transport_values.c` exercise both representations.
+
 | Flag | Use it when |
 | --- | --- |
 | `CTOOLS_LOAD_CHECK_IF` | The call carries an `if`. Stata evaluates it one observation at a time. |
@@ -214,6 +223,9 @@ Commands that need the sample as a variable call the ado helper
 `_ctools_mark newvar if exp [in range]` instead of `mark`. From 100,000
 observations it fills the marker in C (`src/ctools_mark.c`), and it leaves other
 conditions, and every error, to `mark`. Pass the condition through `macval()`.
+Wrappers that have already registered the plugin in their scope can call
+`_ctools_mark_loaded` directly. This lets the decoder keep its optional
+plugin path and its pure Stata fallback separate.
 A program with `byable(recall)` must keep `mark` or `marksample` under `by`, where
 they also select the group. `tests/stata/shared/if_marker.do` runs the commands
 both ways; the global `CTOOLS_mark` set to `stata` turns the C route off.

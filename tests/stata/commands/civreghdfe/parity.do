@@ -313,9 +313,19 @@ gen x_endog = 0.5*z1 + 0.3*z2 + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
+capture program drop _iv_two_clusters
+program define _iv_two_clusters
+    assert e(N_clust1)==50 & e(N_clust2)==10
+    assert "`e(clustvar1)'"=="firm" & "`e(clustvar2)'"=="time"
+end
+quietly civreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) robust
+capture _iv_two_clusters
+if _rc == 9 test_pass "two-way cluster check rejects missing counts"
+else test_fail "two-way cluster check" "accepted a robust fit"
 civreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) vce(cluster firm time)
-if e(N_clust1) > 0 & e(N_clust2) > 0 test_pass "two-way clustering stores N_clust1 and N_clust2"
-else test_fail "two-way N_clust" "N_clust1 or N_clust2 not stored"
+capture _iv_two_clusters
+if !_rc test_pass "two-way clustering stores N_clust1 and N_clust2"
+else test_fail "two-way N_clust" "counts or names differ"
 if "`e(vcetype)'" == "Robust" test_pass "two-way clustering sets vcetype correctly"
 else test_fail "two-way vcetype" "vcetype = `e(vcetype)' instead of Robust"
 

@@ -44,6 +44,19 @@ capture noisily {
                 }
             }
         }
+        clear
+        set obs 2
+        gen id = _n
+        gen payload = 10 * id
+        quietly save `u', replace
+        drop payload
+        frlink 1:1 id, frame(`keys')
+        fralias add key = a, from(`keys')
+        sort key
+        cmerge m:1 id using `u'
+        assert _N == 2 & key == 2 * id & payload == 10 * id & _merge == 3
+        assert "`: sortedby'" == ""
+        clear
         frame drop `keys'
     }
 }

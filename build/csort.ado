@@ -1,8 +1,21 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's sort (built in)
 *! original: see help csort for details
 
 program define csort, rclass
+    version 14.1
+    _ctools_protect csort
+    nobreak {
+        capture noisily break version `=_caller()': _csort_run `macval(0)'
+        local __ct_rc = _rc
+        if `__ct_rc' capture _ctools_cleanup csort
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    return add
+    exit `__ct_rc'
+end
+
+program define _csort_run, rclass
     version 14.1
     * Only the explicit native-contract mode needs a return-results save.
     * The ordinary path retains csort's diagnostic r() results.
@@ -30,8 +43,8 @@ program define csort, rclass
     * sort's in range and its stable option (csort is always stable, so
     * stable changes nothing)
     syntax varlist [in], [Verbose ALGorithm(string) STReam(integer 0) THReads(integer 0) NOSORTedby NOSTReam STABLE]
-    if `threads' < 0 | `stream' < 0 {
-        di as error "threads() and stream() must be nonnegative"
+    if !inrange(`threads', 0, 256) | `stream' < 0 {
+        di as error "threads() must be between 0 and 256 and stream() must be nonnegative"
         exit 198
     }
 
@@ -131,7 +144,7 @@ program define csort, rclass
     if `"`if'"' == "" & `"`in'"' == "" {
         local __sortedby : sortedby
         if "`__sortedby'" == "`varlist'" {
-            if "`nosortedby'" != "" _csort_clear_sortedby
+            if "`nosortedby'" != "" _ctools_unsort
             if `__do_timing' _csort_timing `__ct_start' . . "already sorted"
             return scalar N = _N
             foreach __stat in time_load time_sort time_permute time_store time_stream ///
@@ -154,7 +167,7 @@ program define csort, rclass
     if `"`in'"' != "" {
         if `__do_timing' quietly _ctools_clock __ct_sort
         sort `varlist' `in', stable
-        if "`nosortedby'" != "" _csort_clear_sortedby
+        if "`nosortedby'" != "" _ctools_unsort
         if `__do_timing' _csort_timing `__ct_start' `__ct_sort' . "sort (in range)"
         return scalar N = _N
         foreach __stat in time_load time_sort time_permute time_store time_stream ///
@@ -169,14 +182,9 @@ program define csort, rclass
     }
 
     if `__has_strl' | `__esfull' | _N > 2147483647 {
-        * (with no observations there is nothing to order, and nosortedby
-        * leaves the marker as it was, as the plugin path does)
         if `__do_timing' quietly _ctools_clock __ct_sort
-        if "`nosortedby'" == "" sort `varlist', stable
-        else if _N {
-            sort `varlist', stable
-            _csort_clear_sortedby
-        }
+        if "`nosortedby'" == "" | _N sort `varlist', stable
+        if "`nosortedby'" != "" _ctools_unsort
         if `__do_timing' {
             local __mode = cond(_N > 2147483647, "sort (observation limit)", ///
                 cond(`__has_strl', "sort (strL variables)", "sort (no variable slot for e(sample))"))
@@ -313,9 +321,13 @@ program define csort, rclass
     * its own store fails; Break waits until the sort marker and e(sample)
     * agree with the new order.
     nobreak {
+        * Clear the old marker before moving rows. In particular an alias
+        * key can require a scratch column, which may fail to allocate.
+        if "`nosortedby'" != "" & "`__sortedby'" != "" _ctools_unsort
         capture noisily plugin call ctools_plugin _all `if' `in', "csort `threads_code' `__hold' `var_indices' `alg_code' `stream_code' `nostream_code' `__memavail'"
         local __rc = _rc
         if `__rc' {
+            if "`nosortedby'" != "" & "`__sortedby'" != "" sort `__sortedby', stable
             if `__esample' _estimates unhold `__eshold'
             _ctools_cleanup csort
             exit `__rc'
@@ -370,7 +382,7 @@ program define csort, rclass
                 * The plugin wrote the observations back in their original
                 * order, which the marker held before csort describes
                 if "`__marked'" != "" sort `__marked', stable
-                else _csort_clear_sortedby
+                else _ctools_unsort
                 if `__esample' _estimates unhold `__eshold'
                 mata: st_updata(`__changed')
                 _ctools_cleanup csort
@@ -379,11 +391,6 @@ program define csort, rclass
         }
         else if "`nosortedby'" == "" {
             sort `varlist', stable
-        }
-        else {
-            * The plugin reordered the rows, but Stata still holds the previous
-            * sort marker, which by, merge and csort's own early exit trust.
-            _csort_clear_sortedby
         }
         if `__esample' {
             if `__do_timing' quietly _ctools_clock __ct_es0
@@ -408,25 +415,25 @@ program define csort, rclass
     * =========================================================================
 
     * Get values from scalars set by C plugin
-    capture local __time_load = _csort_time_load
+    capture local __time_load = scalar(_csort_time_load)
     if _rc != 0 local __time_load = .
-    capture local __time_sort = _csort_time_sort
+    capture local __time_sort = scalar(_csort_time_sort)
     if _rc != 0 local __time_sort = .
-    capture local __time_permute = _csort_time_permute
+    capture local __time_permute = scalar(_csort_time_permute)
     if _rc != 0 local __time_permute = .
-    capture local __time_store = _csort_time_store
+    capture local __time_store = scalar(_csort_time_store)
     if _rc != 0 local __time_store = .
-    capture local __time_stream = _csort_time_stream
+    capture local __time_stream = scalar(_csort_time_stream)
     if _rc != 0 local __time_stream = .
-    capture local __time_cleanup = _csort_time_cleanup
+    capture local __time_cleanup = scalar(_csort_time_cleanup)
     if _rc != 0 local __time_cleanup = .
-    capture local __time_total_c = _csort_time_total
+    capture local __time_total_c = scalar(_csort_time_total)
     if _rc != 0 local __time_total_c = .
-    capture local __is_stream = _csort_stream
+    capture local __is_stream = scalar(_csort_stream)
     if _rc != 0 local __is_stream = 0
-    capture local __threads_max = _csort_threads_max
+    capture local __threads_max = scalar(_csort_threads_max)
     if _rc != 0 local __threads_max = .
-    capture local __openmp_enabled = _csort_openmp_enabled
+    capture local __openmp_enabled = scalar(_csort_openmp_enabled)
     if _rc != 0 local __openmp_enabled = .
 
     * Post r() results
@@ -536,30 +543,6 @@ program define _csort_timing
     }
     _ctools_timing csort, c(`c') ctotal(`t_total') stata(`stata') ///
         wall(`=`now' - `start'') info(`info') threads(`threads') openmp(`openmp')
-end
-
-* Clear Stata's sort marker after the plugin permuted the rows without a
-* final sort: a real change to a marked variable drops the marker, so change
-* observation 1 of the first marked variable and restore it.
-program define _csort_clear_sortedby
-    local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
-    local v : word 1 of `marked'
-    * Stata drops the sort marker when a sort variable changes: change one
-    * value with replace, then put the original back through Mata (no copy
-    * of the variable is needed)
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_sb_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_sb_hold)
-    }
-    else {
-        mata: __ctools_sb_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_sb_hold)
-    }
-    mata: mata drop __ctools_sb_hold
 end
 
 * Variable types, read in one pass: __has_strl is 1 when a variable is strL;
@@ -681,7 +664,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -737,6 +720,84 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
 end
 
 * ctools: the timing breakdown that verbose displays
@@ -847,5 +908,44 @@ program define _ctools_timing_rows
             " sec" as text `"`note'"'
     }
     c_local `total' `sum'
+end
+
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
+    local marked : sortedby
+    if "`marked'" == "" exit
+    local changed = c(changed)
+    local v : word 1 of `marked'
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
+    }
 end
 * ctools-helpers:end

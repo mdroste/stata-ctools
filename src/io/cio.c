@@ -8,13 +8,15 @@ static void cio_release_dataset(void *held) {
   free(held);
 }
 ST_retcode cio_main(const char *args) {
-  char op[24], kind[24];
+  char op[24], kind[24] = "";
   int index = 0;
   if (sscanf(args, "%23s %23s %d", op, kind, &index) < 1)
     return 198;
   if (!strcmp(op, "workbook"))
     return cio_excel_workbook(kind);
   if (!strcmp(op, "blob")) {
+    if (!strcmp(kind, "batch"))
+      return cio_blob_file(&cache);
     int col, row;
     size_t offset;
     if (sscanf(args, "%*s %d %d %zu", &col, &row, &offset) != 3)

@@ -1027,9 +1027,7 @@ if `n_diff' == 0 test_pass "e(sample): matches with if condition"
 else test_fail "e(sample) with if" "`n_diff' observations differ"
 
 * e(sample) with singletons dropped
-* NOTE: Singleton removal order may differ between reghdfe and creghdfe when
-* there are iterative singleton cascades. We compare e(N) and e(num_singletons)
-* rather than the exact observation-level e(sample) mask.
+* One effect, with exactly the first 50 observations singletons.
 clear
 set seed 371
 set obs 2000
@@ -1042,13 +1040,24 @@ gen y = x + rnormal()
 reghdfe y x, absorb(id)
 local reghdfe_N = e(N)
 local reghdfe_singletons = e(num_singletons)
+gen byte ref_sample = e(sample)
 
 creghdfe y x, absorb(id)
 local creghdfe_N = e(N)
 local creghdfe_singletons = e(num_singletons)
 
-if `reghdfe_N' == `creghdfe_N' & `reghdfe_singletons' == `creghdfe_singletons' test_pass "e(sample) with singletons: N=`reghdfe_N' singletons=`reghdfe_singletons'"
+capture program drop _hdfe_singleton_mask
+program define _hdfe_singleton_mask
+    args mask
+    assert `mask' == ref_sample & ref_sample == (_n>50)
+end
+capture _hdfe_singleton_mask e(sample)
+if !_rc & `reghdfe_N' == `creghdfe_N' & `reghdfe_singletons' == `creghdfe_singletons' test_pass "e(sample) with singletons: N=`reghdfe_N' singletons=`reghdfe_singletons'"
 else test_fail "e(sample) with singletons" "N: `reghdfe_N'/`creghdfe_N' singletons: `reghdfe_singletons'/`creghdfe_singletons'"
+gen byte swapped = cond(inlist(_n,1,100), !ref_sample, ref_sample)
+capture _hdfe_singleton_mask swapped
+if _rc == 9 test_pass "singleton check rejects a row swap preserving N"
+else test_fail "singleton check" "missed rows 1 and 100"
 
 * SECTION 38: Singleton count comparison
 * Compare e(num_singletons) between reghdfe and creghdfe.

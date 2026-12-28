@@ -52,6 +52,7 @@ typedef struct
     size_t capacity, rows;
     uint64_t file_start, file_end;
     int columns;
+    int first, stop; /* payload for file columns [first, stop), descriptors for all */
     bool wide;
 } CImportCacheBuilder;
 

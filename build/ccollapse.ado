@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated collapse: make a dataset of summary statistics
 *! original: Stata's collapse (collapse.ado 6.2.2, June 28, 2020)
 *! original: see help ccollapse for details
@@ -43,8 +43,11 @@ program define _ccollapse_impl
     }
     if "`weight'" != "" local wgt `"[`weight'`exp']"'
     local command `"`clist' `if' `in' `wgt'"'
-    if "`compat'" != "" {
-        if "`compat'" != "collapse" error 198
+    * collapse evaluates a weighted qualifier during weight validation and
+    * selection. Match that order for random and running expressions.
+    local stateful = "`weight'" != "" & regexm(`"`macval(if)'"', "(^|[^a-zA-Z0-9_])(r[a-z0-9_]+|sum|uniform)[(]")
+    if "`compat'" != "" | `stateful' {
+        if !inlist("`compat'", "", "collapse") error 198
         * Keep the reference summation order, including weighted percentile ties.
         if "`by'" != "" local by by(`by')
         if "`frame'" != "" local frame frame(`frame')
@@ -322,7 +325,7 @@ program define _ccollapse_impl
     * Once registered here the plugin stays loaded for the Stata session: it
     * then answers for its protocol itself, and the loader's search of the
     * ado-path (most of 0.1 ms) is needed only on first use or after discard.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     capture plugin call ctools_plugin, "version"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -973,7 +976,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1036,7 +1039,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -1046,23 +1049,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

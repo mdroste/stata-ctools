@@ -1372,7 +1372,8 @@ ST_retcode cqreg_full_regression(const char *args)
     if (state->weights != NULL)
         state->q_v = cqreg_compute_quantile_w(state->y, state->weights, N, quantile);
     else
-        state->q_v = cqreg_compute_quantile(state->y, N, quantile);
+        /* The response transform already centered on rank (N-1)/2. */
+        state->q_v = quantile == 0.5 ? 0.0 : cqreg_compute_quantile(state->y, N, quantile);
     if (isnan(state->q_v)) {
         ctools_error_alloc("cqreg");
         cqreg_state_free(state);

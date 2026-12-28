@@ -49,7 +49,7 @@ what each command restores.
   keeps the result.
 - **SPI writes tell Stata nothing.** They change neither `c(changed)` nor the
   sort marker. After writing, call `st_updata(1)`, and clear the marker if the
-  order or a sort variable changed (`_ctools_undo_unsort`).
+  order or a sort variable changed (`_ctools_unsort`).
 
 ## The wrapper
 
@@ -182,8 +182,10 @@ sorting the master. `cmerge` then keeps a copy of the dataset in a frame.
 **cjoinby and crangejoin.** Both read the using data in a frame of their own.
 strL values cannot pass through the plugin: the join carries observation
 numbers, and the wrapper copies the values afterwards into new variables, so
-the master's own strL variables stay intact until the join is complete. Before
-Stata 16, the using data replace the master in memory, inside `preserve`.
+the master's own strL variables stay intact until the join is complete.
+`cjoinby` applies the merge label before dropping any rows. It also guards
+the final sort or destructive strL replacement with `preserve` when those
+steps could discard data outside the plugin's undo copy. Before Stata 16, the using data replace the master in memory, inside `preserve`.
 `_cjoinby_impl` calls `preserve` itself, because `restore, preserve` works only
 in the program that preserved. `$CTOOLS_cjoinby_noframes` and
 `$CTOOLS_cmerge_noframes` set to 1 run the older path on later versions.
@@ -196,7 +198,10 @@ copy does not hold. The wrapper switches these to `snapshot`.
 rows are the only copy. [Reshaping](COMMANDS.md#reshaping) describes the calls
 of `creshape`. If `ctsfill` cannot write the rows back, for example because
 `set obs` finds no memory, it keeps them and asks the user to free memory and
-type `ctsfill, restore` before any other ctools command.
+type `ctsfill, restore` before any other ctools command. The retry checks
+the frame, a temporary dataset characteristic, the empty row count and the
+ordered variable names and storage types before writing. A rejected retry
+keeps the staged observations.
 
 ## Building the result elsewhere
 

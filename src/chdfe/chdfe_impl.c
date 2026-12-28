@@ -680,14 +680,20 @@ ST_retcode chdfe_main(const char *args)
                 if (!keep || keep[i])
                     codes[q++] = fd.data.vars[source].data.dbl[i];
             int ng;
-            if (remap_values_sorted(codes, n, clusters, &ng))
+            if (ctools_numeric_to_cluster_ids(codes, n, clusters, &ng))
             {
                 rc = 920;
                 break;
             }
             for (int i = 0; i < n; i++)
             {
-                rc = (_stata_)->safestore(source + 1, obs[i], clusters[i]);
+                /* keepids exposes dense, one-based ranks after selection. */
+                if (clusters[i] < 0)
+                {
+                    rc = 920;
+                    break;
+                }
+                rc = (_stata_)->safestore(source + 1, obs[i], clusters[i] + 1);
                 if (rc)
                     break;
             }

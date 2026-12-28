@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cbinscatter##syntax"}{...}
 {viewerjumpto "Description" "cbinscatter##description"}{...}
 {viewerjumpto "Options" "cbinscatter##options"}{...}
@@ -425,8 +425,16 @@ and the {opt genxq()} variable.
 {phang}
 {opt reportreg} displays the regressions behind the fit lines, as
 {cmd:binscatter} does, on the same sample as the bins. With one {it:yvar}, it
-stores their coefficients in {cmd:e(reportreg_b)}. All weight types are allowed; with
-{opt iweight}s, absorbed effects enter these regressions as indicators.
+stores their coefficients in {cmd:e(reportreg_b)}. The regressions use the
+centered, scaled x of the plotted curve. The report transforms coefficients
+and standard errors back to powers of x. All weight types are allowed.
+With {opt iweight}s, absorbed effects enter these regressions as indicators.
+
+{pmore}
+Each indicator level has one column across groups and {opt rd()} intervals.
+A reference level has coefficient zero. A level absent from a group has
+a missing coefficient. If an absorbed variable cannot serve as a Stata
+factor variable, levels use ascending ranks from 1 over the estimation sample.
 
 {phang}
 {opt verbose} displays a timing breakdown after the results.

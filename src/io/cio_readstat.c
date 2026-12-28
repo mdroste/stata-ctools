@@ -353,7 +353,6 @@ int cio_select_finish(cio_dataset *d)
         {
             free(c->strings);
             free(c->numbers);
-            free(c->lengths);
             continue;
         }
         if (kept != j)
@@ -446,7 +445,6 @@ int cio_value_cb(int row, readstat_variable_t *v, readstat_value_t value, void *
         memcpy(p, s, len + 1);
         free(c->strings[row]);
         c->strings[row] = p;
-        c->lengths[row] = len;
         if ((int)len > c->width)
             c->width = (int)len;
     }
@@ -495,7 +493,6 @@ static int cio_take_value(int row, readstat_variable_t *v, readstat_value_t valu
         if (!c->arena)
             free(c->strings[i]);
         c->strings[i] = p;
-        c->lengths[i] = len;
         if ((int)len > t->width[j])
             t->width[j] = (int)len;
     }
@@ -659,22 +656,19 @@ static int cio_take_rows(const readstat_ctools_rows_t *rows, void *ctx)
             if (c->is_string)
             {
                 c->strings = cio_realloc(NULL, count, sizeof(char *));
-                c->lengths = cio_realloc(NULL, count, sizeof(size_t));
                 c->arena = 1;
             }
             if (!c->is_string || c->format_numbers)
                 c->numbers = cio_realloc(NULL, count, sizeof(double));
-            if ((c->is_string && (!c->strings || !c->lengths)) ||
+            if ((c->is_string && !c->strings) ||
                 ((!c->is_string || c->format_numbers) && !c->numbers))
             {
                 /* nothing was filled: drop the columns' arrays */
                 for (int k = 0; k <= j; k++)
                 {
                     free(d->cols[k].strings);
-                    free(d->cols[k].lengths);
                     free(d->cols[k].numbers);
                     d->cols[k].strings = NULL;
-                    d->cols[k].lengths = NULL;
                     d->cols[k].numbers = NULL;
                     d->cols[k].arena = 0;
                 }
@@ -730,10 +724,7 @@ static int cio_take_rows(const readstat_ctools_rows_t *rows, void *ctx)
                     if (c->skip)
                         continue;
                     for (size_t i = i0; c->is_string && i < i1; i++)
-                    {
                         c->strings[i] = NULL;
-                        c->lengths[i] = 0;
-                    }
                     for (size_t i = i0; c->numbers && i < i1; i++)
                         c->numbers[i] = SV_missval;
                 }
@@ -1007,6 +998,12 @@ static int cio_scan_once(cio_dataset *dataset, const char *kind, int fast)
     if (!strcmp(kind, "dbase") || !strcmp(kind, "xls") || !strcmp(kind, "xlsx") ||
         !strcmp(kind, "shp"))
     {
+        if (!strcmp(kind, "xls") || !strcmp(kind, "xlsx"))
+        {
+            char defer[8];
+            cio_local_text("__cio_defernums", defer, sizeof(defer));
+            dataset->defer_excel_text = !strcmp(defer, "1");
+        }
         int rc = !strcmp(kind, "xlsx")  ? cio_scan_xlsx(dataset, path)
                  : !strcmp(kind, "xls") ? cio_scan_xls(dataset, path)
                  : !strcmp(kind, "shp") ? cio_scan_shp(dataset, path)

@@ -25,7 +25,10 @@ end
 tempfile page
 local folder : environment CTOOLS_TEST_PLUGIN_DIR
 if "`folder'" == "" local folder build
-local pages : dir "`folder'" files "*.sthlp"
+local pages : dir "build" files "*.sthlp"
+local supplied : dir "`folder'" files "*.sthlp"
+if !`: word count `supplied'' local folder build
+else local pages : list pages | supplied
 local linesize = c(linesize)
 set linesize 100
 foreach file of local pages {

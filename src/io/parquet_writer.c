@@ -109,9 +109,22 @@ static inline int32_t date_value(double x)
     return (int32_t)(floor(x) - PQW_DAYS_1970);
 }
 
-static inline int64_t ts_value(double x)
+/* Round in Stata milliseconds before moving the epoch. A small range
+ * above INT64_MAX is representable after the offset. Those doubles are
+ * already integers, so subtract in unsigned arithmetic before narrowing. */
+static inline int ts_value(double x, int64_t *out)
 {
-    return (int64_t)llround(x) - (int64_t)PQW_MS_1970;
+    if (!(x >= -0x1p63 && x < 0x1p64)) return 0;
+    if (x >= 0x1p63) {
+        uint64_t unix_ms = (uint64_t)x - (uint64_t)PQW_MS_1970;
+        if (unix_ms > INT64_MAX) return 0;
+        *out = (int64_t)unix_ms;
+    } else {
+        int64_t ms = llround(x);
+        if (ms < INT64_MIN + (int64_t)PQW_MS_1970) return 0;
+        *out = ms - (int64_t)PQW_MS_1970;
+    }
+    return 1;
 }
 
 static double now(void)
@@ -792,7 +805,8 @@ static void numeric_payload(page_task *t, scratch *s)
         for (size_t i = 0; i < n; i++)
             if (s->valid[i])
             {
-                int64_t v = ts_value(x[t->r0 + i]);
+                int64_t v = 0;
+                (void)ts_value(x[t->r0 + i], &v); /* checked by rows_ok */
                 memcpy(out + o, &v, 8);
                 o += 8;
             }
@@ -988,7 +1002,8 @@ static void stat_bytes(pqw_kind k, double v, int is_max, uint8_t *out, uint32_t 
     }
     case PQW_TIMESTAMP:
     {
-        int64_t x = ts_value(v);
+        int64_t x = 0;
+        (void)ts_value(v, &x); /* checked by rows_ok */
         memcpy(out, &x, 8);
         *len = 8;
         break;
@@ -1306,7 +1321,7 @@ static inline int text_ok(const char *s, size_t n)
 }
 
 /* Whether rows r0..r1-1 of a column can be written: text must be UTF-8,
- * dates within Parquet's int32 days */
+ * dates within Parquet's int32 days and timestamps within int64 ms. */
 static int rows_ok(pqw_kind kind, const pqw_column_data *c, size_t r0, size_t r1)
 {
     if (kind == PQW_STRING)
@@ -1319,6 +1334,13 @@ static int rows_ok(pqw_kind kind, const pqw_column_data *c, size_t r0, size_t r1
                 return 0;
         }
     }
+    else if (kind == PQW_TIMESTAMP)
+        for (size_t i = r0; i < r1; i++)
+        {
+            int64_t value;
+            if (c->dbl[i] < PQW_MISSING && !ts_value(c->dbl[i], &value))
+                return 0;
+        }
     else if (kind == PQW_DATE)
         for (size_t i = r0; i < r1; i++)
         {
@@ -1342,7 +1364,7 @@ static int refused_column(const pqw_writer *w, int first, int count, const pqw_c
         for (size_t u = 0; u < units; u++)
         {
             pqw_kind kind = w->kinds[first + j];
-            if (j >= bad || (kind != PQW_STRING && kind != PQW_DATE))
+            if (j >= bad || (kind != PQW_STRING && kind != PQW_DATE && kind != PQW_TIMESTAMP))
                 continue;
             if (!rows_ok(kind, &cols[j], u * step, (u + 1) * step < n ? (u + 1) * step : n))
                 bad = j;

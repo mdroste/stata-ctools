@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! csum: short name for csummarize
 program define csum, byable(onecall)
     local caller = _caller()

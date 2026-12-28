@@ -13,7 +13,7 @@
 #include "ctools_arena.h"
 /* Validated selection plan. indices are 1-based plugin columns; obs_map holds
  * 1-based Stata rows. owned_* are temporary plan storage. The receiving filtered
- * dataset takes ownership of obs_map before allocation/transfer begins. Widths
+ * dataset takes ownership of obs_map unless supplied by a stream batch. Widths
  * remain hints, never unchecked bounds. Scheduler gates stay with hot kernels. */
 typedef struct
 {
@@ -25,6 +25,12 @@ typedef struct
     size_t n_range, nobs;
     int was_filtered;
 } ctools_load_plan;
+
+typedef struct
+{
+    perm_idx_t *map;
+    size_t first, count;
+} ctools_io_batch;
 /* Numeric reads use the unchecked SPI accessor: every public entry point
  * validates variable indices and observation ranges before its loops, so the
  * per-cell bounds checks were redundant (measured 1.10-1.23x on loads).
@@ -165,7 +171,7 @@ int ctools_io_execute_io_parallel(ctools_var_io_args *args, size_t nvars, io_thr
 void *ctools_io_load_chunk_thread(void *arg);
 size_t ctools_io_chunks_per_column(size_t nvars, size_t nobs, size_t min_chunk_rows);
 int ctools_io_try_chunked_load(stata_data *data, int *var_indices, size_t nvars,
-                               const perm_idx_t *obs_map, size_t nobs, int was_filtered,
+                               const perm_idx_t *obs_map, size_t nobs, size_t first,
                                stata_retcode *rc_out);
 int ctools_io_store_single_variable(stata_variable *var, int var_idx, size_t obs1, size_t nobs,
                                     const perm_idx_t *order);
@@ -184,7 +190,7 @@ stata_retcode ctools_io_build_obs_map(size_t obs_start, size_t obs_end, int flag
                                       perm_idx_t **obs_map_out, size_t *n_filtered_out,
                                       size_t *n_range_out, int *was_filtered_out);
 int ctools_io_load_row_parallel(stata_variable *var, int var_idx, perm_idx_t *obs_map,
-                                size_t n_filtered, int str_width);
+                                size_t first, size_t n_filtered, int str_width);
 void ctools_filtered_data_init(ctools_filtered_data *fd);
 void ctools_filtered_data_free(ctools_filtered_data *fd);
 int ctools_io_probe_for_identity(ST_int obs1, ST_int obs2, size_t n_range);
@@ -193,7 +199,7 @@ int ctools_io_load_filtered_variable(stata_variable *var, int var_idx, perm_idx_
 void *ctools_io_load_filtered_variable_thread(void *arg);
 /* fill: a numeric variable to set to 1 on every loaded row, or 0 */
 int ctools_io_load_tiled_variables(stata_data *data, int *indices, const perm_idx_t *map,
-                                   const int *widths, ST_int fill);
+                                   size_t first, const int *widths, ST_int fill);
 stata_retcode ctools_data_select(ctools_filtered_data *result, size_t obs_start, size_t obs_end,
                                  int flags);
 stata_retcode ctools_data_load_ex(ctools_filtered_data *result, int *var_indices, size_t nvars,
@@ -212,5 +218,5 @@ stata_retcode ctools_store_filtered_str(char **strings, size_t n_filtered, int v
                                         perm_idx_t *obs_map);
 stata_retcode ctools_io_plan_load(ctools_load_plan *plan, int *var_indices, size_t nvars,
                                   size_t obs_start, size_t obs_end, int flags,
-                                  const int *str_widths);
+                                  const int *str_widths, const ctools_io_batch *batch);
 #endif

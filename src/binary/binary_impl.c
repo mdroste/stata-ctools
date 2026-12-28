@@ -219,7 +219,7 @@ static ST_retcode bin_read_input(bin_input *in, int link)
         !(in->wtype == BIN_W_NONE || in->wtype == BIN_W_FW || in->wtype == BIN_W_PW ||
           in->wtype == BIN_W_IW) ||
         in->vce < 0 || in->vce > 3 || (in->vce == BIN_VCE_CLUSTER) != in->cluster ||
-        in->nr.maxiter < 0 || in->screen < 0 || in->screen > 1)
+        in->nr.maxiter < 0 || in->screen < 0 || in->screen > 2)
     {
         ctools_error("cbinary", "invalid settings");
         return 198;
@@ -327,8 +327,10 @@ static ST_retcode bin_load(bin_job *j, int link)
         return 920;
     for (ST_int c = 0; c < nload; c++)
         j->var_idx[c] = c + 1;
+    int selection = in->screen == 2 ? CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_FILL_MARKER
+                                    : CTOOLS_LOAD_MARKER;
     stata_retcode lrc = ctools_data_load(&j->fd, j->var_idx, (size_t)nload, 0, 0,
-                                         CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_MARKER);
+                                         CTOOLS_LOAD_NO_SORT_ORDER | selection);
     if (lrc != STATA_OK)
         return ctools_stata_rc(lrc);
     if (j->fd.data.nobs == 0)
@@ -424,7 +426,7 @@ static ST_retcode bin_load(bin_job *j, int link)
         if (abort)
         {
             free(active);
-            j->status = BIN_ST_SEPARATE;
+            j->status = abort == 2 ? BIN_ST_FALLBACK : BIN_ST_SEPARATE;
             return 0;
         }
         ST_int kept = 0;

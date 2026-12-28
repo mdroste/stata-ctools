@@ -17,6 +17,8 @@ set more off
 * Add build directory with ctools to adopath
 capture adopath ++ "build"
 capture adopath ++ "../build"
+local candidate : environment CTOOLS_TEST_PLUGIN_DIR
+if `"`candidate'"' != "" adopath ++ `"`candidate'"'
 
 
 * Create timestamped log
@@ -860,6 +862,14 @@ else {
 }
 noi di as text "{hline 70}"
 
+* Reuse the checked README comparisons for commands outside the dataset
+* above, including cregress (creg), csummarize and the other estimators.
+* Keep the smaller fuzzy-linkage datasets in cfuzzyjoin.do.
+local extra "append joinby rangejoin reshape_wide reshape_long collapse_mean statsby egen_mean"
+local extra "`extra' cgenerate replace tsfill csummarize distinct ineqdeco ineqdec0 ipolate cipolate split"
+local extra "`extra' geonear geodist cregress logit probit hdfe csql"
+noi do benchmarks/readme_benchmarks.do sizes(1000000) pairs(`extra') output(temp/speed_`datetime')
+
 noi di as text _n "Benchmark completed: `c(current_date)' `c(current_time)'"
 log close speed
 noi di as text "Log saved to: `logfile'"
@@ -876,6 +886,9 @@ if "`__workload'" == "speed_synthetic" {
 
 timer clear
 clear all
+adopath ++ "build"
+local candidate : environment CTOOLS_TEST_PLUGIN_DIR
+if `"`candidate'"' != "" adopath ++ `"`candidate'"'
 
 sysuse auto
 csort price
@@ -905,28 +918,29 @@ forval i=1/4 {
 gen string1 = char(runiformint(65,90)) +  string(runiformint(0,9)) + char(runiformint(65,90)) + char(runiformint(65,90)) + string(runiformint(0,9)) + char(runiformint(65,90))
 gen string2 = char(runiformint(65,90)) +  string(runiformint(0,9)) + char(runiformint(65,90)) + char(runiformint(65,90)) + string(runiformint(0,9)) + char(runiformint(65,90))
 gen y = 1 + float1 + 2*float2 + 3*float3 + sin(int1) + cos(int2) + rnormal()
-save temp, replace
+tempfile main big small
+save `main'
 
 * Auxiliary dataset for merging on big ints
 clear
 set obs `G2'
 gen bigint1 = _n
 gen z1 = rnormal()
-save temp2, replace
+save `big'
 
 * Auxiliary dataset for merging on small ints
 clear
 set obs `G1'
 gen int1 = _n
 gen z2 = rnormal()
-save temp3, replace
+save `small'
 
 
 *-------------------------------------------------------------------------------
 * Sort benchmarks
 *-------------------------------------------------------------------------------
 
-use temp, clear
+use `main', clear
 
 * Sort on float
 timer on 1
@@ -1006,13 +1020,13 @@ timer off 16
 *-------------------------------------------------------------------------------
 
 * m:1 big int merge
-use temp, clear
+use `main', clear
 timer on 17
-merge m:1 bigint1 using temp2
+merge m:1 bigint1 using `big'
 timer off 17
-use temp, clear
+use `main', clear
 timer on 18
-cmerge m:1 bigint1 using temp2
+cmerge m:1 bigint1 using `big'
 timer off 18
 
 timer list

@@ -212,7 +212,7 @@ def readme_summary_main(argv=None):
 profile_PAIRS = (
     "export", "export_excel", "export_spss", "export_sasxport8", "export_dbase", "export_pq",
     "import", "import_excel", "import_spss", "import_sas", "import_sasxport8", "import_dbase",
-    "import_parquet", "import_pq", "sort", "sort_str", "merge",
+    "import_parquet", "import_pq", "sql_count", "sort", "sort_str", "merge",
     "merge_11", "join", "joinby", "append", "append_many", "append_wide", "append_str",
     "reshape_wide", "reshape_long",
     "greshape_wide", "greshape_long", "fastreshape_wide", "fastreshape_long", "collapse_mean", "collapse_stats",
@@ -244,7 +244,7 @@ profile_PAIRS = (
 def profile_stata_name(pair):
     """The Stata command of a pair, as the README chart labels it."""
     special = {"winsor": "gstats winsor", "export_pq": "pq save", "import_pq": "pq use",
-               "summarize_detail": "summarize, detail"}
+               "summarize_detail": "summarize, detail", "sql_count": "collapse (count)"}
     return special.get(pair, pair.split("_")[0])
 
 
@@ -273,6 +273,11 @@ def profile_ctools_name(pair):
 # share a label, and the chart's bar for that label spans all of them.
 profile_COMMANDS = {pair: profile_stata_name(pair) for pair in profile_PAIRS}
 profile_CTOOLS = {pair: profile_ctools_name(pair) for pair in profile_PAIRS}
+profile_ALIASES = {
+    "cregress": ("creg",),
+    "csummarize": ("csu", "csum", "csumm"),
+    "cgenerate": ("cgen",),
+}
 profile_SIZES = (1_000_000, 10_000_000, 25_000_000)
 # Pairs not run above these sizes (profiles.do and readme_benchmarks.do hold the
 # same limits): the slowest Stata commands, the extra file formats, and Excel,
@@ -340,7 +345,14 @@ def profile_summarize(path, sizes, pairs=None):
     }
     if rows.keys() != expected:
         raise ValueError(f"unexpected/missing timings: {rows.keys() ^ expected}")
-    output = [
+    output = []
+    for name, aliases in profile_ALIASES.items():
+        if any(profile_CTOOLS[pair].split(",")[0] == name for pair in commands):
+            short = ", ".join(f"`{alias}`" for alias in aliases)
+            output.append(f"- `{name}` also runs as {short}.")
+    if output:
+        output.append("")
+    output += [
         "| Stata command | ctools command | Case | Observations | Stata (s) | ctools (s) | Speedup |",
         "|---|---|---|---:|---:|---:|---:|",
     ]
@@ -384,7 +396,10 @@ profile_CHART_FILE = profile_PUBLISHED / "speedups.svg"
 # The README chart: groups of ctools commands, each with the commands it was
 # timed against (as profile_COMMANDS names them, or as other_workloads.csv does).
 profile_CHART = [
-    ("Data I/O", [("cimport", ["import", "pq use"]), ("cexport", ["export", "pq save"])]),
+    ("Data I/O and SQL", [
+        ("cimport", ["import", "pq use"]), ("cexport", ["export", "pq save"]),
+        ("csql", ["collapse (count)"]),
+    ]),
     (
         "Data management",
         [
@@ -505,7 +520,7 @@ def profile_chart_svg(speedups):
     a light page. Each ctools command is named once, beside its block of bars (one
     per command it was timed against); blocks are spaced apart.
     """
-    width, name_x, ref_x, left, right = 760, 8, 196, 206, 640
+    width, name_x, ref_x, left, right = 760, 8, 228, 238, 640
     bar_gap, block_gap, group_gap, top, bottom = 17, 9, 30, 44, 34
     # Keep ratios below parity on the left of the 1× gridline.
     lo = min([1.0] + [low for low, _, _ in speedups.values()])
@@ -550,6 +565,9 @@ def profile_chart_svg(speedups):
                 y += bar_gap
             middle = (block_top + y) / 2
             body.append(f'<text class="name" x="{name_x}" y="{middle + 4.3:.1f}">{name}</text>')
+            if name in profile_ALIASES:
+                alias = profile_ALIASES[name][0]
+                body.append(f'<text class="alias" x="{name_x + 8 * len(name) + 5}" y="{middle + 4.3:.1f}">({alias})</text>')
             y += block_gap
     height = y - block_gap + bottom
     grid = []
@@ -566,7 +584,7 @@ def profile_chart_svg(speedups):
         ".name{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:13px;"
         "font-weight:600;fill:#4493f8}"
         ".group{font-size:11px;font-weight:700;letter-spacing:.08em}"
-        ".ref{font-size:11.5px}.value{font-size:11px;font-weight:600}.axis{font-size:11px}"
+        ".alias{font-size:11px}.ref{font-size:11.5px}.value{font-size:11px;font-weight:600}.axis{font-size:11px}"
         ".bar{fill:#2ea043}"
         ".grid{stroke:#8b949e;stroke-opacity:.35}.minor{stroke:#8b949e;stroke-opacity:.14}"
         ".title{font-size:12.5px}"
@@ -590,6 +608,36 @@ def profile_write_chart(timings=None, out=None):
     return out
 
 
+def profile_fuzzy_results():
+    """Include the separate small-sample comparisons in the published speedup table."""
+    manifest = profile_PUBLISHED / "manifest.json"
+    if not manifest.exists():
+        return ""
+    fuzzy = json.loads(manifest.read_text(encoding="utf-8")).get("fuzzy_join")
+    if not fuzzy:
+        return ""
+    seconds = {
+        (row["task"], row["observations"], row["method"]): row["seconds"]
+        for row in fuzzy["seconds"]
+    }
+    lines = [
+        "", "## Fuzzy joins", "",
+        "Observations are per dataset. See [timing details](../../commands/cfuzzyjoin.md#performance).",
+        "",
+        "| Stata command | ctools command | Observations | Stata (s) | ctools (s) | Speedup |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for task, ref in (("link", "reclink"), ("match", "matchit"), ("group", "strgroup")):
+        for n in fuzzy["observations"]:
+            original, candidate = (seconds[task, n, method] for method in ("ref", "c"))
+            elapsed = f"{candidate:.3f}" if candidate else "< 0.001"
+            ratio = f"{original / candidate:,.2f}×" if candidate else f"> {original * 1000:,.0f}×"
+            lines.append(
+                f"| `{ref}` | `cfuzzyjoin {task}` | {n:,} | {original:.3f} | {elapsed} | {ratio} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
 def profile_publish(directory, pairs):
     """Replace the selected pairs in the published timings; rewrite results.md and the chart."""
     published = profile_PUBLISHED / "timings.csv"
@@ -609,6 +657,12 @@ def profile_publish(directory, pairs):
     published.write_text(header + "\n".join(lines) + "\n", newline="\n")
     present = [pair for pair in profile_COMMANDS if any(line.split(",")[0] == pair for line in lines)]
     details, _ = profile_summarize(published, profile_SIZES, present)
+    details = (
+        "# Timings and speedups\n\n"
+        "Speedup is the reference time divided by the ctools time. "
+        "See the [workloads](../../performance/README.md) and [run settings](manifest.json).\n\n"
+        + details + profile_fuzzy_results()
+    )
     (profile_PUBLISHED / "results.md").write_text(details, encoding="utf-8", newline="\n")
     return profile_write_chart(published)
 
@@ -619,8 +673,14 @@ def profile_select(names):
     Stata command as the chart labels it (all its cases) or one pair.
     """
     charted = {command: refs for _, commands in profile_CHART for command, refs in commands}
+    for command, aliases in profile_ALIASES.items():
+        for alias in aliases:
+            charted[alias] = charted[command]
     selected, unknown, separate = set(), [], []
     for name in names:
+        if name == "all":
+            selected.update(profile_PAIRS)
+            continue
         labels = charted.get(name, [name])
         found = {pair for pair, label in profile_COMMANDS.items() if label in labels}
         if not found and name in profile_COMMANDS:
@@ -748,7 +808,7 @@ def profile_record(pairs, passes, plugin, revision=None):
 def profile_refresh_main(argv=None):
     """Time some comparisons again and update only their entries in the published results and chart."""
     parser = argparse.ArgumentParser(prog="bench.py refresh-profile", description=profile_refresh_main.__doc__)
-    parser.add_argument("names", nargs="+", help="ctools commands, Stata commands or pairs")
+    parser.add_argument("names", nargs="+", help="ctools commands, Stata commands, pairs or all profile cases (all)")
     parser.add_argument("--passes", type=int, default=2, help="sessions per size; the smallest time is kept")
     parser.add_argument("--build", type=Path, help="folder with the plugin and ado files to measure (default: build/)")
     parser.add_argument("--processors", type=int, default=4, help="Stata/MP processors")

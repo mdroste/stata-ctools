@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's merge (merge.ado 3.2.13, September 12, 2023)
 *! original: see help cmerge for details
 
@@ -530,8 +530,20 @@ program define cmerge, rclass
         global CTOOLS_cmerge_snapframe `snapframe'
         if `esample' _estimates hold `eshold', restore varname(`esvar')
         if "`mode'" == "snapshot" preserve
+        * The last committed merge's diagnostics are public to the path
+        * checks and benchmarks. Replace them on commit, but restore them
+        * if the merge rolls back. The duplicate-key flag is scratch only.
+        tempname nonunique
+        capture scalar `nonunique' = scalar(_cmerge_nonunique)
+        local hadnonunique = !_rc
+        local previous : all scalars "_cmerge_*"
+        _ctools_protect cmerge
         capture noisily break _cmerge_impl `0'
         local rc = _rc
+        if !`rc' | (`rc' == 9 & "$CTOOLS_cmerge_assert_failed" == "1") {
+            if "`__ct_saved'" != "" mata: mata drop `__ct_saved'
+            if `hadnonunique' scalar _cmerge_nonunique = scalar(`nonunique')
+        }
         global CTOOLS_cmerge_caller
         if "`caller_frame'" != "" frame change `caller_frame'
         * Like merge, a failed assert() leaves the merged result in memory
@@ -540,6 +552,9 @@ program define cmerge, rclass
             _cmerge_commit
             if "`mode'" == "snapshot" restore, not
             if `esample' _cmerge_esample `eshold' `esvar'
+            * The failed assertion retains the merged data, including any
+            * direct plugin updates that Stata did not see.
+            mata: st_updata(1)
             exit 9
         }
         global CTOOLS_cmerge_assert_failed
@@ -548,6 +563,10 @@ program define cmerge, rclass
             capture mata: rmexternal("_cmerge_M"); rmexternal("_cmerge_tpl_meta")
             if "`mode'" == "snapshot" restore
             if `esample' _cmerge_esample `eshold' `esvar'
+            local current : all scalars "_cmerge_*"
+            local created : list current - previous
+            if "`created'" != "" capture scalar drop `created'
+            if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
             exit `rc'
         }
         local __n2 = r(N_2)
@@ -687,7 +706,7 @@ program define _cmerge_rollback
         local sortedby $CTOOLS_cmu_sortedby
         if "`: sortedby'" != "`sortedby'" {
             if "`sortedby'" != "" sort `sortedby', stable
-            else _cmerge_clear_sortedby
+            else _ctools_unsort
         }
         mata: st_updata($CTOOLS_cmu_changed)
     }
@@ -1779,6 +1798,7 @@ program define _cmerge_impl, rclass
         }
         mata: _cmerge_strw()
         capture scalar drop _cmerge_nonunique
+        if `__do_timing' quietly _ctools_clock __ct_stream
         capture noisily plugin call ctools_plugin *, "cmerge `threads_code' `__cm_args'"
         local plugin_rc = _rc
         if `plugin_rc' {
@@ -1798,14 +1818,28 @@ program define _cmerge_impl, rclass
         local __cm_streamed = scalar(_cmerge_streamed)
         local __cm_n2 0
         if `__cm_streamed' local __cm_n2 = scalar(_cmerge_N_2)
+        if `__do_timing' & `__cm_streamed' {
+            quietly _ctools_clock __ct_now
+            local __ct_elapsed94 = `__ct_now' - `__ct_stream'
+        }
         if `__cm_n2' > 0 {
             * the using-only observations: all of them when assert() may leave
             * the merge in memory, none when keep() drops them
             if "`keep'" == "" | `: list posof "2" in keep_codes' | "`assert'" != "" {
                 quietly set obs `=`master_nobs' + `__cm_n2''
+                if `__do_timing' quietly _ctools_clock __ct_tail
                 plugin call ctools_plugin *, "cmerge `threads_code' tail"
+                if `__do_timing' {
+                    quietly _ctools_clock __ct_now
+                    local __ct_elapsed94 = `__ct_elapsed94' + (`__ct_now' - `__ct_tail')
+                }
             }
             else scalar _cmerge_N = `master_nobs'
+        }
+        if `__do_timing' & `__cm_streamed' {
+            * Charge set obs and schema work to Stata, both calls to phase 2.
+            quietly _ctools_clock __ct_start95
+            local __ct_elapsed93 = `__ct_start95' - `__ct_start93' - `__ct_elapsed94'
         }
         if `__cm_streamed' scalar _cmerge_same_order = _N == `master_nobs'
         local __keep_left = `__cm_streamed' & "`keep'" != "" & "`assert'" != "" & _N > `master_nobs'
@@ -2124,12 +2158,12 @@ program define _cmerge_impl, rclass
     * An assertion failure keeps the merged values, including replacements of
     * sort variables. Make their metadata safe before that early commit.
     if "`assert'" != "" {
-        if !`same_order' nobreak _cmerge_clear_sortedby
+        if !`same_order' nobreak _ctools_unsort
         capture noisily _cmerge_assert "`assert_codes'" `merge_master' `merge_using' ///
             `merge_matched' `merge_updated' `merge_conflict'
         if _rc {
             local rc = _rc
-            if `__cm_mata' nobreak _cmerge_clear_sortedby
+            if `__cm_mata' nobreak _ctools_unsort
             exit `rc'
         }
     }
@@ -2179,7 +2213,7 @@ program define _cmerge_impl, rclass
         else sort `keyvars'
     }
     else if !`same_order' | "`: sortedby'" != "" {
-        nobreak _cmerge_clear_sortedby
+        nobreak _ctools_unsort
     }
 
     * End the post-plugin timer (the wall clock runs on to the breakdown)
@@ -2624,36 +2658,6 @@ program define _cmerge_table
     di as txt _col(5) "{hline 41}"
 end
 
-* Private helper for cmerge.
-program define _cmerge_clear_sortedby
-    local marked : sortedby
-    if "`marked'" == "" exit
-    * (without observations: one more, whose sort variable changes, then none)
-    if _N == 0 {
-        quietly set obs 1
-        _cmerge_clear_sortedby
-        quietly drop in 1
-        exit
-    }
-    local v : word 1 of `marked'
-    * Stata drops the sort marker when a sort variable changes: change one
-    * value with replace, then put the original back through Mata (no copy
-    * of the variable is needed)
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_sb_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_sb_hold)
-    }
-    else {
-        mata: __ctools_sb_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_sb_hold)
-    }
-    mata: mata drop __ctools_sb_hold
-end
-
-
 capture mata: mata drop _cmerge_labels_define()
 capture mata: mata drop _cmerge_labels_write()
 capture mata: mata drop _cmerge_labels_read()
@@ -2790,7 +2794,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -2848,12 +2852,90 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
+end
+
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
 * 
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -2863,23 +2945,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 
@@ -2991,6 +3078,45 @@ program define _ctools_timing_rows
             " sec" as text `"`note'"'
     }
     c_local `total' `sum'
+end
+
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
+    local marked : sortedby
+    if "`marked'" == "" exit
+    local changed = c(changed)
+    local v : word 1 of `marked'
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
+    }
 end
 
 * _ctools_use — load key and keepusing() variables of a file, each named once

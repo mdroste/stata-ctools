@@ -781,6 +781,14 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
       free(id);
       goto done;
     }
+    if (named && rid[0]) {
+      rc = 9901;
+      snprintf(ctx->error_message, sizeof(ctx->error_message),
+               "ambiguous worksheet name %.150s\n", ctx->sheet_name);
+      free(name);
+      free(id);
+      goto done;
+    }
     if (name && (named || (!ctx->sheet_specified && first))) {
       char *r = xedit_rel_id(&node);
       if (!r) {
@@ -860,7 +868,7 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
       snprintf(rid, sizeof(rid), "ctoolsSheet%u", relation++);
     } while (strstr(rels, rid));
     char escaped[MAX_SHEET_NAME * 7 + 1], child[2048];
-    xlsx_escape_xml(ctx->sheet_name, escaped, sizeof(escaped));
+    xlsx_xml_text(ctx->sheet_name, escaped, sizeof(escaped), false);
     snprintf(
         child, sizeof(child),
         "<sheet "

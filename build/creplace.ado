@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! Exploratory accelerator; unrecognized expressions run native replace.
 *! original: Stata's replace (built in)
 *! original: see help creplace for details
@@ -39,7 +39,7 @@ program define creplace, byable(onecall)
     * One plugin call splits the statement, lists its names and literals and
     * identifies the plugin; it reads local 0.
     local __cr_ok
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     capture plugin call ctools_plugin, "creplace scan"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -226,7 +226,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

@@ -82,5 +82,26 @@ foreach command in "cegen double z = mean(x) COND, by(g)" "cegen z = rank(x) CON
     else test_pass `"`command'"'
 }
 global CTOOLS_mark
+* Re-expanding a dollar sign silently changes the selected observations.
+foreach n in 99999 100000 {
+    clear
+    quietly set obs `n'
+    gen str24 tag = cond(mod(_n,2),char(36)+"ct_marker_literal","other")
+    gen strL longtag = tag
+    foreach var in tag longtag {
+        foreach defined in 0 1 {
+            global ct_marker_literal
+            if `defined' global ct_marker_literal other
+            capture noisily {
+                _ctools_mark selected if `var'=="\$ct_marker_literal"
+                assert selected == mod(_n,2)
+            }
+            if _rc test_fail "literal `var' at `n' defined=`defined'" "r(`=_rc')"
+            else test_pass "literal `var' at `n' defined=`defined'"
+            capture drop selected
+        }
+    }
+}
+global ct_marker_literal
 print_summary "if conditions marked in C"
 global CTOOLS_TEST_COMPLETE "checks"

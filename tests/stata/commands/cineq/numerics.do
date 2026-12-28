@@ -27,6 +27,28 @@ capture noisily {
 }
 if _rc test_fail "near-equal incomes" "r(`=_rc')"
 else test_pass "near-equal incomes"
+capture noisily {
+    replace income = 1+cond(_n==1,-.0007,.0007)
+    cineq income, stats(ge1 ge(1.00000000000001) ge(.99999999999999)) noprint
+    matrix ge = r(stats)
+    forvalues j=1/3 {
+        assert ge[1,`j']>0 & abs(ge[1,`j']-2.45000020008337e-7)<1e-16
+    }
+}
+if _rc test_fail "generalized entropy continuous near one" "r(`=_rc')"
+else test_pass "generalized entropy continuous near one"
+capture noisily {
+    gen double wt = cond(_n==1,9999,1)
+    foreach units in 1e-50 1 1e50 {
+        replace income = _n*`units'
+        cineq income [aw=wt], stats(sgini50 sgini80 sgini100) noprint
+        foreach nu in 50 80 100 {
+            assert abs(r(sgini`nu') - (1-(1+.0001^`nu')/1.0001))<1e-14
+        }
+    }
+}
+if _rc test_fail "S-Gini on unequal population shares" "r(`=_rc')"
+else test_pass "S-Gini on unequal population shares"
 * Source validity must not depend on the units, including float rounding.
 drop income
 foreach units in 1e-100 1e-8 1 1e100 {

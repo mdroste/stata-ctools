@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's probit (probit.ado 11.3.1, June 25, 2020)
 *! original: see help cprobit for details
 
@@ -69,6 +69,7 @@ program define _ctools_binary, eclass
     * set by _cbinary_fit), no placeholders or partial results in e(). Break
     * is recognized only inside _cbinary_fit.
     local __cbinary_posting
+    _ctools_protect cbinary
     nobreak {
         capture noisily break _cbinary_fit `0'
         local rc = _rc
@@ -77,8 +78,9 @@ program define _ctools_binary, eclass
             local cmd = cond("`: word 1 of `0''" == "logit", "clogistic", "cprobit")
             capture plugin call ctools_plugin, "`cmd' fitdrop"
             capture _ctools_cleanup cbinary
-            exit `rc'
         }
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+        if `rc' exit `rc'
     }
 end
 
@@ -134,25 +136,23 @@ program define _cbinary_fit, eclass
         }
     }
 
-    * An if or a weight that names stored results (r(), s(), e(), _b[], _se[],
-    * [eq]name) is evaluated here, once: the helpers below replace r() and
-    * s(), and the overlapped fit replaces e() before Stata's command may have
-    * to run instead (syntax too evaluates an if again). From here on the
-    * arguments name the variables that hold the values; if_typed and
-    * exp_typed keep the text for e(cmdline) and e(wexp).
-    local stored "(^|[^A-Za-z0-9_])([rse]\(|_(b|se|coef|r_[a-z]+) *\[)|\] *[A-Za-z_\[]"
+    * Mark the qualifier once before any helper or fallback can draw a
+    * new sample or replace the caller's stored results. Keep the typed
+    * expressions for e(cmdline) and e(wexp).
     local if_typed
     local exp_typed
     if `"`if'"' != "" {
-        if ustrregexm(`"`if'"', "`stored'") {
-            tempvar ifmark
-            mark `ifmark' `if' `in'
-            local if_typed : copy local if
-            local if "if `ifmark'"
-        }
+        tempvar ifmark
+        mark `ifmark' `if' `in'
+        local if_typed : copy local if
+        local if "if `ifmark'"
     }
     if "`weight'" != "" {
-        if ustrregexm(`"`exp'"', "`stored'") {
+        * marksample, the native fit and any Stata fallback must all
+        * use the very same draws for expression weights.
+        local wexpr = strtrim(substr(strtrim(`"`macval(exp)'"'), 2, .))
+        capture confirm numeric variable `wexpr', exact
+        if _rc | `: word count `wexpr'' != 1 {
             tempvar wtvar
             quietly generate double `wtvar' `exp'
             local exp_typed : copy local exp
@@ -287,7 +287,17 @@ program define _cbinary_fit, eclass
             }
         }
     }
-    if `screen' marksample touse, novarlist
+    * Without qualifiers, let the loader initialize the marker while screening.
+    local fill_now = !_by() & `screen' == 1 & "`bymark'" == "." & `"`macval(if)'`in'`weight'"' == ""
+    if `fill_now' {
+        tempvar touse
+        quietly mata: (void)st_addvar("byte", st_local("touse"), 1)
+    }
+    else if !_by() & `screen' == 1 & "`bymark'" == "." & "`weight'" == "" & `"`macval(if)'"' != "" {
+        tempvar touse
+        _ctools_mark_loaded `touse' `macval(if)' `in'
+    }
+    else if `screen' marksample touse, novarlist
     else {
         marksample touse
         if "`offset'" != "" markout `touse' `offset'
@@ -417,7 +427,7 @@ program define _cbinary_fit, eclass
         scalar __cbinary_offset = ("`offset'" != "")
         scalar __cbinary_cluster = (`vcecode' == 3)
         scalar __cbinary_asis = ("`asis'" != "" | `rmcoll')
-        scalar __cbinary_screen = (`screen' > 0)
+        scalar __cbinary_screen = (`screen' > 0) + `fill_now'
         scalar __cbinary_levelcheck = (`screen' == 3)
         scalar __cbinary_verbose = ("`verbose'" != "")
         scalar __cbinary_iterate = `iterate'
@@ -2020,7 +2030,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -2078,12 +2088,161 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc local _ctm_ok
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
+end
+
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
+end
+
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
 * 
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -2093,23 +2252,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

@@ -169,5 +169,27 @@ capture noisily {
 if _rc test_fail "rowmean whose sum overflows is missing" "r(`=_rc')"
 else test_pass "rowmean whose sum overflows is missing"
 
+* autotype chooses the narrowest exact type. egen's compress leaves
+* fractional doubles in double, including exactly representable halves.
+clear
+set obs 8
+generate byte h = ceil(_n/4)
+generate double g = _n
+foreach storage in float double byte {
+    capture noisily {
+        if "`storage'"=="double" quietly replace g=1/3 if h==2
+        if "`storage'"=="byte" quietly replace g=.
+        quietly egen reference = median(g), autotype by(h)
+        quietly cegen result = median(g), autotype by(h)
+        assert result==reference
+        assert "`: type result'"=="`storage'"
+        if "`storage'"=="float" assert result==cond(h==1,2.5,6.5)
+    }
+    if _rc test_fail "cegen median() by() autotype chooses `storage'" "r(`=_rc')"
+    else test_pass "cegen median() by() autotype chooses `storage'"
+    capture drop result
+    capture drop reference
+}
+
 print_summary "cegen numerics"
 global CTOOLS_TEST_COMPLETE "checks"

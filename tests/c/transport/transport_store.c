@@ -24,7 +24,7 @@ static void *test_map_calloc(size_t n, size_t bytes) {
 static double stored[2][SPARSE_ROWS + 1];
 static pthread_t caller;
 static int require_caller, cancel_row;
-static atomic_int wrong_thread, worker_used;
+static atomic_int wrong_thread, worker_used, parallel_team;
 static ST_retcode numeric_write(ST_int v, ST_int row, ST_double value) {
     assert(v >= 1 && v <= 2 && row >= 1 && row <= nrows);
     if (require_caller && !pthread_equal(caller, pthread_self())) {
@@ -32,6 +32,10 @@ static ST_retcode numeric_write(ST_int v, ST_int row, ST_double value) {
         return 459; /* Do not itself execute a racy write in a failing build. */
     }
     if (!pthread_equal(caller, pthread_self())) atomic_store(&worker_used, 1);
+#ifdef _OPENMP
+    /* Dynamic scheduling permits the caller to handle all chunks. */
+    if (omp_get_num_threads() > 1) atomic_store(&parallel_team, 1);
+#endif
     atomic_fetch_add(&writes, 1);
     if (row == bad_row) return 459;
     if (row == cancel_row) return 1;
@@ -188,11 +192,11 @@ static void large_stores(void) {
     }
     /* one column, row-parallel */
     memset(stored, 0, sizeof(stored));
-    writes = worker_used = 0;
+    writes = worker_used = parallel_team = 0;
     assert(ctools_store_filtered_rowpar(a, n, 2, map) == STATA_OK);
     assert((size_t)writes == n);
     #ifdef _OPENMP
-    if (ctools_get_max_threads() > 1) assert(worker_used);
+    if (ctools_get_max_threads() > 1) assert(parallel_team);
     #endif
     for (size_t i = 0; i < n; i++) assert(memcmp(&stored[1][i + 2], a + i, sizeof(double)) == 0);
     bad_row = (int)(n / 3);
@@ -210,11 +214,11 @@ static void large_stores(void) {
     for (size_t k = 1; k <= 2; k++) {
         stata_data data = {.nobs = n, .nvars = k, .vars = vars, .sort_order = order};
         memset(stored, 0, sizeof(stored));
-        writes = worker_used = 0;
+        writes = worker_used = parallel_team = 0;
         assert((sorted ? ctools_data_store_sorted(&data, 2) : ctools_data_store(&data, 2)) == STATA_OK);
         assert((size_t)writes == k * n);
         #ifdef _OPENMP
-        if (ctools_get_max_threads() > 1) assert(worker_used);
+        if (ctools_get_max_threads() > 1) assert(parallel_team);
         #endif
         for (size_t i = 0; i < n; i++) {
             size_t row = sorted ? order[i] : i;
@@ -234,14 +238,14 @@ static void large_stores(void) {
     const int idx[2] = {1, 2};
     for (int filled = 0; filled <= 1; filled++) {
         memset(stored, 0, sizeof(stored));
-        writes = worker_used = 0;
+        writes = worker_used = parallel_team = 0;
         int unstorable = 0;
         assert(ctools_store_filtered_cols(cols, NULL, fill, idx, 2, m, map,
                                           filled ? (size_t)nrows : 0, &unstorable) == STATA_OK);
         /* a missing value is written as missing and reported */
         assert((size_t)writes == 2 * (filled ? (size_t)nrows : m) && unstorable == 1);
         #ifdef _OPENMP
-        if (ctools_get_max_threads() > 1) assert(worker_used);
+        if (ctools_get_max_threads() > 1) assert(parallel_team);
         #endif
         size_t p = 0;
         for (int row = 1; row <= nrows; row++) {

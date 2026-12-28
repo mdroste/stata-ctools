@@ -116,6 +116,15 @@ foreach spec in "price mpg weight, absorb(rep78) vce(cluster rep78 turn)" ///
     _cr_display "`spec'" "" areg
 }
 
+* The RMSE uses a narrower format than either header's numeric field.
+foreach scale in .0000123456 .1234567 123456.78 {
+    quietly regress price mpg
+    generate double scaled = price*`scale'/e(rmse)
+    _cr_display "scaled mpg"
+    _cr_display "scaled mpg, robust"
+    drop scaled
+}
+
 * large samples: thousands separators and wide statistics
 clear
 set obs 2000000

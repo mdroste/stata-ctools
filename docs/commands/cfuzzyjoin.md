@@ -68,6 +68,11 @@ variable is a perfect match (score 1), and that using record is not compared
 with other master records. The match is the using record with the highest
 score above `minscore()`; if several tie, all are kept.
 
+The compiled command expands abbreviations and wildcards in `exactstr()`
+against the master data. Every selected variable must be a string matching
+variable. Unknown names stop the command. With `compat(reclink)`, the
+reference can silently ignore an entry that is not a full matching name.
+
 `idusing()` must have a name that no variable in the master data has, including
 `idmaster()` (error 110). If both files call their identifier `id`, rename one
 before linking.
@@ -264,22 +269,21 @@ from a vocabulary of 25 syllables; 40% with a deleted, doubled or swapped
 byte): `strgroup` with `threshold(0.2)`, `matchit` (two datasets) with
 `threshold(0.6)`, and `reclink` on name, city and ZIP code with
 `wmatch(10 2 4) wnomatch(8 1 2)` and no blocking. Each command ran once, cfuzzyjoin after an
-untimed warm-up, on an Apple M4 Pro with four Stata/MP processors and 12 ctools threads. Times
-below 10 ms are close to the 1 ms timer resolution; < 0.001 s is a time the timer could not
-resolve.
+untimed warm-up, on an Apple M4 Pro with four Stata/MP processors and 12 ctools threads.
+The timer resolves 1 ms, so ratios based on times below 10 ms are imprecise.
 
 | Original | Observations | Original | cfuzzyjoin | Speedup |
 |---|---:|---:|---:|---:|
-| `reclink` | 1,000 | 3.040 s | 0.009 s | 338× |
-| `reclink` | 2,000 | 11.870 s | 0.027 s | 440× |
-| `reclink` | 5,000 | 33.814 s | 0.152 s | 222× |
-| `matchit` | 1,000 | 9.671 s | 0.003 s | 3,224× |
-| `matchit` | 2,000 | 36.878 s | 0.005 s | 7,376× |
-| `matchit` | 5,000 | 233.832 s | 0.020 s | 11,692× |
-| `strgroup` | 1,000 | 0.067 s | < 0.001 s | > 67× |
-| `strgroup` | 2,000 | 0.257 s | 0.001 s | 257× |
-| `strgroup` | 5,000 | 1.636 s | 0.007 s | 234× |
+| `reclink` | 1,000 | 3.058 s | 0.006 s | 510× |
+| `reclink` | 2,000 | 11.905 s | 0.012 s | 992× |
+| `reclink` | 5,000 | 39.074 s | 0.058 s | 674× |
+| `matchit` | 1,000 | 9.806 s | 0.003 s | 3,269× |
+| `matchit` | 2,000 | 37.470 s | 0.005 s | 7,494× |
+| `matchit` | 5,000 | 243.284 s | 0.018 s | 13,516× |
+| `strgroup` | 1,000 | 0.453 s | 0.001 s | 453× |
+| `strgroup` | 2,000 | 0.259 s | 0.001 s | 259× |
+| `strgroup` | 5,000 | 1.654 s | 0.005 s | 331× |
 
 Observations are per dataset. At 50,000 observations per dataset, the benchmark
-times ctools alone. `cfuzzyjoin group` took 0.482 s, `cfuzzyjoin match` took 1.901 s, and
-`cfuzzyjoin link` with `required(city)` took 1.137 s.
+times ctools alone. `cfuzzyjoin group` took 0.457 s, `cfuzzyjoin match` took 1.828 s, and
+`cfuzzyjoin link` with `required(city)` took 0.777 s.

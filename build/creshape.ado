@@ -1,9 +1,21 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated reshape between wide and long form (ctools)
 *! original: Stata's reshape (reshape.ado 4.7.1, October 4, 2023)
 *! original: see help creshape for details
 
 program define creshape, rclass
+    version 14.1
+    _ctools_protect creshape
+    nobreak {
+        capture noisily break version `=_caller()': _creshape_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    return add
+    exit `__ct_rc'
+end
+
+program define _creshape_run, rclass
     version 14.1
 
     * Let the reference parse the original command, including rejected
@@ -32,7 +44,7 @@ program define creshape, rclass
         local esample : e(functions)
         local holdsample : list posof "sample" in esample
         if !`holdsample' {
-            _creshape_impl `sub' `0'
+            _creshape_impl "" `sub' `0'
             if `"`__creshape_fellback'"' != "" {
                 _creshape_fallback `sub' `__creshape_fellback'
                 exit
@@ -47,7 +59,7 @@ program define creshape, rclass
         tempvar esvar
         nobreak {
             _estimates hold `eshold', restore varname(`esvar')
-            capture noisily break _creshape_impl `sub' `0' __HOLD__`esvar'
+            capture noisily break _creshape_impl "`esvar'" `sub' `0'
             local rc = _rc
             _estimates unhold `eshold'
         }
@@ -100,13 +112,8 @@ end
 * or its advanced one (no arguments; the settings are already declared).
 program define _creshape_impl, rclass
     version 14.1
-    * the last word names the variable that holds e(sample), if any
-    local __creshape_hold
-    local p = strrpos(`"`0'"', "__HOLD__")
-    if `p' {
-        local __creshape_hold = substr(`"`0'"', `p' + 8, .)
-        local 0 = substr(`"`0'"', 1, `p' - 1)
-    }
+    * Keep the held e(sample) variable separate from the user's syntax.
+    gettoken __creshape_hold 0 : 0
     gettoken dir 0 : 0
     * The stubs are split off first: syntax would take in* for an in qualifier
     _parse comma stubs 0 : 0
@@ -335,11 +342,11 @@ program define _creshape_impl, rclass
     return scalar N_before = `N0'
     return scalar k_before = `k0'
     foreach stat in load plan levels sort groups schema store {
-        capture local __time_`stat' = _creshape_time_`stat'
+        capture local __time_`stat' = scalar(_creshape_time_`stat')
         if _rc local __time_`stat' = .
         return scalar time_`stat' = `__time_`stat''
     }
-    capture local __threads = _creshape_threads_max
+    capture local __threads = scalar(_creshape_threads_max)
     if _rc local __threads = .
     return scalar threads_max = `__threads'
     return local cmd "creshape"
@@ -552,7 +559,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -610,12 +617,90 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
+end
+
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
 * 
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -625,23 +710,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

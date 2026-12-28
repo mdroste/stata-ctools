@@ -47,5 +47,53 @@ capture noisily {
 }
 if _rc test_fail "cpsmatch outcomes named se and t" "r(`=_rc')"
 else test_pass "cpsmatch outcomes named se and t"
+clear
+input t double(score y)
+0 .1 1e16
+0 .2 1
+0 .3 -1e16
+1 .1 2
+1 .2 2
+1 .3 2
+end
+gen double y2=y
+capture noisily {
+    foreach option in "" ate {
+        foreach vars in "y" "y y2" "y2 y" {
+            quietly cpsmatch t, pscore(score) outcome(`vars') `option'
+            foreach v of local vars {
+                assert reldif(r(att_`v'),5/3)<1e-14
+            }
+            assert reldif(r(att),5/3)<1e-14
+        }
+    }
+}
+if _rc test_fail "cpsmatch outcome order under cancellation" "r(`=_rc')"
+else test_pass "cpsmatch outcome order under cancellation"
+
+clear
+set seed 82716
+set obs 1200
+gen double x=rnormal()
+gen double y=2*x+rnormal()
+gen byte t=runiform()<invlogit(.5*x)
+gen double ai_fixed_y=10*y
+capture noisily {
+    foreach vars in "ai_fixed_y y" "y ai_fixed_y" {
+        quietly cpsmatch t x, outcome(`vars') ai(1) debug ate
+        matrix table = r(table)
+        matrix parts = r(ai_parts)
+        local j 0
+        foreach v of local vars {
+            foreach effect in att atu ate {
+                local ++j
+                assert r(se`effect'_`v') == table[2,`j'] & table[2,`j'] < .
+                assert parts[rownumb(parts,"se`effect'_ai_fixed"),colnumb(parts,"`v'")] < .
+            }
+        }
+    }
+}
+if _rc test_fail "cpsmatch AI diagnostics preserve per-outcome SEs" "r(`=_rc')"
+else test_pass "cpsmatch AI diagnostics preserve per-outcome SEs"
 print_summary "several_outcomes"
     global CTOOLS_TEST_COMPLETE "checks"

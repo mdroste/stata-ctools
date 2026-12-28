@@ -57,6 +57,7 @@ static int cg_thread(void)
 typedef struct
 {
     int first, last; /* one-based rows */
+    int nterms;      /* selected rows packed at first - 1 for ungrouped sum() */
 } cg_segment;
 
 typedef struct
@@ -88,7 +89,7 @@ typedef struct
     /* by-groups: zero-based first row of each group, ngroups + 1 entries */
     int *gfirst, ngroups, grouped;
     int nby, bypos[CG_MAXBY];
-    /* sum() without by-groups: terms, then running sums, by row */
+    /* sum() without by-groups: terms, then sums, in selection order per segment */
     double *sums[CE_MAX_SUMS];
     unsigned char *active;
     int fused; /* sum() with by-groups: one pass over group-aligned segments */
@@ -229,7 +230,7 @@ static ST_retcode cg_make_segments(cg_plan *g)
         for (long long first = g->first_row; first <= nobs; first += size)
         {
             int last = nobs - first >= size ? (int)first + size - 1 : nobs;
-            g->segments[n++] = (cg_segment){(int)first, last};
+            g->segments[n++] = (cg_segment){(int)first, last, 0};
         }
     }
     else
@@ -249,7 +250,7 @@ static ST_retcode cg_make_segments(cg_plan *g)
                     return 920;
                 g->segments = grown;
             }
-            g->segments[n++] = (cg_segment){start + 1, end};
+            g->segments[n++] = (cg_segment){start + 1, end, 0};
         }
     }
     g->nsegments = n;
@@ -296,8 +297,10 @@ static int cg_select(const cg_plan *g, cg_worker *w, ce_rows *r, int start, int 
     if (g->active)
     {
         for (int row = lo; row <= hi; row++)
-            if (g->active[row - 1])
-                w->rows[n++] = row;
+        {
+            w->rows[n] = row;
+            n += g->active[row - 1];
+        }
         cg_tile_groups(g, w, n);
         *nactive = n;
         return 0;
@@ -317,6 +320,17 @@ static int cg_select(const cg_plan *g, cg_worker *w, ce_rows *r, int start, int 
          * unpredictable. */
         const double *keep = ce_slot(&w->fscr, g->part[c]);
         const int negate = g->negate[c];
+        if (!g->grouped && !g->ncarry[c])
+        {
+            /* Only the row numbers survive this part. Compact in place. */
+            for (int i = 0; i < n; i++)
+            {
+                w->rows[k] = w->rows[i];
+                k += (keep[i] != 0) != negate;
+            }
+            n = k;
+            continue;
+        }
         for (int i = 0; i < n; i++)
         {
             at[k] = i;
@@ -364,45 +378,52 @@ static int cg_select(const cg_plan *g, cg_worker *w, ce_rows *r, int start, int 
     return 0;
 }
 
-/* The sum() terms of the n selected rows, in w->sumv. */
-static int cg_sum_terms(const cg_plan *g, cg_worker *w, ce_rows *r, int n)
+/* With by-groups, the sum terms and final expression use the same tile.
+ * Accumulation updates sumv, leaving each term's input variables in their
+ * scratch slots. Ungrouped sums have a separate pass and must reread them. */
+static void cg_plan_sums(cg_plan *g)
 {
-    if (!g->p.nsum || !n)
-        return 0;
-    r->count = n;
-    int rc = ce_eval_tile(&g->p, g->sneed, r, &w->scr);
-    for (int k = 0; !rc && k < g->p.nsum; k++)
-        memcpy(w->sumv[k], ce_slot(&w->scr, g->p.nodes[g->p.sums[k]].a),
-               (size_t)n * sizeof(double));
-    return rc;
+    g->fused = g->grouped && g->p.nsum > 0;
+    if (g->fused)
+        for (int a = 0; a < g->p.count; a++)
+            if (g->sneed[a] && g->p.nodes[a].op == CE_VAR)
+                g->pneed[a] = 0;
 }
 
-/* Running sums over the rows of [start, start + count), every row in order:
- * a group starts at zero, missing terms add zero, unselected rows add
- * nothing. Turns the terms in w->sumv into the sums. */
-static void cg_accumulate(const cg_plan *g, cg_worker *w, double *acc, int start, int count, int n,
-                          int *group)
+/* cursor is the previous selected row's group start for grouped sums, or
+ * the offset into the segment's packed sums otherwise. Empty tiles leave
+ * it alone. The prepass and the store pass may use different tile sizes. */
+static int cg_tile_sums(const cg_plan *g, cg_worker *w, ce_rows *r, double *acc, int *cursor)
 {
-    const double missing = SV_missval;
-    int i = 0;
-    for (int row = start; row < start + count; row++)
+    if (!g->fused)
     {
-        while (*group < g->ngroups && g->gfirst[*group] < row - 1)
-            (*group)++;
-        if (*group < g->ngroups && g->gfirst[*group] == row - 1)
-            for (int k = 0; k < g->p.nsum; k++)
-                acc[k] = 0;
-        if (i < n && w->rows[i] == row)
-        {
-            for (int k = 0; k < g->p.nsum; k++)
-            {
-                double v = w->sumv[k][i];
-                acc[k] += v >= missing ? 0 : v;
-                w->sumv[k][i] = ce_finite(acc[k], missing);
-            }
-            i++;
-        }
+        for (int k = 0; k < g->p.nsum; k++)
+            w->sump[k] = g->sums[k] + *cursor;
+        *cursor += r->count;
+        return 0;
     }
+    int rc = ce_eval_tile(&g->p, g->sneed, r, &w->scr);
+    if (rc)
+        return rc;
+    const double missing = SV_missval;
+    for (int k = 0; k < g->p.nsum; k++)
+    {
+        const double *term = ce_slot(&w->scr, g->p.nodes[g->p.sums[k]].a);
+        double total = acc[k];
+        int previous = *cursor;
+        for (int i = 0; i < r->count; i++)
+        {
+            if (w->gstart[i] != previous)
+                total = 0;
+            previous = w->gstart[i];
+            total += term[i] >= missing ? 0 : term[i];
+            w->sumv[k][i] = ce_finite(total, missing);
+        }
+        acc[k] = total;
+    }
+    *cursor = w->gstart[r->count - 1];
+    ce_lap(w->scr.clock, CE_TIME_SUM);
+    return 0;
 }
 
 /* ---- passes ------------------------------------------------------------- */
@@ -462,11 +483,12 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
 {
     const int nobs = g->nobs, nsum = g->p.nsum;
     double t0 = cg_now(g->timed);
-    /* (the draw pass may have marked the selection already) */
-    unsigned char *active = g->active;
-    if (!active && !(active = (unsigned char *)calloc((size_t)(nobs ? nobs : 1), 1)))
+    /* Without an if, the in bounds suffice. A preceding draw pass may
+     * already have saved the selection for cg_select. */
+    unsigned char *active = NULL;
+    if (g->filter >= 0 && !g->active &&
+        !(active = (unsigned char *)calloc((size_t)(nobs ? nobs : 1), 1)))
         return 920;
-    g->active = NULL;
     for (int k = 0; k < nsum; k++)
         if (!(g->sums[k] = (double *)malloc((size_t)(nobs ? nobs : 1) * sizeof(double))))
         {
@@ -482,6 +504,7 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
 #pragma omp for schedule(dynamic, 1)
         for (int s = 0; s < g->nsegments; s++)
         {
+            int offset = g->segments[s].first - 1;
             for (int start = g->segments[s].first; start <= g->segments[s].last; start += CE_TILE)
             {
                 int count = g->segments[s].last - start + 1;
@@ -490,23 +513,27 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
                 int n = 0, rc;
                 ce_arena_rewind(&w->scr);
                 ce_arena_rewind(&w->fscr);
-                if ((rc = cg_select(g, w, &r, start, count, &n)) ||
-                    (rc = cg_sum_terms(g, w, &r, n)))
+                rc = cg_select(g, w, &r, start, count, &n);
+                r.count = n;
+                if (rc || (n && (rc = ce_eval_tile(&g->p, g->sneed, &r, &w->scr))))
                 {
                     error = rc;
                     break;
                 }
-                for (int i = 0; i < n; i++)
-                {
-                    active[w->rows[i] - 1] = 1;
-                    for (int k = 0; k < nsum; k++)
-                        g->sums[k][w->rows[i] - 1] = w->sumv[k][i];
-                }
+                if (active)
+                    for (int i = 0; i < n; i++)
+                        active[w->rows[i] - 1] = 1;
+                for (int k = 0; k < nsum; k++)
+                    memcpy(g->sums[k] + offset, ce_slot(&w->scr, g->p.nodes[g->p.sums[k]].a),
+                           (size_t)n * sizeof(double));
+                offset += n;
                 ce_lap(w->scr.clock, CE_TIME_SUM);
             }
+            g->segments[s].nterms = offset - (g->segments[s].first - 1);
         }
     }
-    g->active = active;
+    if (active)
+        g->active = active;
     if (error)
         return error;
     double t1 = cg_now(g->timed);
@@ -514,13 +541,16 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
     const double missing = SV_missval;
     for (int k = 0; k < nsum; k++)
     {
-        double acc = 0, *v = g->sums[k];
-        for (int i = 0; i < nobs; i++)
-            if (active[i])
+        double acc = 0;
+        for (int s = 0; s < g->nsegments; s++)
+        {
+            double *v = g->sums[k] + (g->segments[s].first - 1);
+            for (int i = 0; i < g->segments[s].nterms; i++)
             {
                 acc += v[i] >= missing ? 0 : v[i];
                 v[i] = ce_finite(acc, missing);
             }
+        }
     }
     g->t[CE_TIME_SUM] += cg_now(g->timed) - t1;
     return 0;
@@ -551,6 +581,16 @@ static ST_retcode cg_draws(cg_plan *g, cg_worker *w)
         one = NULL;
     const double one_a = one && one->d > 0 ? rp->nodes[one->a].value : 0;
     const double one_b = one && one->d > 1 ? rp->nodes[one->b].value : 0;
+    /* One call with fixed arguments draws for every row of in unless an
+     * if condition restricts the expression. No row list or scatter. */
+    if (one && (g->filter < 0 || g->rand_filter))
+    {
+        if (g->in1 <= g->in2)
+            ctools_srng_fill(&g->rng, one->c, one_a, one_b, missing,
+                             g->draws[0] + (g->in1 - 1), g->in2 - g->in1 + 1);
+        g->t[CE_TIME_DRAW] += cg_now(g->timed) - t0;
+        return 0;
+    }
     if (!g->rand_filter && g->filter >= 0 &&
         !(active = (unsigned char *)calloc((size_t)(g->nobs ? g->nobs : 1), 1)))
         return 920;
@@ -681,25 +721,11 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
         {
             const int first = g->segments[s].first, last = g->segments[s].last;
             double acc[CE_MAX_SUMS] = {0};
-            int group = 0;
+            int cursor = g->fused ? -1 : first - 1;
             uint32_t *off = NULL;
             char *data = NULL;
             size_t used = 0, cap = 0;
             int rc = 0;
-            if (g->fused)
-            {
-                /* The segment's first group (segments start at one). */
-                int lo = 0, hi = g->ngroups - 1;
-                while (lo < hi)
-                {
-                    int mid = (lo + hi) / 2;
-                    if (g->gfirst[mid] < first - 1)
-                        lo = mid + 1;
-                    else
-                        hi = mid;
-                }
-                group = lo;
-            }
             if (mode == CG_KEEP_STR)
             {
                 off = (uint32_t *)malloc(((size_t)(last - first + 1) + 1) * sizeof(uint32_t));
@@ -716,20 +742,11 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
                 ce_arena_rewind(&w->fscr);
                 if ((rc = cg_select(g, w, &r, start, count, &n)))
                     break;
-                if (g->fused)
-                {
-                    if ((rc = cg_sum_terms(g, w, &r, n)))
-                        break;
-                    cg_accumulate(g, w, acc, start, count, n, &group);
-                    ce_lap(w->scr.clock, CE_TIME_SUM);
-                }
-                else if (g->p.nsum)
-                    for (int k = 0; k < g->p.nsum; k++)
-                        for (int i = 0; i < n; i++)
-                            w->sumv[k][i] = g->sums[k][w->rows[i] - 1];
                 if (n)
                 {
                     r.count = n;
+                    if (g->p.nsum && (rc = cg_tile_sums(g, w, &r, acc, &cursor)))
+                        break;
                     if ((rc = ce_eval_tile(&g->p, g->pneed, &r, &w->scr)))
                         break;
                 }
@@ -1070,7 +1087,7 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe, int timed)
         return rc;
     }
     g->t_groups = cg_now(g->timed) - t0;
-    g->fused = g->grouped && g->p.nsum > 0;
+    cg_plan_sums(g);
     g->aligned = g->fused;
     g->segment = CG_SEGMENT;
     g->first_row = 1;
@@ -1123,6 +1140,34 @@ static int cg_save_times(const cg_times *v)
     return rc ? rc : cg_save_number("___cg_lanes", ctools_fm_lanes());
 }
 
+/* A full-column arithmetic assignment can store each result while the
+ * source row is still hot. Use the same recognizer and scalar semantics as
+ * creplace, but a newly allocated destination has no old values to read.
+ * Keep the tile evaluator for verbose so it can time the three phases. */
+static cr_stream cg_stream_plan(const cg_plan *g, int keep)
+{
+    if (!keep && !g->timed && g->filter < 0 && g->in1 == 1 && g->in2 == g->nobs &&
+        !g->strings && !g->p.nsum && !g->p.nrand)
+        return creplace_stream_plan(&g->p, g->root, 0);
+    return (cr_stream){-1, 0, 0, 0};
+}
+
+static int cg_stream_fill(const cg_plan *g, cr_stream stream, long long *nmiss)
+{
+    long long misses = 0;
+    int error = 0;
+#pragma omp parallel for num_threads(g->workers) schedule(dynamic, 1) reduction(+ : misses) \
+    reduction(max : error)
+    for (int s = 0; s < g->nsegments; s++)
+    {
+        int rc = cgenerate_stream(stream, g->segments[s].first, g->segments[s].last, &misses);
+        if (rc > error)
+            error = rc;
+    }
+    *nmiss = misses;
+    return error;
+}
+
 static ST_retcode cg_run(int keep, int fault, int timed)
 {
     cg_plan *g = NULL;
@@ -1134,7 +1179,8 @@ static ST_retcode cg_run(int keep, int fault, int timed)
         return 0; /* refused before any write: __cg_done stays 0 */
     if (rc)
         return rc;
-    if ((rc = cg_workers_init(g, &workers)))
+    cr_stream stream = cg_stream_plan(g, keep);
+    if (stream.op < 0 && (rc = cg_workers_init(g, &workers)))
     {
         cg_plan_free(g);
         return rc;
@@ -1156,7 +1202,9 @@ static ST_retcode cg_run(int keep, int fault, int timed)
             rc = 920;
     }
     double t0 = cg_now(g->timed);
-    if (!rc)
+    if (stream.op >= 0)
+        rc = cg_stream_fill(g, stream, &nmiss);
+    else if (!rc)
         rc = cg_main(g, workers, !keep ? CG_FILL : is_str ? CG_KEEP_STR : CG_KEEP_NUM, &nmiss,
                      &width, &too_long);
     cg_share(g, workers, cg_now(g->timed) - t0);
@@ -1319,6 +1367,7 @@ typedef struct
     volatile int misfit;
     int block;            /* rows read, computed and stored at a time */
     cr_stream stream;     /* op >= 0: one loop does the statement (creplace_impl.h) */
+    int source_slot, old_slot; /* shared reads for a conditional stream, or -1 */
 } cg_target;
 
 static CTOOLS_INLINE int cg_is_code(double v)
@@ -1562,86 +1611,71 @@ static ST_retcode cg_replace_pass(cg_plan *g, cg_worker *workers, cg_target *t, 
     const int serial = t->self && !g->grouped;
     long long changed = 0, misses = 0;
     int error = 0;
-#pragma omp parallel num_threads(g->workers) reduction(+ : changed, misses) reduction(max : error)
+#pragma omp parallel for num_threads(g->workers) schedule(dynamic, 1) reduction(+ : changed, misses) \
+    reduction(max : error)
+    for (int s = 0; s < g->nsegments; s++)
     {
+        const int first = g->segments[s].first, last = g->segments[s].last;
+        const int base = first - g->first_row;
+
+        double acc[CE_MAX_SUMS] = {0};
+        int cursor = g->fused ? -1 : first - 1, rc = 0;
+        if (t->misfit)
+            continue;
+        if (t->stream.op >= 0 && g->filter < 0)
+        {
+            rc = creplace_stream(t->stream, 1, t->kind == CG_FLOAT, first, last, &changed, &misses);
+            if (rc > error)
+                error = rc;
+            continue;
+        }
         cg_worker *w = &workers[cg_thread()];
         ce_rows r = {w->rows, 0, g->nobs, g->grouped ? w->gstart : NULL,
                      g->grouped ? w->gsize : NULL, w->sump, g->draws};
-        cg_clock_start(g, w);
-#pragma omp for schedule(dynamic, 1)
-        for (int s = 0; s < g->nsegments; s++)
+        if (t->self)
         {
-            const int first = g->segments[s].first, last = g->segments[s].last;
-            const int base = first - g->first_row;
-
-            double acc[CE_MAX_SUMS] = {0};
-            int group = 0, rc = 0;
-            if (t->misfit)
-                continue;
-            if (t->self)
-            {
-                rc = cg_self_rows(g, t, w, s, serial && s ? t->until[s] + 1 : first, last, &changed,
-                                  &misses);
-                if (rc > error)
-                    error = rc;
-                continue;
-            }
-            if (g->fused)
-            {
-                int lo = 0, hi = g->ngroups - 1;
-                while (lo < hi)
-                {
-                    int mid = (lo + hi) / 2;
-                    if (g->gfirst[mid] < first - 1)
-                        lo = mid + 1;
-                    else
-                        hi = mid;
-                }
-                group = lo;
-            }
-            if (t->stream.op >= 0)
-            {
-                rc = creplace_stream(t->stream, 1, t->kind == CG_FLOAT, first, last, &changed, &misses);
-                if (rc > error)
-                    error = rc;
-                continue;
-            }
-            const int block = t->block;
-            for (int start = first; start <= last && !rc && !t->misfit; start += block)
-            {
-                int count = last - start + 1 < block ? last - start + 1 : block, n = 0;
-                if (g->strings)
-                {
-                    ce_arena_rewind(&w->scr);
-                    ce_arena_rewind(&w->fscr);
-                }
-                if ((rc = cg_select(g, w, &r, start, count, &n)))
-                    break;
-                if (g->fused)
-                {
-                    if ((rc = cg_sum_terms(g, w, &r, n)))
-                        break;
-                    cg_accumulate(g, w, acc, start, count, n, &group);
-                }
-                else if (g->p.nsum)
-                    for (int k = 0; k < g->p.nsum; k++)
-                        for (int i = 0; i < n; i++)
-                            w->sumv[k][i] = g->sums[k][w->rows[i] - 1];
-                if (!n)
-                    continue;
-                r.count = n;
-                if ((rc = ce_eval_tile(&g->p, g->pneed, &r, &w->scr)))
-                    break;
-                rc = t->kind == CG_STR
-                         ? cg_put_strings(t, w->rows, n, ce_sslot(&w->scr, g->root),
-                                          ce_sslot(&w->scr, t->old), &changed)
-                         : cg_put_numbers(t, w->rows, n, ce_slot(&w->scr, g->root),
-                                          ce_slot(&w->scr, t->old), s, base, &changed, &misses);
-                ce_lap(w->scr.clock, CE_TIME_STORE);
-            }
+            rc = cg_self_rows(g, t, w, s, serial && s ? t->until[s] + 1 : first, last, &changed,
+                              &misses);
             if (rc > error)
                 error = rc;
+            continue;
         }
+        const int block = t->block;
+        for (int start = first; start <= last && !rc && !t->misfit; start += block)
+        {
+            int count = last - start + 1 < block ? last - start + 1 : block, n = 0;
+            if (g->strings)
+            {
+                ce_arena_rewind(&w->scr);
+                ce_arena_rewind(&w->fscr);
+            }
+            if ((rc = cg_select(g, w, &r, start, count, &n)))
+                break;
+            if (!n)
+                continue;
+            if (t->stream.op >= 0)
+            {
+                const double *source =
+                    t->source_slot < 0 ? NULL : ce_slot(&w->scr, t->source_slot);
+                const double *old = t->old_slot < 0 ? NULL : ce_slot(&w->scr, t->old_slot);
+                rc = creplace_stream_store(t->stream, 1, t->kind == CG_FLOAT, w->rows, n,
+                                           source, old, &changed, &misses);
+                continue;
+            }
+            r.count = n;
+            if (g->p.nsum && (rc = cg_tile_sums(g, w, &r, acc, &cursor)))
+                break;
+            if ((rc = ce_eval_tile(&g->p, g->pneed, &r, &w->scr)))
+                break;
+            rc = t->kind == CG_STR
+                     ? cg_put_strings(t, w->rows, n, ce_sslot(&w->scr, g->root),
+                                      ce_sslot(&w->scr, t->old), &changed)
+                     : cg_put_numbers(t, w->rows, n, ce_slot(&w->scr, g->root),
+                                      ce_slot(&w->scr, t->old), s, base, &changed, &misses);
+            ce_lap(w->scr.clock, CE_TIME_STORE);
+        }
+        if (rc > error)
+            error = rc;
     }
     if (serial && !error && !t->misfit) /* the rows left at the start of each segment */
         for (int s = 1; s < g->nsegments && !error && !t->misfit; s++)
@@ -1757,18 +1791,34 @@ ST_retcode cgenerate_replace(const char *type)
         goto done;
     t.block = CE_TILE / 4;
     t.stream.op = -1;
-    if (g->filter < 0 && !is_str && t.fits && !t.self && !g->p.nsum && !g->grouped)
+    if (!is_str && t.fits && !t.self && !g->p.nsum && !g->grouped)
         t.stream = creplace_stream_plan(&g->p, g->root, 1);
-    g->fused = g->grouped && g->p.nsum > 0;
+    t.source_slot = t.old_slot = -1;
+    for (int i = 0; t.stream.op >= 0 && i < g->nshare; i++)
+    {
+        int slot = g->share[i];
+        if (g->p.nodes[slot].a == t.stream.source)
+            t.source_slot = slot;
+        if (slot == t.old)
+            t.old_slot = slot;
+    }
+    cg_plan_sums(g);
     g->aligned = g->fused || (g->grouped && t.self);
     /* half of what a new variable takes: the pass is shorter, and the last
      * segments of the slower cores are what the others wait for */
     g->segment = CG_SEGMENT / 2;
-    if ((rc = cg_make_segments(g)) || (rc = cg_workers_init(g, &workers)))
+    if ((rc = cg_make_segments(g)))
         goto done;
-    for (int k = 0; k < g->workers; k++)
-        if ((rc = cg_fill_constants(g, &workers[k])))
+    /* An unconditional stream reads and stores directly. Only the tile
+     * evaluator needs scratch storage and prefilled constant slots. */
+    if (t.stream.op < 0 || g->filter >= 0)
+    {
+        if ((rc = cg_workers_init(g, &workers)))
             goto done;
+        for (int k = 0; k < g->workers; k++)
+            if ((rc = cg_fill_constants(g, &workers[k])))
+                goto done;
+    }
     if (t.self && !g->grouped)
     {
         long long left = 0;

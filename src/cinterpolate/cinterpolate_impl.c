@@ -41,24 +41,34 @@ static double line(double x, double x0, double y0, double x1, double y1)
     return isfinite(v) && v < SV_missval && v > -SV_missval ? v : SV_missval;
 }
 
-/* Four distinct anchors in sorted-position space. Ratio products avoid cubing
- * large x differences; extended precision reduces cancellation where available.
- * This is local Lagrange interpolation, not a cubic spline. */
+/* Newton divided differences on four distinct anchors. Subtract nearby
+ * values before scaling by a narrow interval. In particular the differences
+ * of a constant are exactly zero even at adjacent floating-point x values. */
 static double cubic_value(double target, const double *x, const double *out, const perm_idx_t *p,
                           const size_t anchors[4])
 {
-    long double value = 0;
+    long double u[4], d[4];
     for (int i = 0; i < 4; i++)
     {
-        long double term = out[p[anchors[i]]];
-        for (int j = 0; j < 4; j++)
-        {
-            if (i != j)
-                term *= ((long double)target - x[p[anchors[j]]]) /
-                        ((long double)x[p[anchors[i]]] - x[p[anchors[j]]]);
-        }
-        value += term;
+        u[i] = x[p[anchors[i]]];
+        d[i] = out[p[anchors[i]]];
     }
+    /* Keep the powers of the spacing in range when long double has
+     * double's exponent range. Scaling by powers of two is exact. */
+    int exponent = ilogbl(fmaxl(fabsl(u[0]), fabsl(u[3])));
+    long double t = target;
+    if (exponent < -200 || exponent > 200)
+    {
+        for (int i = 0; i < 4; i++)
+            u[i] = scalbnl(u[i], -exponent);
+        t = scalbnl(t, -exponent);
+    }
+    for (int order = 1; order < 4; order++)
+        for (int i = 3; i >= order; i--)
+            d[i] = (d[i] - d[i - 1]) / (u[i] - u[i - order]);
+    long double value = d[3];
+    for (int i = 2; i >= 0; i--)
+        value = d[i] + (t - u[i]) * value;
     return isfinite(value) && value < SV_missval && value > -SV_missval ? (double)value
                                                                         : SV_missval;
 }
@@ -98,7 +108,11 @@ ST_retcode cinterpolate_main(const char *args)
 {
     int nby, epolate, verbose;
     if (ctools_parse_next_int(&args, &nby) || nby < 0 || ctools_parse_next_int(&args, &epolate) ||
-        ctools_parse_next_int(&args, &verbose) || SF_nvars() != nby + 3)
+        ctools_parse_next_int(&args, &verbose))
+        return 198;
+    const int marker = ctools_parse_bool_option(args, "touse");
+    const int skipif = ctools_parse_bool_option(args, "skipif");
+    if (nby != SF_nvars() - 3 - marker || (marker && (skipif || SF_var_is_string(SF_nvars()))))
         return 198;
     int cubic = ctools_parse_bool_option(args, "cubic");
     if (cubic && epolate)
@@ -126,8 +140,7 @@ ST_retcode cinterpolate_main(const char *args)
     for (int k = 0; k < nby; k++)
         keys[k] = k + 2;
     keys[nby] = 1;
-    int flags =
-        ctools_parse_bool_option(args, "skipif") ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_CHECK_IF;
+    int flags = marker ? CTOOLS_LOAD_MARKER : skipif ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_CHECK_IF;
     if ((rc = ctools_stata_rc(ctools_data_load(&fd, vars, nby + 2, 0, 0, flags))))
     {
         goto done;
@@ -148,7 +161,7 @@ ST_retcode cinterpolate_main(const char *args)
     }
     if (verbose)
         times[2] = ctools_timer_seconds();
-    groups = malloc((n + 1) * sizeof(*groups));
+    groups = malloc((nby ? n + 1 : 2) * sizeof(*groups));
     out = malloc(n * sizeof(*out));
     if (!groups || !out)
     {
@@ -163,8 +176,9 @@ ST_retcode cinterpolate_main(const char *args)
     for (size_t i = 0; i < n; i++)
     {
         out[i] = SV_missval;
-        groups[i] =
-            i && nby && ctools_compare_rows(&fd.data, p[i - 1], keys, &fd.data, p[i], keys, nby);
+        if (nby)
+            groups[i] =
+                i && ctools_compare_rows(&fd.data, p[i - 1], keys, &fd.data, p[i], keys, nby);
     }
     size_t ng = 1;
     groups[0] = 0;
@@ -203,7 +217,22 @@ ST_retcode cinterpolate_main(const char *args)
                         }
                     if (count)
                     {
+                        /* On platforms with double-width long double an
+                         * otherwise valid tied mean can overflow its sum. */
+                        if (!isfinite(sum))
+                        {
+                            sum = 0;
+                            for (size_t j = a; j < b; j++)
+                                if (y[p[j]] < SV_missval)
+                                    sum += (long double)y[p[j]] / count;
+                            count = 1;
+                        }
                         double mean = (double)(sum / count);
+                        if (!isfinite(mean) || fabs(mean) >= SV_missval)
+                        {
+                            a = b;
+                            continue;
+                        }
                         for (size_t j = a; j < b; j++)
                             out[p[j]] = mean;
                         if (cubic)
@@ -272,9 +301,11 @@ ST_retcode cinterpolate_main(const char *args)
         times[3] = ctools_timer_seconds();
     /* Include excluded observations: their initialized destination stays missing. */
     for (size_t i = 0; i < n; i++)
-        if (out[i] < SV_missval)
+        if (isfinite(out[i]) && fabs(out[i]) < SV_missval)
             nmissing--;
-    if ((rc = ctools_stata_rc(ctools_store_filtered(out, n, nby + 3, fd.obs_map))))
+        else
+            out[i] = SV_missval;
+    if ((rc = ctools_stata_rc(ctools_store_filtered_rowpar(out, n, nby + 3, fd.obs_map))))
     {
         goto done;
     }

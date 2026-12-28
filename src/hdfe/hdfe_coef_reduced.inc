@@ -151,6 +151,7 @@ typedef struct
     ST_int *cb, *cl, *mover;
     ST_double *cw;
     hc2_system M2; /* those cells as its rows: S_LL */
+    hcm_kept *kept; /* when non-NULL M2 borrows the plan's graph */
     hc2_sweep W2;
     ST_double *SLs;      /* nL x ms, row-major */
     ST_double *Sss;      /* ms x ms: the factor of S_ss */
@@ -172,7 +173,8 @@ static void hcr_free(hcm_reduced *R)
 {
     hdfe_lap_free(R->lap);
     R->lap = NULL;
-    hc2_system_free(&R->M2);
+    if (!R->kept)
+        hc2_system_free(&R->M2);
     memset(&R->M2, 0, sizeof(R->M2));
 }
 
@@ -478,6 +480,34 @@ static ST_retcode hcr_cells(hcm_reduced *R, const hcm_system *M, hdfe_coef_buf *
     const ST_double *RESTRICT gw = M->gw;
     const int par = nch > 1 && M->nnz_act > HDFE_COEF_PARALLEL_MIN;
     *taken = 0;
+    hcm_kept *T = R->kept;
+    if (T && T->short_rows && T->reduced_graph.C.rowptr)
+    {
+        /* The budget can differ for another batch width. Rerun the
+         * decision using exactly the original cell and work counts. */
+        const hc2_system *G = &T->reduced_graph;
+        const ST_double cells = (ST_double)G->N;
+        if (R->fixed + (ST_double)R->ns * (ST_double)T->reduced_work + HCR_CELL_WORK * cells >
+            HCR_SLACK * R->budget)
+            return 0;
+        R->ncell = G->N;
+        R->nmove = G->nB;
+        R->cb = (ST_int *)buf[HCM_BUF_R_CB].p;
+        R->cl = (ST_int *)buf[HCM_BUF_R_CL].p;
+        R->cw = (ST_double *)buf[HCM_BUF_R_CW].p;
+        R->mover = (ST_int *)buf[HCM_BUF_R_MOVER].p;
+        /* Only workers who moved contribute. Keep the cell summation
+         * order of hcr_level_cells, including the first assignment. */
+#pragma omp parallel for schedule(dynamic, 256) if (par)
+        for (ST_int l = 0; l < G->nB; l++)
+        {
+            const ST_int f = R->mover[l], e0 = rowptr[f], r = rowptr[f + 1] - e0;
+            const ST_int at = G->C.rowptr[l];
+            hcr_level_cells(gl + e0, gw ? gw + e0 : NULL, r, NULL, R->cl + at, R->cw + at);
+        }
+        *taken = 1;
+        return 0;
+    }
     /* per chunk: its cells and levels (then where they start), and the
      * scratch that its longest level needs */
     const size_t nc = (size_t)nch + 1;
@@ -549,6 +579,11 @@ static ST_retcode hcr_cells(hcm_reduced *R, const hcm_system *M, hdfe_coef_buf *
         free(count);
         free(pairs);
         return 0;
+    }
+    if (T)
+    {
+        T->reduced_work = work;
+        T->short_rows = spot[nch] == 0;
     }
     R->ncell = (ST_int)ncell[nch];
     R->nmove = (ST_int)nmove[nch];
@@ -624,9 +659,22 @@ static ST_retcode hcr_coupling(hcm_reduced *R, const hcm_system *M, hdfe_coef_bu
     /* the cells by level of L, each with its level of B and its weight */
     ST_int *cptr = NULL, *dest = NULL;
     int sorted = 0;
-    ST_retcode rc = hdfe_coef_group_rows(ncell, R->cl, nL, NULL, 0, &cptr, &dest, &sorted, NULL);
-    if (rc)
-        return rc;
+    if (R->kept && R->kept->by_level)
+    {
+        cptr = R->kept->by_level;
+        dest = R->kept->by_dest;
+    }
+    else
+    {
+        ST_retcode rc = hdfe_coef_group_rows(ncell, R->cl, nL, NULL, 0, &cptr, &dest, &sorted, NULL);
+        if (rc)
+            return rc;
+        if (R->kept)
+        {
+            R->kept->by_level = cptr;
+            R->kept->by_dest = dest;
+        }
+    }
     {
         const ST_int *RESTRICT cb = R->cb, *RESTRICT mover = R->mover;
         const ST_double *RESTRICT cw = R->cw;
@@ -638,7 +686,8 @@ static ST_retcode hcr_coupling(hcm_reduced *R, const hcm_system *M, hdfe_coef_bu
             cval[at] = cw[e];
         }
     }
-    free(dest);
+    if (!R->kept)
+        free(dest);
     HDFE_TRACE("hcr cells by level of L");
 
     const ST_int *RESTRICT rowptr = M->rowptr;
@@ -710,7 +759,8 @@ static ST_retcode hcr_coupling(hcm_reduced *R, const hcm_system *M, hdfe_coef_bu
             minv[f] = (d > 1e-12 * M2->nSw[f] && d > 0.0) ? 1.0 / d : 0.0;
         }
     }
-    free(cptr);
+    if (!R->kept)
+        free(cptr);
     HDFE_TRACE("hcr coupling and diagonal");
     return 0;
 }
@@ -721,8 +771,8 @@ static ST_retcode hcr_coupling(hcm_reduced *R, const hcm_system *M, hdfe_coef_bu
  * preconditioner's diagonal. *taken is 0 when the cells, once counted, are
  * too many after all (the estimate was of a sample): nothing of M was
  * changed, and the caller goes on as if hcr_applies() had declined. The
- * arrays are the buffers' (HCM_BUF_R_*), which a plan keeps; R owns the
- * two-effect system. Returns 0, 1, 198 or 920.
+ * arrays are the buffers' (HCM_BUF_R_*). A plan owns the two-effect
+ * system when present, otherwise R owns it. Returns 0, 1, 198 or 920.
  */
 static ST_retcode hcr_build(hcm_reduced *R, const hcm_system *M, hdfe_coef_buf *buf, int *taken)
 {
@@ -736,7 +786,17 @@ static ST_retcode hcr_build(hcm_reduced *R, const hcm_system *M, hdfe_coef_buf *
     HDFE_TRACE("hcr cells");
     /* The cells are its rows: grouped by B, the levels of L ascending within
      * a level of B, so they are taken as they are */
-    if ((rc = hc2_system_build_levels(&R->M2, R->ncell, R->cb, R->nmove, R->cl, R->nL, R->cw, 1)))
+    if (R->kept)
+    {
+        hcm_kept *T = R->kept;
+        rc = hc2_refresh_cells(&T->reduced_graph, R->ncell, R->cb, R->nmove, R->cl, R->nL,
+                               R->cw, &T->reduced_perm, &T->reduced_scratch);
+        if (rc)
+            return rc;
+        R->M2 = T->reduced_graph;
+    }
+    else if ((rc = hc2_system_build_levels(&R->M2, R->ncell, R->cb, R->nmove, R->cl, R->nL,
+                                           R->cw, 1)))
         return rc;
     HDFE_TRACE("hcr two-effect system: nL=%d ms=%d cells=%d levels=%d", (int)R->nL, (int)R->ms,
                (int)R->M2.C.nnz, (int)R->nmove);

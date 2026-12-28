@@ -711,8 +711,16 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
                             io->x_partialled_tol <= g_ppml_state->tolerance;
         /* Reuse the previous residuals when inexact partialling is requested. */
         if (!x_ready && (options->exact_partial || !irls_iter)) {
-            for (k = 0; k < K_x; k++)
-                ppml_copy_rows(&aug_copy[(size_t)(k + 1) * N], &X[(size_t)k * N], N);
+            /* Copy all columns in one team, preserving the pre-pass shortcut. */
+            const int blocks = ctools_hdfe_row_blocks(N);
+            #pragma omp parallel for schedule(static) if (blocks > 1)
+            for (int b = 0; b < blocks; b++) {
+                ST_int lo, hi;
+                ctools_hdfe_block_range(N, blocks, b, &lo, &hi);
+                for (int j = 0; j < K_x; j++)
+                    memcpy(aug_copy + (size_t)(j + 1) * N + lo, X + (size_t)j * N + lo,
+                           (size_t)(hi - lo) * sizeof(*X));
+            }
         }
 
         /* (d) Partial out via CG solver using current IRLS weights */
@@ -1674,7 +1682,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     ST_int *sep_m = NULL;
     ST_double *xb_work = NULL, *fe_work = NULL;
     dd_real *xty_dd = NULL;
-    ST_double *stdev_x = NULL;
+    ST_double *stdev_x = NULL, *origin_x = NULL;
     ST_int *irls_keep_idx = NULL;
     ST_double *xtx_k = NULL;
     ST_double *xty_k = NULL;
@@ -1722,6 +1730,14 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     ST_int maxiter = input.maxiter;
     ST_int vcetype = input.vcetype;
     ST_int cluster_terms = input.cluster_terms;
+    /* In a clustered fit the logical terms are bitmasks. Only their
+     * marginal columns cross the SPI. Conley keeps its coordinate slots. */
+    ST_int cluster_cols = cluster_terms;
+    ST_int cluster_fe[10] = {0}, cluster_counts[10] = {0};
+    if (vcetype == 2) {
+        cluster_cols = 0;
+        for (ST_int mask = cluster_terms; mask; mask >>= 1) cluster_cols++;
+    }
     ST_int has_weights = input.has_weights;
     ST_int weight_type = input.weight_type;
     ST_int has_offset = input.has_offset;
@@ -1760,7 +1776,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * STEP 1: Data loading
      * varlist: depvar indepvars... fe1..feG [cluster] [weight] [offset]
      * ================================================================ */
-    ST_int total_vars = K + G + cluster_terms + (has_weights ? 1 : 0) + (has_offset ? 1 : 0);
+    ST_int total_vars = K + G + cluster_cols + (has_weights ? 1 : 0) + (has_offset ? 1 : 0);
 
     /* var_indices: the variables to load; load_column[i]: the column of
      * filtered.data that holds the plugin's variable i + 1 */
@@ -1772,24 +1788,35 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         output_rc = 920;
         goto ppml_cleanup;
     }
-    /* A cluster term that is an absorbed effect's variable (the wrapper sets
-     * __cppmlhdfe_cl_fe_d to that effect's position, 1-based, when the names
-     * are the same) is not loaded again: its column is the effect's */
+    /* Keep the logical effect index separate from its physical column.
+     * Several indicators may share the same source before the effects. */
+    ST_double fv_spec = 0;
+    const int use_fv = K > 1 && !SF_scal_use("__cppmlhdfe_fvspec", &fv_spec) && fv_spec == 1;
     int n_load = 0;
     for (i = 0; i < total_vars; i++) {
         ST_double pos = 0;
-        const ST_int term = i - K - G;
-        if (vcetype == 2 && term >= 0 && term < cluster_terms) {
-            snprintf(scalar_name, sizeof(scalar_name), "__cppmlhdfe_cl_fe_%d", (int)term + 1);
-            if (SF_scal_use(scalar_name, &pos) != 0 || !(pos >= 1 && pos <= G && pos == floor(pos)))
-                pos = 0;
+        const ST_int dim = i - K - G;
+        if (use_fv && i > 0 && i < K) {
+            if (SF_mat_el("__cppmlhdfe_fvsrc", 1, i, &pos) != 0 ||
+                !(pos >= 0 && pos < i && pos == floor(pos))) {
+                free(var_indices);
+                output_rc = 198;
+                goto ppml_cleanup;
+            }
+            if (pos) {
+                load_column[i] = load_column[(int)pos];
+                continue;
+            }
+        } else if (vcetype == 2 && dim >= 0 && dim < cluster_cols) {
+            snprintf(scalar_name, sizeof(scalar_name), "__cppmlhdfe_cl_fe_%d", (int)dim + 1);
+            if (!SF_scal_use(scalar_name, &pos) && pos >= 1 && pos <= G && pos == floor(pos)) {
+                cluster_fe[dim] = (ST_int)pos;
+                load_column[i] = load_column[K + (int)pos - 1];
+                continue;
+            }
         }
-        if (pos) {
-            load_column[i] = K + (int)pos - 1;
-        } else {
-            var_indices[n_load] = i + 1;
-            load_column[i] = n_load++;
-        }
+        var_indices[n_load] = i + 1;
+        load_column[i] = n_load++;
     }
 
     /* __cppmlhdfe_marker_all: the wrapper's marker is 1 on every observation
@@ -1857,9 +1884,8 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * elsewhere, the doubles fvrevar's indicator holds (the ado's
      * _ctools_fvnative builds the i.f terms this way) */
     {
-        ST_double use_fv = 0;
         ST_double *fv_level = NULL;
-        if (SF_scal_use("__cppmlhdfe_fvspec", &use_fv) == 0 && use_fv == 1 && K > 1) {
+        if (use_fv) {
             fv_level = (ST_double *)malloc((size_t)K * sizeof(ST_double));
             if (!fv_level) { output_rc = 920; goto ppml_cleanup; }
             fv_level[0] = -1;
@@ -1877,7 +1903,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             }
         }
         for (k = 0; k < K; k++) {
-            double *src = filtered.data.vars[k].data.dbl;
+            double *src = filtered.data.vars[load_column[k]].data.dbl;
             double *dst = &data[(size_t)k * N_orig];
             const double level = fv_level ? fv_level[k] : -1.0;
             if (level >= 0) {
@@ -1893,13 +1919,13 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
 
     /* Copy weights */
     if (has_weights) {
-        ST_int weight_pos = load_column[K + G + cluster_terms];
+        ST_int weight_pos = load_column[K + G + cluster_cols];
         ppml_copy_rows(weights, filtered.data.vars[weight_pos].data.dbl, N_orig);
     }
 
     /* Copy offset */
     if (has_offset) {
-        ST_int offset_pos = load_column[K + G + cluster_terms + (has_weights ? 1 : 0)];
+        ST_int offset_pos = load_column[K + G + cluster_cols + (has_weights ? 1 : 0)];
         ppml_copy_rows(offset_arr, filtered.data.vars[offset_pos].data.dbl, N_orig);
     }
 
@@ -1916,16 +1942,16 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     ST_retcode remap_rc;
     {
         const ST_double *fe_values[10];
-        for (g = 0; g < G; g++) fe_values[g] = filtered.data.vars[K + g].data.dbl;
+        for (g = 0; g < G; g++) fe_values[g] = filtered.data.vars[load_column[K + g]].data.dbl;
         remap_rc = hdfe_load_factors_ordered(factors, fe_order, G, fe_values, N_orig);
     }
 
     /* Save cluster raw values (vce(conley): the coordinates, time and panel)
      * before freeing filtered data */
     if (vcetype == 2 || vcetype == 4) {
-        cluster_raw_values = malloc((size_t)N_orig * cluster_terms * sizeof(double));
+        cluster_raw_values = malloc((size_t)N_orig * cluster_cols * sizeof(double));
         if (cluster_raw_values) {
-            for (ST_int term = 0; term < cluster_terms; term++)
+            for (ST_int term = 0; term < cluster_cols; term++)
                 memcpy(cluster_raw_values + (size_t)term * N_orig,
                        filtered.data.vars[load_column[K + G + term]].data.dbl,
                        N_orig * sizeof(double));
@@ -2249,7 +2275,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         if (mask[i]) {
             obs_map[idx] = obs_map[i];
             if (cluster_raw_values) {
-                for (ST_int term = 0; term < cluster_terms; term++)
+                for (ST_int term = 0; term < cluster_cols; term++)
                     cluster_raw_values[(size_t)term * N_orig + idx] =
                         cluster_raw_values[(size_t)term * N_orig + i];
             }
@@ -2341,7 +2367,8 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * very small outcomes. */
     ST_double stdev_y = 1.0;
     stdev_x = (ST_double *)malloc(K_x * sizeof(ST_double));
-    if (!stdev_x) { output_rc = 920; goto ppml_cleanup; }
+    origin_x = calloc((size_t)K_x + 1, sizeof(*origin_x));
+    if (!stdev_x || !origin_x) { output_rc = 920; goto ppml_cleanup; }
     {
         /* Center before squaring: E[x^2]-E[x]^2 loses all precision when
          * the mean is large relative to the within-sample variation. */
@@ -2406,8 +2433,19 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
                 free(column_mean); free(column_sd);
                 goto ppml_cleanup;
             }
+            /* A translated regressor in an intercept-only projection
+             * loses precision in every weighted demeaning pass. Shift it
+             * once before division. Retained bootstrap designs must stay
+             * in their original coordinates for the replicate intercepts. */
+            ST_double origin = 0;
+            if (k >= 0 && G == 1 && !slope_only[0] && !cppmlhdfe_boot_retain_requested &&
+                g_ppml_state->factors[0].num_levels == 1 && column_sd[k+1] > 0 &&
+                fabs(mean) > 100 * column_sd[k+1]) {
+                origin = mean;
+                origin_x[k] = origin / sd;
+            }
             #pragma omp parallel for schedule(static) if (N > 100000)
-            for (i = 0; i < N; i++) column[i] /= sd;
+            for (i = 0; i < N; i++) column[i] = (column[i] - origin) / sd;
         }
         free(column_mean); free(column_sd);
     }
@@ -2776,13 +2814,13 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
 
     /* ================================================================
      * STEP 11: VCE computation
-     * Matching creghdfe/reghdfe: add weighted means back to X, include
-     * constant column, extend inv_xx via block partition formula.
+     * Compute the sandwich on centered slopes and an explicit constant.
+     * Recover the original intercept covariance after summing subsets.
      * This accounts for the intercept in the sandwich VCE.
      * ================================================================ */
 
     /* Compute IRLS-weighted means of original X columns (before partialling).
-     * These means are added back to the partialled X for VCE computation.
+     * These means restore the slope and intercept covariance.
      * Uses IRLS weights = mean(x, HDFE.weight) matching ppmlhdfe. */
     ST_int K_with_cons = K_keep + 1;
     /* The weight total, a double-double sum over fixed blocks of rows (the
@@ -2803,7 +2841,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         for (k = 0; k < K_keep; k++) columns[k] = &X[(size_t)keep_idx[k] * N];
         const int sums_failed = dd_dot_weighted_multi_blocked(irls_w, columns, K_keep, NULL, N, sums);
         for (k = 0; k < K_keep && !sums_failed; k++)
-            means_x[k] = (sums[k].hi + sums[k].lo) / irls_w_sum;
+            means_x[k] = origin_x[keep_idx[k]] + (sums[k].hi + sums[k].lo) / irls_w_sum;
         free(sums);
         free(columns);
         if (sums_failed) { output_rc = 920; goto ppml_cleanup; }
@@ -2819,20 +2857,10 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     if (K_keep == 0 || (inv_xx_final && means_x))
         ctools_inverse_add_constant(inv_xx_final, K_keep, means_x, N_ref, inv_xx_ext);
 
-    /* X_eff: the regressors with their means added back, then a column of
-     * ones (K_with_cons columns). Only the sandwich reads it: none for the
-     * unadjusted VCE, and with at most one cluster dimension the sandwich
-     * takes the centered columns, which are the partialled regressors
-     * themselves (see below). They are in aug_copy after the working
-     * variable, and nothing reads aug_copy after this step (its residual is
-     * in vce_resid), so X_eff is built there: the kept columns moved up over
-     * the dropped ones, the means added in place when they are wanted, and
-     * the ones written behind them (into the column aug_copy has for this
-     * when nothing was dropped). The values are those of a separate copy. */
+    /* Keep every subset of a multiway sandwich in the same centered
+     * coordinates. The kept columns can be compacted in aug_copy itself,
+     * after the working variable, with room for a final column of ones. */
     const ST_double *X_eff = NULL;
-    /* One sandwich (robust, one-way cluster, Conley) takes the centered
-     * columns; multiway clustering the full system with the constant */
-    const int single_sandwich = vcetype != 2 || cluster_terms <= 1;
     if (vcetype != 0) {
         ST_double *xe_base = aug_copy + N;
         for (k = 0; k < K_keep; k++) {
@@ -2841,11 +2869,6 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
              * after it that no earlier move has overwritten */
             if (keep_idx[k] != k)
                 memcpy(xe, &aug_copy[(size_t)(keep_idx[k] + 1) * N], (size_t)N * sizeof(ST_double));
-            if (!single_sandwich) {
-                const ST_double mk = means_x ? means_x[k] : 0.0;
-                #pragma omp parallel for schedule(static) if (N > 100000)
-                for (i = 0; i < N; i++) xe[i] = xe[i] + mk;
-            }
         }
         /* Constant column */
         ST_double *xc = xe_base + (size_t)K_keep * N;
@@ -2859,38 +2882,37 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     ST_int nested[10] = {0};
     const int groupvar_idx = (int)ppml_option("groupvar_idx", 0);
     if (vcetype == 2) {
-        cluster_ids = malloc(N * sizeof(ST_int));
+        cluster_ids = malloc((size_t)N * cluster_cols * sizeof(*cluster_ids));
         if (!cluster_ids) { output_rc = 920; goto ppml_cleanup; }
         num_clusters = N;
-        ST_int dim = 0;
-        for (ST_int subset = 1; subset <= cluster_terms; subset <<= 1) {
+        for (ST_int dim = 0; dim < cluster_cols; dim++) {
             ST_int ncl;
-            /* the effect whose variable this dimension is, or -1 */
-            const ST_int same = load_column[K + G + subset - 1] < K + G
-                ? load_column[K + G + subset - 1] - K : -1;
+            ST_int *ids = cluster_ids + (size_t)dim * N;
+            const double *raw = cluster_raw_values + (size_t)dim * N_orig;
+            const ST_int same = cluster_fe[dim] - 1;
             if (same >= 0) {
                 output_rc = ppml_ids_of_effect(g_ppml_state->factors[same].levels,
-                    g_ppml_state->factors[same].num_levels,
-                    cluster_raw_values + (size_t)(subset - 1) * N_orig, N, cluster_ids, &ncl);
+                    g_ppml_state->factors[same].num_levels, raw, N, ids, &ncl);
                 if (output_rc) goto ppml_cleanup;
-            } else if (ctools_numeric_to_cluster_ids(
-                    cluster_raw_values + (size_t)(subset - 1) * N_orig,
-                    N, cluster_ids, &ncl)) {
+            } else if (ctools_numeric_to_cluster_ids(raw, N, ids, &ncl)) {
                 output_rc = 920; goto ppml_cleanup;
             }
+            cluster_counts[dim] = ncl;
             if (ncl < num_clusters) num_clusters = ncl;
-            snprintf(scalar_name, sizeof(scalar_name), "__cppmlhdfe_N_clust_%d", ++dim);
+            snprintf(scalar_name, sizeof(scalar_name), "__cppmlhdfe_N_clust_%d", (int)dim + 1);
             if ((output_rc = ctools_scal_save(scalar_name, ncl))) goto ppml_cleanup;
             for (g = 0; g < G; g++) {
                 if (slope_only[g] || !(dof_flags & 4)) continue;
                 /* an effect is nested in itself */
                 ST_int is_nested = g == same ? 1 : ctools_fe_nested_in_cluster(
                     g_ppml_state->factors[g].levels,
-                    g_ppml_state->factors[g].num_levels, cluster_ids, N);
+                    g_ppml_state->factors[g].num_levels, ids, N);
                 if (is_nested < 0) { output_rc = 920; goto ppml_cleanup; }
                 nested[g] |= is_nested;
             }
         }
+        free(cluster_raw_values);
+        cluster_raw_values = NULL;
         if (num_clusters < 2) {
             SF_error("cppmlhdfe: each cluster dimension requires at least two retained clusters\n");
             output_rc = 459; goto ppml_cleanup;
@@ -2996,19 +3018,14 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
                              (vcetype == 4 && cluster_raw_values))) {
 
             ctools_vce_data d;
-            /* For a single sandwich, the centered slope system is equivalent
-             * and avoids cancellation from large regressor means. Multiway
-             * PSD correction needs the full system including the constant. */
+            /* The centered slopes are orthogonal to the constant. Combine
+             * all subset covariances before restoring its original units. */
             ST_int vce_K = K_with_cons;
-            /* with a single sandwich, X_eff already holds the centered
-             * columns (x_eff_centered above) */
-            if (single_sandwich) {
-                for (i = 0; i < K_keep; i++) {
-                    inv_xx_ext[i*K_with_cons+K_keep] = 0;
-                    inv_xx_ext[K_keep*K_with_cons+i] = 0;
-                }
-                inv_xx_ext[K_keep*K_with_cons+K_keep] = 1.0/N_ref;
+            for (i = 0; i < K_keep; i++) {
+                inv_xx_ext[i*K_with_cons+K_keep] = 0;
+                inv_xx_ext[K_keep*K_with_cons+i] = 0;
             }
+            inv_xx_ext[K_keep*K_with_cons+K_keep] = 1.0/N_ref;
             d.X_eff = X_eff;
             d.D = inv_xx_ext;
             ST_double *vce_resid_work = vce_resid;
@@ -3063,29 +3080,38 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             } else {
                 ST_double dof_adj = (ST_double)num_clusters / (num_clusters - 1);
                 ST_double *V_term = calloc((size_t)K_with_cons * K_with_cons, sizeof(ST_double));
-                if (!V_term) output_rc = 920;
+                /* Reuse one or two work columns, alternating so that each
+                 * lexicographic intersection reads disjoint input arrays.
+                 * The covariance sum retains its original subset order. */
+                size_t buffers = cluster_cols > 2 ? 2 : cluster_cols > 1 ? 1 : 0;
+                ST_int *work = buffers ? malloc(buffers * N * sizeof(*work)) : NULL;
+                if (!V_term || (buffers && !work)) output_rc = 920;
                 for (ST_int subset = 1; subset <= cluster_terms && !output_rc; subset++) {
-                    ST_int ncl, bits = 0;
-                    for (ST_int bit = subset; bit; bit >>= 1) bits += bit & 1;
-                    /* one dimension: the ids built for the nesting check
-                     * above, which nothing has changed since */
-                    if (cluster_terms == 1) ncl = num_clusters;
-                    else if (load_column[K + G + subset - 1] < K + G) {
-                        const ST_int same = load_column[K + G + subset - 1] - K;
-                        output_rc = ppml_ids_of_effect(g_ppml_state->factors[same].levels,
-                            g_ppml_state->factors[same].num_levels,
-                            cluster_raw_values + (size_t)(subset - 1) * N_orig, N, cluster_ids, &ncl);
-                        if (output_rc) break;
-                    } else if (ctools_numeric_to_cluster_ids(
-                            cluster_raw_values + (size_t)(subset - 1) * N_orig,
-                            N, cluster_ids, &ncl)) {
-                        output_rc = 920; break;
+                    ST_int ncl = 0, bits = 0;
+                    const ST_int *ids = NULL;
+                    for (ST_int dim = 0; dim < cluster_cols; dim++) {
+                        if (!(subset & (1 << dim))) continue;
+                        const ST_int *next = cluster_ids + (size_t)dim * N;
+                        if (!bits) {
+                            ids = next;
+                            ncl = cluster_counts[dim];
+                        } else {
+                            ST_int *out = ids == work ? work + N : work;
+                            if (ctools_intersect_cluster_ids_sorted(ids, next, N, out, &ncl)) {
+                                output_rc = 920;
+                                break;
+                            }
+                            ids = out;
+                        }
+                        bits++;
                     }
-                    output_rc = ctools_vce_cluster(&d, cluster_ids, ncl, dof_adj, V_term);
+                    if (output_rc) break;
+                    output_rc = ctools_vce_cluster(&d, ids, ncl, dof_adj, V_term);
                     ST_double sign = bits % 2 ? 1.0 : -1.0;
                     for (i = 0; i < K_with_cons * K_with_cons && !output_rc; i++)
                         V_ext[i] += sign * V_term[i];
                 }
+                free(work);
                 free(V_term);
             }
             if (vce_resid_work && vce_resid_work != vce_resid) free(vce_resid_work);
@@ -3098,9 +3124,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             /* Centered-system sandwich is numerically stable even when a
              * regressor has a huge mean. Transform only the constant row and
              * column back to the reported parameterization. */
-            if (single_sandwich) {
-                ppml_uncenter_vce(V_ext, means_x, K_keep);
-            }
+            ppml_uncenter_vce(V_ext, means_x, K_keep);
             for (i = 0; i < K_with_cons; i++) {
                 if ((output_rc = ctools_mat_store("__cppmlhdfe_scales", 1, i+1,
                                                   i < K_keep ? stdev_x[keep_idx[i]] : 1.0)))
@@ -3400,6 +3424,7 @@ ppml_cleanup:
     ctools_release_later(inv_xx_ext);
     ctools_release_later(cluster_ids);
     ctools_release_later(stdev_x);
+    ctools_release_later(origin_x);
     ctools_release_later(w_user_compact);
     ctools_release_later(offset_compact);
 

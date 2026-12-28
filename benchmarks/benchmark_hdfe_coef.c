@@ -32,7 +32,10 @@
  *          years in blocks; binrows: units of 64 rows and a random effect
  *          large enough for the bins; few kept levels: firms that meet three
  *          of 500 occupations, workers in sectors they rarely leave); four:
- *          u4 wfyg wfyhg wfyr wfyq wfyn readme4 rd<rows> (wfyq: wfy and
+ *          panel20 panel20t u4 wfyg wfyhg wfyr wfyq wfyn readme4 rd<rows>
+ *          (panel20 and panel20t have N/20 units, 20 periods and random
+ *          groups of 100 and 1000 levels, in unit and period order
+ *          respectively. Use a multiple of 20 for N. wfyq: wfy and
  *          twelve random levels; wfyn: wfy and the years in fours, whose
  *          indicators the years' add up to; readme4: readme3 with 500
  *          random industries, rd<rows>: the same with firms of that many
@@ -413,6 +416,21 @@ static int design_make(design *P, const char *name, int N)
             const int s = uniform() < 0.02 ? below(nt / 30) : school;
             a[i] = i / rows;
             b[i] = clamp(s * 30 + below(30), 0, nt - 1);
+        }
+    }
+    else if (!strcmp(name, "panel20") || !strcmp(name, "panel20t"))
+    {
+        if (N % 20)
+            return -1;
+        const int by_period = !strcmp(name, "panel20t");
+        P->G = 4;
+        for (int i = 0; i < N; i++)
+        {
+            const int j = by_period ? (i % 20) * (N / 20) + i / 20 : i;
+            a[j] = i / 20;
+            b[j] = i % 20;
+            c[j] = below(100);
+            P->id[3][j] = below(1000);
         }
     }
     else if (!strcmp(name, "u3") || !strcmp(name, "u4") || !strcmp(name, "u5") ||

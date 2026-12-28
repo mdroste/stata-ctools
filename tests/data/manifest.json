@@ -19,9 +19,17 @@
     "sha256": "24d54bf857c161046058ba1997e579bfb1c8d4dde4afaf7a0cbdb224f3a3464e",
     "url": "https://www.stata-press.com/data/r18/cancer.dta"
   },
+  "cattaneo2": {
+    "sha256": "631e926eb9981828ba2e542b32c16ae08f336b9efa10621651a8a185405e0577",
+    "url": "https://www.stata-press.com/data/r19/cattaneo2.dta"
+  },
   "census": {
     "sha256": "7369f818b6097437415736570f6107e0d8c5a083a5858462a66e6a19aee026d1",
     "url": "https://www.stata-press.com/data/r18/census.dta"
+  },
+  "child": {
+    "sha256": "435d00c52b13e869024ac9ebfbaaaebd99afc23e07aa8f8a9ea1825142c74754",
+    "url": "https://www.stata-press.com/data/r19/child.dta"
   },
   "countxmpl": {
     "sha256": "71f43ddcd0c60f892c089ee0b30eaec91917a1d17e93672ec41d6e7097a2c278",
@@ -67,9 +75,29 @@
     "sha256": "fa0c8a88dcc3283688b3cbb1197752bf3dc280087b89da36c755bcf98690b98b",
     "url": "https://www.stata-press.com/data/r18/nlswork.dta"
   },
+  "parent": {
+    "sha256": "511a619e8fd3dee74869de2f4135d85d99102a1379a3d0357b2861a579f5f36e",
+    "url": "https://www.stata-press.com/data/r19/parent.dta"
+  },
   "pig": {
     "sha256": "386428521504899cb97dd920c5ccfc57a12d134425c3cd39bb9bd3c00b720161",
     "url": "https://www.stata-press.com/data/r18/pig.dta"
+  },
+  "reshape1": {
+    "sha256": "f4dba179eaf6431df4368fa418a6de2f5936f66eeb5627521d459556fb68fd03",
+    "url": "https://www.stata-press.com/data/r19/reshape1.dta"
+  },
+  "reshape3": {
+    "sha256": "46e06f6daf483b0dc2de505885795aa7620ce06f4e8e7c1e17955e6e58e954d8",
+    "url": "https://www.stata-press.com/data/r19/reshape3.dta"
+  },
+  "reshape4": {
+    "sha256": "30dcf3c4a86bc36ea51b6dcffd16f90b8e25b1f52f7910baab4421e94e66f2e4",
+    "url": "https://www.stata-press.com/data/r19/reshape4.dta"
+  },
+  "reshape6": {
+    "sha256": "f861a3579435a7dc1fc796ce0a00765ddc516ddbfadd5c2449b490e7690d7fcf",
+    "url": "https://www.stata-press.com/data/r19/reshape6.dta"
   },
   "ships": {
     "sha256": "d015e0b262ebff647b5a2eb2c64260c5fd84ef7e05049595f888a7967612ba6b",

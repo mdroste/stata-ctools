@@ -426,6 +426,27 @@ int main(void)
         for (int mode = 0; mode < 3; mode++)
             compare(path, mode, 0, true, 0, mode != 2, mode != 2, 4);
     }
+    /* A long field outside colrange() need not retain a streamed input.
+     * Bringing the other long field into range exercises compact strL offsets.
+     * Include a quoted newline, a short row and a combined row/column range. */
+    f = fopen(path, "wb");
+    assert(f);
+    fputs("skip,id,name,tail\n", f);
+    for (int i = 0; i < 2100; i++) fputc('x', f);
+    fputs(",1,\"line\nbreak\",", f);
+    for (int i = 0; i < 2100; i++) fputc('y', f);
+    fputs("\nx,2\ny,3,last,z\n", f);
+    fclose(f);
+    strcpy(startcol, "2");
+    strcpy(endcol, "3");
+    compare(path, CIMPORT_BINDQUOTES_STRICT, 0, true, 0, true, true, 1);
+    strcpy(first, "4");
+    strcpy(last, "5");
+    compare(path, CIMPORT_BINDQUOTES_STRICT, 0, true, 0, false, false, 1);
+    first[0] = last[0] = 0;
+    strcpy(startcol, "3");
+    endcol[0] = 0;
+    compare(path, CIMPORT_BINDQUOTES_STRICT, 0, true, 0, false, true, 1);
     startcol[0] = endcol[0] = 0;
     /* Later blocks change the final storage type: preserve original numeric
      * precision on double promotion and spelling on numeric-to-text promotion. */

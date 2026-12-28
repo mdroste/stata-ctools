@@ -276,12 +276,11 @@ static int cio_dbf_records(cio_dataset *dataset, const char *path, const unsigne
         if (c->is_string)
         {
             c->strings = cio_realloc(NULL, total, sizeof(char *));
-            c->lengths = cio_realloc(NULL, total, sizeof(size_t));
             c->arena = 1;
         }
         else
             c->numbers = cio_realloc(NULL, total, sizeof(double));
-        if (c->is_string ? !c->strings || !c->lengths : !c->numbers)
+        if (c->is_string ? !c->strings : !c->numbers)
         {
             result = 909;
             goto done;
@@ -328,7 +327,6 @@ static int cio_dbf_records(cio_dataset *dataset, const char *path, const unsigne
                         else
                             atomic_store(&failed, 1);
                         c->strings[obs] = p;
-                        c->lengths[obs] = len;
                         if ((int)len > width[j])
                             width[j] = (int)len;
                     }

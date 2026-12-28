@@ -119,6 +119,84 @@ forvalues variant=1/3 {
     erase "`exposed_csv'.csv"
     erase "`exposed_csv'.do"
 }
+// Storage, label attachment, arbitrary characteristics and exact IDs
+// remain part of equality even when one computed column allows rounding.
+program coverage_mutate_field
+    args mutation
+    if "`mutation'"=="swap" replace id=2000000003-id in 1/2
+    if "`mutation'"=="round" recast float id, force
+    if "`mutation'"=="type" recast double g
+    if "`mutation'"=="width" recast str20 s
+    if "`mutation'"=="source" char x[source]
+    if "`mutation'"=="attachment" {
+        label copy groups identical
+        label values group identical
+    }
+    if "`mutation'"=="perturb" replace computed=computed*(1+1e-8)
+end
+coverage_fixture 1
+quietly recast double id
+quietly replace id=id+1000000000
+char x[source] "original"
+gen double computed=x
+foreach mutation in swap round type width source attachment perturb {
+    local before=$TESTS_FAILED
+    coverage_data, reference(coverage_mutate_field none) candidate(coverage_mutate_field `mutation') ///
+        approximate(computed) name("field `mutation'")
+    _oh_record `=$TESTS_FAILED==`before'+("`mutation'"!="perturb")' "field `mutation' evaluated correctly"
+}
+
+foreach result in 1.5 1.1 {
+    gen double out=`result'
+    coverage_median_autotype
+    local target=cond(`result'==float(`result'),"float","double")
+    capture assert "`: type out'"=="`target'" & out==`result'
+    _oh_record `=!_rc' "median reference preserves `result' exactly in `target'"
+    drop out
+}
+
+// The candidate may use a different random stream. Entirely ineligible
+// draws and changes to retained excluded observations are both errors.
+program coverage_bad_sample
+    args mutation
+    if "`mutation'"=="omit" {
+        * Substitute an eligible ID of the same stratum for an excluded ID.
+        keep if id>451 | id==1
+        exit
+    }
+    sample 0 if id<451, by(group)
+    quietly replace y=999999
+end
+coverage_fixture 1
+foreach side in "<451" ">450" {
+    local before=$TESTS_FAILED
+    coverage_sampling, reference(bsample 25 if id<451, strata(group)) ///
+        candidate(bsample 25 if id`side', strata(group)) eligible(if id<451) name("bootstrap `side'")
+    _oh_record `=$TESTS_FAILED==`before'+("`side'"==">450")' "bootstrap eligibility `side'"
+}
+foreach mutation in omit change {
+    local before=$TESTS_FAILED
+    coverage_sampling, reference(sample 0 if id<451, by(group)) candidate(coverage_bad_sample `mutation') ///
+        eligible(if id<451) name("excluded rows `mutation'")
+    _oh_record `=$TESTS_FAILED==`before'+1' "excluded rows `mutation' rejected"
+}
+
+// An omitted or incorrect first row is invisible in the last r() pair.
+program coverage_distinct_table, rclass
+    args mutation
+    preserve
+    if "`mutation'"=="wrong" quietly replace g=1
+    if "`mutation'"=="omit" distinct s if id<451
+    else distinct g s if id<451
+    return add
+end
+foreach mutation in omit wrong correct {
+    local before=$TESTS_FAILED
+    coverage_count, reference(distinct g s if id<451) candidate(coverage_distinct_table `mutation') ///
+        name("distinct `mutation'")
+    _oh_record `=$TESTS_FAILED==`before'+("`mutation'"!="correct")' "distinct table `mutation'"
+}
+
 // idcluster(): ids that split or merge cluster copies are rejected
 program coverage_bad_idcluster
     args mutation

@@ -1014,7 +1014,12 @@ if _rc == 0 {
         restore
     }
     else local csv_rc = _rc
-    * (the same text: both print %10.0g)
+    * The native CSV retains double precision. Check the unrounded file
+    * against the dataset and its %10.0g projection against binscatter.
+    if !`csv_rc' & !`sd_rc' {
+        if mreldif(_sd_csv, _sd_ct) != 0 local csv_rc 9
+        mata: st_matrix("_sd_csv", strtoreal(strofreal(st_matrix("_sd_csv"), "%10.0g")))
+    }
     local csv_msg
     if `csv_rc' | `do_rc' local csv_msg csv rc `csv_rc', do rc `do_rc'
     else if rowsof(_sd_csv) != rowsof(_sd_ref) local csv_msg csv rows `=rowsof(_sd_csv)' vs `=rowsof(_sd_ref)'
@@ -1457,11 +1462,8 @@ capture {
     local j = 0
     foreach v in by_group bin_id x_mean y_mean n_obs {
         local ++j
-        * svmat stores float columns by default: require exactly the values
-        * representable in the file's declared storage type, not just rows.
-        local type : type `v'
-        if "`type'" == "float" assert `v' == float(`saved_bins'[_n, `j'])
-        else assert `v' == `saved_bins'[_n, `j']
+        assert "`: type `v''"=="double"
+        assert `v' == `saved_bins'[_n, `j']
     }
 }
 if !_rc test_pass "[savedata] exact bin coordinates and counts saved"

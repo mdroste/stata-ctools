@@ -10,11 +10,13 @@ mata:
 real scalar _cc_relv(real matrix A, real matrix R)
 {
     real scalar i, j, m, s
+    if (rows(R)!=cols(R) | rows(A)!=rows(R) | cols(A)!=cols(R) | missing(A) | missing(R)) return(1)
     m = 0
     for (i = 1; i <= rows(R); i++) {
         for (j = 1; j <= cols(R); j++) {
             s = sqrt(abs(R[i, i] * R[j, j]))
             if (s > 0) m = max((m, abs(A[i, j] - R[i, j]) / s))
+            else if (A[i,j] != R[i,j]) return(1)
         }
     }
     return(m)
@@ -102,6 +104,15 @@ void _cc_conley(string scalar xv, string scalar fev, string scalar wv, string sc
 }
 end
 
+capture noisily {
+    mata: assert(_cc_relv(I(2), I(2))==0)
+    mata: assert(_cc_relv(J(2,2,.), I(2))>0)
+    mata: assert(_cc_relv(I(3), I(2))>0)
+    mata: assert(_cc_relv(diag((2,200)), diag((2,0)))>0)
+    mata: assert(_cc_relv(J(2,2,1), I(2))>0)
+}
+if _rc test_fail "Conley comparator rejects invalid covariance matrices" "r(`=_rc')"
+else test_pass "Conley comparator rejects invalid covariance matrices"
 quietly {
 
 clear

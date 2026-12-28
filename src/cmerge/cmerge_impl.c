@@ -1664,6 +1664,7 @@ static struct {
     int32_t *urow;     /* owned [n]: their rows of the using keys, in key order */
     int nkeys, n_keepusing, merge_var_idx;
     int key_idx[CMERGE_MAX_KEYVARS];
+    double stream_seconds;  /* exclude Stata's set obs between calls */
 } g_tail;
 
 static void cmerge_tail_free(void)
@@ -1945,8 +1946,9 @@ static ST_retcode cmerge_stream(const char *args)
         "_cmerge_p2_reorder", "_cmerge_p2_permute", "_cmerge_p2_write_meta", "_cmerge_p2_cleanup"};
     for (size_t i = 0; i < sizeof(unused) / sizeof(*unused); i++) SF_scal_save((char *)unused[i], 0.0);
     SF_scal_save("_cmerge_n_output_vars", (double)SF_nvars());
-    SF_scal_save("_cmerge_p2_store", (ctools_timer_ms() - t0) / 1000.0);
-    SF_scal_save("_cmerge_p2_total", (ctools_timer_ms() - t0) / 1000.0);
+    g_tail.stream_seconds = (ctools_timer_ms() - t0) / 1000.0;
+    SF_scal_save("_cmerge_p2_store", g_tail.stream_seconds);
+    SF_scal_save("_cmerge_p2_total", g_tail.stream_seconds);
     CTOOLS_SAVE_THREAD_INFO("_cmerge");
     return 0;
 }
@@ -1954,6 +1956,7 @@ static ST_retcode cmerge_stream(const char *args)
 /* The using-only rows of stream, in the last observations of the data */
 static ST_retcode cmerge_tail(void)
 {
+    const double t0 = ctools_timer_ms();
     const size_t N = (size_t)SF_nobs();
     if (g_tail.n == 0) return 0;
     if (g_tail.n > N) return 198;
@@ -1977,6 +1980,9 @@ static ST_retcode cmerge_tail(void)
     int changed;
     stata_retcode rc = cmerge_write_output(&w, &updated, &conflict, &changed);
     free(none);
+    const double elapsed = g_tail.stream_seconds + (ctools_timer_ms() - t0) / 1000.0;
+    SF_scal_save("_cmerge_p2_store", elapsed);
+    SF_scal_save("_cmerge_p2_total", elapsed);
     cmerge_tail_free();
     if (rc != STATA_OK) SF_error("cmerge: Failed to store output data\n");
     return ctools_stata_rc(rc);

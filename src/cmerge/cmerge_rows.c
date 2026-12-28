@@ -512,7 +512,7 @@ static void range_join(key_range *a, key_range b)
 }
 
 /* The combined slots of the keys of both sides, or 0 when a value is not an
- * integer or the slots are too many; sample > 1 looks at every sample-th row. */
+ * integer or the slots are too many. The sample can reject a layout early. */
 static size_t direct_layout(direct_keys *D, const stata_data *mk, const stata_data *uk, int nkeys,
                             size_t limit, int sampled, int parts)
 {
@@ -527,6 +527,9 @@ static size_t direct_layout(direct_keys *D, const stata_data *mk, const stata_da
             const size_t n = d->nobs;
             if (sampled) {
                 range_join(&all, range_of(v, 0, n, n / 64 + 1, D->missval));
+                /* The loader may already have seen a rare missing key
+                 * between the sampled rows. Account for it immediately. */
+                if (d->vars[k].missing_state == CTOOLS_MISSING_SOME) all.miss = 1;
                 continue;
             }
             key_range part[CM_ROWS_MAX_PARTS];
@@ -541,7 +544,8 @@ static size_t direct_layout(direct_keys *D, const stata_data *mk, const stata_da
         if (all.bad || (all.any && all.hi - all.lo >= (double)limit)) return 0;
         D->lo[k] = all.any ? all.lo : 0;
         D->span[k] = all.any ? (size_t)(all.hi - all.lo) + 1 : 0;
-        D->extent[k] = D->span[k] + (all.miss || sampled ? CM_MISSING_CODES : 0);
+        /* The full pass recalculates every extent before table allocation. */
+        D->extent[k] = D->span[k] + (all.miss ? CM_MISSING_CODES : 0);
         if (D->extent[k] == 0) D->extent[k] = 1;
         if (slots > limit / D->extent[k]) return 0;
         slots *= D->extent[k];

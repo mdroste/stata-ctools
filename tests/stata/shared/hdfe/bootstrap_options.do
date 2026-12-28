@@ -156,7 +156,7 @@ if mreldif(R1, R2) < 1e-7 & mreldif(V1, V2) < 1e-7 & "`s1'" == "`s2'" ///
     test_pass "cppmlhdfe saving(): the prefix's replicates and RNG state"
 else test_fail "cppmlhdfe saving()" "reps `=mreldif(R1, R2)' V `=mreldif(V1, V2)'"
 
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 300
 civreghdfe ln_wage (ttl_exp = age hours) tenure, absorb(idcode) ///
     vce(bootstrap, reps(8) seed(8) draws(stata) cluster(idcode) saving(`f1', replace double) nodots)
@@ -229,7 +229,7 @@ if mreldif(V1, V2) < 1e-6 test_pass "cppmlhdfe fweighted rows: the prefix on the
 else test_fail "cppmlhdfe fweighted rows" "V `=mreldif(V1, V2)'"
 * civreghdfe (which the prefix cannot run): the same draws through
 * bsample on the expanded data, passed as _bsdraws()
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 300
 gen w = 1 + mod(idcode, 3)
 civreghdfe ln_wage (ttl_exp = age hours) tenure [fw=w], absorb(idcode) vce(bootstrap, reps(4) seed(8) draws(stata) nodots)
@@ -333,7 +333,7 @@ if "`names'" == "fid_lb fid_ub" & `m1' < 1e-5 & `m2' < 1e-5 ///
     test_pass "cppmlhdfe ci: percentile bounds of ppmlhdfe's effects on the same draws"
 else test_fail "cppmlhdfe ci" "names `names' lb `m1' ub `m2'"
 * civreghdfe: its own savefe on each replicate (fweights)
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 200
 quietly civreghdfe ln_wage (ttl_exp = age hours) tenure, absorb(idcode)
 keep if e(sample)
@@ -370,7 +370,7 @@ if "`names'" == "cs1_lb cs1_ub" & `m1' < 1e-6 & `m2' < 1e-6 ///
 else test_fail "civreghdfe ci" "names `names' lb `m1' ub `m2'"
 
 
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 120
 keep ln_wage age ttl_exp tenure idcode year
 drop if missing(ln_wage, age, ttl_exp, tenure)
@@ -444,7 +444,7 @@ else test_fail "creghdfe slopes alone fevce" "`se1' worst `worst'"
 * Wild bootstrap: absorbing the slopes or adding them as regressors gives
 * the same restricted model, so the same p-values and intervals (nested
 * and projected paths)
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 120
 drop if missing(ln_wage, age, ttl_exp, tenure)
 local a1 idcode##c.ttl_exp
@@ -502,7 +502,7 @@ if mreldif(P1, P2) < 1e-7 & P1[1, 1] > 0.01 test_pass "cppmlhdfe score bootstrap
 else test_fail "cppmlhdfe wild slopes" "p `=P1[1, 1]' vs `=P2[1, 1]'"
 
 
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 400
 civreghdfe ln_wage (ttl_exp = hours wks_ue) tenure age, absorb(idcode year, savefe) ///
     fevce(bootstrap, reps(10) seed(3) sestub(s0) nodots)
@@ -519,7 +519,7 @@ else test_fail "civreghdfe partial() savefe" "worst `worst'"
 * year, the second effect, it is partialled to rounding noise rather than
 * exactly zero (a variable constant within the first effect is exactly
 * zero after the first sweep)
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 400
 gen byte grp = mod(year, 3) == 0
 civreghdfe ln_wage (ttl_exp = hours wks_ue) tenure age, absorb(idcode year, savefe) ///
@@ -600,7 +600,7 @@ else test_fail "tiny strata draws(stata)" "V `=mreldif(V1, V2)' rng `same'"
 
 * mse: e(vcetype) Bstrap * and e(mse), as _bs_sum; the level() of the
 * command sets the bootstrap's, as for bootstrap
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if idcode <= 200
 local bad
 foreach cmd in creghdfe cppmlhdfe civreghdfe {

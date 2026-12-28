@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cjoinby##syntax"}{...}
 {viewerjumpto "Description" "cjoinby##description"}{...}
 {viewerjumpto "Options" "cjoinby##options"}{...}
@@ -187,7 +187,9 @@ of each master observation; {cmd:joinby} keeps it on one of the pairings.
 {pstd}
 By default, an error or interruption restores the master data. Recovery uses
 an in-memory copy of the observations the join moves on Stata 16 or later,
-and {help preserve} on earlier versions. {opt snapshot} selects
+and {help preserve} on earlier versions. A final sort that may move
+additional rows or the replacement or truncation of {cmd:strL} columns
+also uses {cmd:preserve} during that step. {opt snapshot} selects
 {cmd:preserve} on every version. The plugin
 accepts at most 2,147,483,647 observations in each input and in the
 result. {opt compat(joinby)} uses Stata's own limits.

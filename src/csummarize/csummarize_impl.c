@@ -122,6 +122,7 @@ typedef struct
     int weight, marker; /* plugin variables, or 0 */
     cs_wtype wtype;
     int detail, meanonly, verbose;
+    int final_only; /* one result requested for an ordinary numeric varlist */
     int fields;
     int in1, in2;
     /* the if condition */
@@ -345,7 +346,7 @@ static ST_retcode cs_parse_filter(cs_plan *p)
     return 0;
 }
 
-static ST_retcode cs_plan_build(const char *args, cs_plan **out)
+static ST_retcode cs_plan_build(const char *args, int rows, cs_plan **out)
 {
     cs_plan *p = calloc(1, sizeof(*p));
     char wtype[16] = "none";
@@ -397,6 +398,12 @@ static ST_retcode cs_plan_build(const char *args, cs_plan **out)
     }
     if (!(rc = cs_parse_columns(p, length)))
         rc = cs_parse_filter(p);
+    /* Quiet calls and meanonly use only the last variable's r() results.
+     * Keep the full plan for validation and for the reduction boundaries.
+     * With no column expressions and no strings, source j is column j. */
+    p->final_only = !rc && rows == 1 && p->ncols > 1 && !length &&
+                    p->nsources == p->ncols && !p->nby && !p->weight &&
+                    !p->marker && p->filter < 0;
     return rc;
 }
 
@@ -620,7 +627,7 @@ static void cs_read_chunk(cs_run *r, cs_worker *w, int chunk)
         if (!n)
             continue;
         int rc = 0;
-        for (int k = 0; k < p->nsources; k++)
+        for (int k = p->final_only ? r->from : 0; k < p->nsources; k++)
         {
             const cs_source *source = &p->sources[k];
             const int j = source->direct - r->from;
@@ -894,6 +901,9 @@ static ST_retcode cs_summarize(const cs_plan *p, cs_space *s, int row1, int row2
     chunk = chunk < rows / most ? rows / most : chunk;
     r.chunk_rows = (chunk / CS_TILE + 1) * CS_TILE;
     r.nchunks = (int)((rows + r.chunk_rows - 1) / r.chunk_rows);
+    /* Narrow the buffers only once the original chunk sizes are fixed. */
+    if (p->final_only)
+        turn = 1;
     int64_t *values = malloc((size_t)turn * sizeof(*values));
     /* columns a few cache lines out of step, so that a tile's rows of many
      * columns do not compete for the same cache sets */
@@ -909,7 +919,7 @@ static ST_retcode cs_summarize(const cs_plan *p, cs_space *s, int row1, int row2
          cs_reserve((void **)&s->square, &s->square_size, (size_t)r.nchunks * turn,
                     sizeof(*s->square), 0)))
         rc = 920;
-    for (r.from = 0; r.from < p->ncols && !rc; r.from = r.to)
+    for (r.from = p->final_only ? p->ncols - 1 : 0; r.from < p->ncols && !rc; r.from = r.to)
     {
         double *out = results + (size_t)r.from * p->fields;
         double t0 = times ? ctools_timer_seconds() : 0;
@@ -1084,7 +1094,7 @@ static ST_retcode cs_run_command(const char *args)
     if (!rc && (ctools_parse_int_option(args, "rows", &rows) != CTOOLS_PARSE_OK || rows < 1))
         rc = 198;
     if (!rc)
-        rc = cs_plan_build(args, &p);
+        rc = cs_plan_build(args, rows, &p);
     if (rc == -1) /* a condition for Stata to evaluate */
     {
         cs_plan_free(p);

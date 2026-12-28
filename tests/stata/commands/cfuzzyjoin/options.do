@@ -10,6 +10,7 @@
 * and the child writes "1" (or "0 <why>") to <file>, so a crash fails that
 * check instead of the whole suite.
 if "`1'" == "child" {
+    do "tests/stata/lib/validate_setup.do"
     local check `2'
     local resfile `"`3'"'
     local ok 0
@@ -78,6 +79,7 @@ if "`1'" == "child" {
 
 do "tests/stata/lib/validate_setup.do"
 do "tests/stata/lib/cfuzzyjoin_helpers.do"
+local children `"`1'"'
 foreach ref in reclink matchit strgroup {
     capture which `ref'
     if _rc {
@@ -121,34 +123,10 @@ capture program drop _cfx_child
 program define _cfx_child
     * _cfx_child check testname: runs a check of the child section above in a
     * separate Stata process (same executable, working directory and ado-path)
-    args check testname
-    local exe : env CTOOLS_STATA_EXECUTABLE
-    if `"`exe'"' == "" {
-        local fl = cond(c(MP), "MP", cond(c(SE), "SE", "BE"))
-        if c(os) == "Windows" local exe `"`c(sysdir_stata)'Stata`fl'-64.exe"'
-        else local exe `"`c(sysdir_stata)'stata-`=lower("`fl'")'"'
-    }
-    capture confirm file `"`exe'"'
-    if _rc {
-        test_fail "`testname'" `"no Stata executable to run the check (`exe')"'
-        exit
-    }
-    tempfile res
+    args children check testname
+    * The Python launcher gives each child its own process and completion nonce.
+    local res `"`children'/`check'.txt"'
     tempname fh
-    local tmp = c(tmpdir)
-    if inlist(substr("`tmp'", -1, 1), "/", "\") local tmp = substr("`tmp'", 1, length("`tmp'") - 1)
-    * Parallel test runs must not overwrite or erase one another's driver.
-    local wrap `"`res'_child.do"'
-    file open `fh' using `"`wrap'"', write text replace
-    file write `fh' `"global S_ADO `"`c(adopath)'"'"' _n
-    file write `fh' `"cd "`c(pwd)'""' _n
-    local self "tests/stata/commands/cfuzzyjoin/options.do"
-    file write `fh' `"do "`self'" child `check' "`res'""' _n
-    file close `fh'
-    if c(os) == "Windows" quietly shell cd /d "`tmp'" && "`exe'" /e do "`wrap'"
-    else quietly shell cd "`tmp'" && "`exe'" -b do "`wrap'"
-    capture erase `"`wrap'"'
-    capture erase `"`res'_child.log"'
     capture confirm file `"`res'"'
     if _rc {
         test_fail "`testname'" "Stata stopped (crashed) before the check finished"
@@ -175,7 +153,7 @@ local rc = _rc
 capture assert missing(g)
 if !`rc' & !_rc test_pass "extra group: no observation selected gives missing groups"
 else test_fail "extra group: no observation selected gives missing groups" "r(`rc')"
-_cfx_child group "extra group without observations"
+_cfx_child "`children'" group "extra group without observations"
 _cfj_rows s : "abc"
 _cfj_gpar s, testname("extra group: one observation") opts(threshold(0.4))
 _cfj_rows s : "" "" ""
@@ -516,9 +494,9 @@ tempfile ue
 quietly save `ue'
 quietly use `m1', clear
 _cfj_ipar id name, using(`ue') testname("extra match all using strings empty") opts(idu(uid) txtu(uname))
-_cfx_child match_master "extra match without master records equals matchit"
-_cfx_child match_using "extra match without using records equals matchit"
-_cfx_child columns "extra match columns without observations"
+_cfx_child "`children'" match_master "extra match without master records equals matchit"
+_cfx_child "`children'" match_using "extra match without using records equals matchit"
+_cfx_child "`children'" columns "extra match columns without observations"
 * unicode, case and punctuation
 quietly use `cu', clear
 quietly gen long id = _n
@@ -721,8 +699,8 @@ _cfj_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: one mast
 quietly use `xm', clear
 quietly replace name = ""
 _cfj_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: all master names empty") opts(gen(score) minscore(0.3))
-_cfx_child link_master "extra link without master records equals reclink"
-_cfx_child link_using "extra link without using records equals reclink"
+_cfx_child "`children'" link_master "extra link without master records equals reclink"
+_cfx_child "`children'" link_using "extra link without using records equals reclink"
 * unicode, case and punctuation
 _cfj_rows name city : "Zürich Versicherung" "Zürich" "MÜLLER GmbH" "Köln" "O'Brien & Co." "Dublin" ///
     "café de flore" "Paris" "東京電力" "東京" "Straße 5" "Berlin"

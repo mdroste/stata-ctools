@@ -90,8 +90,11 @@ return code, an unfinished file, any failed or skipped check, or no passed
 check. `--stata-shuffle SEED` runs them in a random order,
 to find a test that depends on another.
 
-Set `CTOOLS_TEST_PLUGIN_DIR` to a folder with another build's plugin and ado
-files to test that build instead of `build/`.
+Set `CTOOLS_TEST_PLUGIN_DIR` to a folder containing the platform's plugin.
+Relative paths resolve from the repository root. The runner checks which file
+Stata finds before loading the plugin. Ado files in the selected folder take
+precedence over those in `build/`. The thread settings suite runs in a
+disposable home directory and checks persistence across two Stata sessions.
 
 Set `CTOOLS_TEST_FINGERPRINT` to a file path to have every Stata check write
 one line there, `P|case|name` (`F` failed, `S` skipped). Two such files show

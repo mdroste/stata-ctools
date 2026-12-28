@@ -418,8 +418,18 @@ int creshape_wide_levels(creshape_state *st, const creshape_scan *sc,
     }
     else
     {
-        /* j() listed the values: those without observations are reported
-         * and make no variables; the order of the list is kept */
+        /* Keep list order, with one output column per numeric value. The
+         * sorted observed values give us an index even for sparse j. */
+        size_t *position = NULL;
+        if (!st->string_j && n && st->nlevels > 1)
+        {
+            position = (size_t *)calloc(n, sizeof(*position));
+            if (!position)
+            {
+                free(nums);
+                return 920;
+            }
+        }
         size_t kept = 0;
         for (size_t l = 0; l < st->nlevels; l++)
         {
@@ -433,9 +443,31 @@ int creshape_wide_levels(creshape_state *st, const creshape_scan *sc,
                 free(lv->text);
                 continue;
             }
+            if (position)
+            {
+                const size_t index = (size_t)((const double *)hit - nums);
+                if (position[index])
+                {
+                    /* Prefer the plain spelling if listed. Otherwise the
+                     * first explicit spelling, including padding, stands. */
+                    creshape_level *first = &st->levels[position[index] - 1];
+                    char number[40];
+                    creshape_format_number(lv->num, number, sizeof(number));
+                    if (!strcmp(lv->text, number))
+                    {
+                        free(first->text);
+                        first->text = lv->text;
+                    }
+                    else
+                        free(lv->text);
+                    continue;
+                }
+                position[index] = kept + 1;
+            }
             lv->found = 1;
             st->levels[kept++] = *lv;
         }
+        free(position);
         st->nlevels = kept;
         if (!kept) {
             SF_error("creshape: none of the requested j() values are present\n");

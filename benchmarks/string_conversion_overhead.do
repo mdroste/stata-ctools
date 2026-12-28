@@ -15,9 +15,10 @@ set seed 82041
 * A private clock registration avoids helpers from an installed ctools copy.
 local plugin "ctools_windows.plugin"
 if c(os) == "Unix" local plugin "ctools_linux.plugin"
-if c(os) == "MacOSX" {
+if c(os) == "MacOSX" | strpos(lower(c(machine_type)), "mac") {
     local plugin "ctools_mac_x86.plugin"
-    if strpos(lower(c(machine_type)), "apple") | strpos(lower(c(machine_type)), "arm") ///
+    if strpos(lower(c(machine_type)), "apple") | strpos(lower(c(machine_type)), "arm") | ///
+        strpos(lower(c(machine_type)), "silicon") ///
         local plugin "ctools_mac_arm.plugin"
 }
 program conversion_clock, plugin using(`"`build'/`plugin'"')

@@ -44,7 +44,7 @@ def test_cpsmatch_publication_native():
     if os.name == 'nt':
         preamble = '#include <stdlib.h>\n#include <malloc.h>\nstatic int posix_memalign(void **p,size_t a,size_t n){abort();}\n'
     with tempfile.TemporaryDirectory(prefix='ctools-command-failures-') as tmp:
-        release_run(tmp, 'publication', preamble + ALLOC + '\n' + harness('cpsmatch_paths_oom'))
+        release_run(tmp, 'publication', preamble + ALLOC + '\n' + harness('cpsmatch_paths_oom'), ['ctools_cancel.c'])
         print('PASS matching allocation and publication failures', flush=True)
 
 
@@ -239,7 +239,14 @@ def test_destring_paths_native(parallel):
     Exercises the production converter and numeric parser with independent expected values,
     serial/OpenMP execution, and allocation/store/result-publication failures.
     """
-    run_program('ctools-destring-paths-', 'destring_paths', parallel, modules=('ctools_parse.c',))
+    modules = ["ctools_parse.c"]
+    if platform.system() == "Windows":
+        # MinGW resolves the unused sort and arena references in ctools_types.c,
+        # which this fixture includes for the numeric parser.
+        modules.append("ctools_arena.c")
+        modules.extend(p for p in sorted((ROOT / "src").glob("ctools_sort_*.c"))
+                       if p.name != "ctools_sort_pairs.c")
+    run_program("ctools-destring-paths-", "destring_paths", parallel, modules=modules)
 
 
 def test_encode_label_file_native():

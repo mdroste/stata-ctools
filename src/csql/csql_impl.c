@@ -21,6 +21,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <dirent.h>
 #include <sched.h>
 #include <sys/stat.h>
 #endif
@@ -886,15 +887,19 @@ static int read_stata_meta(csql_ctx *ctx, const char *meta, int use_if, const ch
         return csql_fail("the description of the data in memory does not match the variables", 198);
     }
     ctx->stata_N = (int64_t)SF_nobs();
-    ctx->stata_nobs = ctx->stata_N;
+    /* The table contains the plugin's in range. Keep _N and the scanner's
+     * absolute observation numbers intact for generate and replace. */
+    const int64_t first = SF_in1(), last = SF_in2();
+    ctx->stata_offset = first > 0 ? first - 1 : 0;
+    ctx->stata_nobs = first > 0 && last >= first ? last - first + 1 : 0;
     ctx->stata->next = ctx->sources;
     ctx->sources = ctx->stata;
-    if (use_if) {
+    if (use_if && ctx->stata_nobs) {
         int64_t n = 0;
-        ctx->stata_obs = malloc((size_t)(ctx->stata_N ? ctx->stata_N : 1) * sizeof(int32_t));
+        ctx->stata_obs = malloc((size_t)ctx->stata_nobs * sizeof(int32_t));
         if (!ctx->stata_obs) return csql_fail("out of memory", 920);
-        for (ST_int j = 1; j <= (ST_int)ctx->stata_N; j++)
-            if (SF_ifobs(j)) ctx->stata_obs[n++] = (int32_t)j;
+        for (int64_t j = first; j <= last; j++)
+            if (SF_ifobs((ST_int)j)) ctx->stata_obs[n++] = (int32_t)j;
         ctx->stata_nobs = n;
     }
     if (vars && *vars) {
@@ -1475,12 +1480,49 @@ static int make_dirs(const char *path)
     return 0;
 }
 
-static int file_exists(const char *path)
+/* A partitioned save without replace needs a new or empty folder, even
+ * when none of the incoming key values occurred in an earlier save. */
+static int partition_folder(const char *path)
 {
-    FILE *f = ctools_fopen(path, "rb");
-    if (!f) return 0;
-    fclose(f);
-    return 1;
+#ifdef _WIN32
+    csql_buf pattern = {0};
+    csql_buf_str(&pattern, path);
+    csql_buf_str(&pattern, "/*");
+    wchar_t *wide = pattern.p ? ctools_wpath(pattern.p) : NULL;
+    csql_buf_free(&pattern);
+    if (!wide) return 920;
+    WIN32_FIND_DATAW entry;
+    HANDLE h = FindFirstFileW(wide, &entry);
+    DWORD error = GetLastError();
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE)
+        return error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND ? 0 : 603;
+    int rc = 0;
+    do {
+        if (wcscmp(entry.cFileName, L".") && wcscmp(entry.cFileName, L"..")) {
+            rc = 602;
+            break;
+        }
+    } while (FindNextFileW(h, &entry));
+    if (!rc && GetLastError() != ERROR_NO_MORE_FILES) rc = 603;
+    FindClose(h);
+    return rc;
+#else
+    DIR *dir = opendir(path);
+    if (!dir) return errno == ENOENT ? 0 : 603;
+    int rc = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(dir))) {
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) {
+            rc = 602;
+            break;
+        }
+    }
+    if (!rc && errno) rc = 603;
+    closedir(dir);
+    return rc;
+#endif
 }
 
 static int is_dta_copy(const csql_copy_stmt *c)
@@ -1533,6 +1575,12 @@ static int write_dta_query(csql_ctx *ctx, const char *q, const char *path, const
 static void hive_value(csql_buf *b, const char *v)
 {
     static const char hex[] = "0123456789ABCDEF";
+    /* Keep NULL for SQL missing. Escape the first letter of literal null
+     * so that the two folders are distinct even without case sensitivity. */
+    if (!strcmp(v, "null")) {
+        csql_buf_str(b, "%6Eull");
+        return;
+    }
     for (const unsigned char *p = (const unsigned char *)v; *p; p++) {
         if ((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-') {
             char c = (char)*p;
@@ -1555,10 +1603,16 @@ static void combo_take(void *arg, char **t, size_t *l, int n)
 {
     combo_list *c = arg;
     if (c->failed) return;
+    for (int k = 0; k < n; k++) {
+        if (t[k] && memchr(t[k], 0, l[k])) {
+            c->failed = 198;
+            return;
+        }
+    }
     if (c->nrows == c->cap) {
         size_t cap = c->cap ? c->cap * 2 : 64;
         char **x = realloc(c->vals, cap * c->ncols * sizeof(char *));
-        if (!x) { c->failed = 1; return; }
+        if (!x) { c->failed = 920; return; }
         c->vals = x, c->cap = cap;
     }
     for (int k = 0; k < n; k++) {
@@ -1566,7 +1620,7 @@ static void combo_take(void *arg, char **t, size_t *l, int n)
         if (t[k]) {
             v = malloc(l[k] + 1);
             if (v) memcpy(v, t[k], l[k]), v[l[k]] = '\0';
-            else c->failed = 1;
+            else c->failed = 920;
         }
         c->vals[c->nrows * c->ncols + (size_t)k] = v;
     }
@@ -1684,21 +1738,26 @@ static int copy_dta(csql_ctx *ctx, const char *sql, csql_copy_stmt *cp, const ru
         }
         csql_buf_str(&b, " FROM __csql_copy ORDER BY ALL");
         rc = b.p ? query_texts(ctx, b.p, (int)ncols, combo_take, &combos, NULL) : 920;
-        if (!rc && combos.failed) rc = 920;
-    }
-    /* Without OVERWRITE_OR_IGNORE, every partition file is checked before
-     * any is written, so a conflict leaves the folder as it was */
-    for (size_t r = 0; !rc && !cp->overwrite && r < combos.nrows; r++) {
-        csql_buf dir = {0};
-        copy_partition_dir(&dir, cp->path, cols, ncols, combos.vals + r * ncols);
-        csql_buf_str(&dir, "/data_0.dta");
-        if (!dir.p) rc = 920;
-        else if (file_exists(dir.p)) {
-            snprintf(ctx->error, sizeof(ctx->error), "%sfile %s already exists; add OVERWRITE_OR_IGNORE (saving(..., replace))",
-                     prefix, dir.p);
-            rc = 602;
+        if (!rc && combos.failed) {
+            rc = combos.failed;
+            if (rc == 198)
+                snprintf(ctx->error, sizeof(ctx->error), "%sa partition value contains a zero byte", prefix);
         }
-        csql_buf_free(&dir);
+    }
+    if (!rc && !cp->overwrite) {
+        rc = partition_folder(cp->path);
+        if (rc == 602)
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "%sfolder %s is not empty; add OVERWRITE_OR_IGNORE (saving(..., replace))", prefix, cp->path);
+    }
+    /* Write each partition to a sibling temporary. Group commit checks
+     * destinations for aliases and publishes only after all writes succeed. */
+    ctools_output *stages = NULL;
+    ctools_output **group = NULL;
+    if (!rc && combos.nrows) {
+        stages = calloc(combos.nrows, sizeof(*stages));
+        group = calloc(combos.nrows, sizeof(*group));
+        if (!stages || !group) rc = 920;
     }
     for (size_t r = 0; !rc && r < combos.nrows; r++) {
         csql_buf dir = {0}, q = {0};
@@ -1706,12 +1765,8 @@ static int copy_dta(csql_ctx *ctx, const char *sql, csql_copy_stmt *cp, const ru
         rc = !dir.p ? 920 : make_dirs(dir.p) == 0 ? 0 : 603;
         if (rc == 603) snprintf(ctx->error, sizeof(ctx->error), "%scould not make the folder %s", prefix, dir.p);
         csql_buf_str(&dir, "/data_0.dta");
-        if (!rc && !dir.p) rc = 920;
-        if (!rc && !cp->overwrite && file_exists(dir.p)) {
-            snprintf(ctx->error, sizeof(ctx->error), "%sfile %s already exists; add OVERWRITE_OR_IGNORE (saving(..., replace))",
-                     prefix, dir.p);
-            rc = 602;
-        }
+        group[r] = &stages[r];
+        if (!rc) rc = dir.p ? ctools_output_prepare(group[r], dir.p, cp->overwrite) : 920;
         if (!rc) {
             csql_buf_str(&q, "SELECT * EXCLUDE (");
             for (size_t k = 0; k < ncols; k++) {
@@ -1735,11 +1790,16 @@ static int copy_dta(csql_ctx *ctx, const char *sql, csql_copy_stmt *cp, const ru
             run_args none = {0};
             ctx->query_text = inner.p;
             ctx->query_len = inner.len;
-            rc = q.p ? write_dta_query(ctx, q.p, dir.p, o, &none, prefix, rows) : 920;
+            rc = q.p ? write_dta_query(ctx, q.p, group[r]->temporary, o, &none, prefix, rows) : 920;
         }
         csql_buf_free(&dir);
         csql_buf_free(&q);
     }
+    if (!rc && combos.nrows) rc = ctools_output_commit_group(group, combos.nrows);
+    if (stages)
+        for (size_t r = 0; r < combos.nrows; r++) ctools_output_cleanup(&stages[r]);
+    free(group);
+    free(stages);
     for (size_t i = 0; i < combos.nrows * ncols; i++) free(combos.vals[i]);
     free(combos.vals);
     csql_exec_quiet(ctx, "DROP TABLE IF EXISTS temp.main.__csql_copy");
@@ -2195,7 +2255,9 @@ static int csql_run(const char *args)
         out.maxrows = o.maxrows;
         ctx->error[0] = '\0';
         rc = csql_result_output(ctx, &res, streaming, &out, &nrows, &ncols);
-        if (!(o.store && !rc && csql_store_pending())) DK(destroy_result)(&res);
+        /* Once the plan owns the result, even a later first-row error
+         * releases it via csql_store_free(), exactly once. */
+        if (!(o.store && csql_store_pending())) DK(destroy_result)(&res);
         if (rc) {
             if (rc == 1 && !ctx->error[0]) snprintf(ctx->error, sizeof(ctx->error), "--Break--");
             if (rc != 1 || ctx->error[0])

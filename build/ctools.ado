@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 
 program define ctools, rclass
     version 14.1
@@ -15,7 +15,7 @@ program define ctools, rclass
         exit 198
     }
 
-    local __ado_version "1.7.0"
+    local __ado_version "1.7.1"
     if "`update'" != "" {
         if "`version'`environment_check'`verbose'`permanently'" != "" | `"`threads'`exact'"' != "" {
             di as error "update may only be combined with force"
@@ -173,9 +173,9 @@ program define ctools, rclass
             di as error "exact() must be on or off"
             exit 198
         }
-        if "`__exact'" == "on" global CTOOLS_EXACT on
-        else global CTOOLS_EXACT
         if "`environment_check'" == "" & "`version'" == "" & `"`threads'"' == "" {
+            if "`__exact'" == "on" global CTOOLS_EXACT on
+            else global CTOOLS_EXACT
             if "`__exact'" == "on" di as text "cgenerate math: exact (generate's functions and results)"
             else di as text "cgenerate math: fast (ctools' kernels, within 2 ulp of generate)"
             exit
@@ -229,6 +229,9 @@ program define ctools, rclass
                 exit `plugin_rc'
             }
         }
+        * Commit only after the other requested settings have validated and saved.
+        if "`__exact'" == "on" global CTOOLS_EXACT on
+        if "`__exact'" == "off" global CTOOLS_EXACT
         if "`environment_check'" == "" & `"`threads'"' == "" exit
 
         capture noisily plugin call ctools_plugin, "threads_info"
@@ -303,7 +306,7 @@ program define ctools, rclass
     di as result "╚██████╗   ██║   ╚██████╔╝╚██████╔╝███████╗███████║"
     di as result " ╚═════╝   ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝"
     di as text ""
-    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.7.0"
+    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.7.1"
     di as text "{hline 60}"
     di as text ""
     di as text "{ul:Data Management}"
@@ -413,7 +416,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

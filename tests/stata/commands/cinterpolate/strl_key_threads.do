@@ -15,5 +15,24 @@ capture noisily {
 }
 if _rc test_fail "strL key with threads(2), twice: cinterpolate keeps known values" "r(`=_rc')"
 else test_pass "strL key with threads(2), twice: cinterpolate keeps known values"
+clear
+quietly set obs 20016
+gen long id = _n
+gen byte g = mod(id,12)
+gen double x = floor((id-1)/12)
+gen double expected = 3*x+g
+gen double y = expected if mod(x,4)!=2
+gen strL key = "a"*2100+string(g)
+sort id
+foreach threads in 1 4 {
+    capture noisily {
+        cinterpolate y x, gen(z) by(key) threads(`threads')
+        assert z==expected & id==_n & "`: sortedby'"=="id"
+        assert y==cond(mod(x,4)==2,.,expected)
+        drop z
+    }
+    if _rc test_fail "interleaved strL group gaps, `threads' threads" "r(`=_rc')"
+    else test_pass "interleaved strL group gaps, `threads' threads"
+}
 print_summary "cinterpolate strL key threads"
 global CTOOLS_TEST_COMPLETE "checks"

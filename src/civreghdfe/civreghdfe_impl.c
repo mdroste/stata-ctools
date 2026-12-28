@@ -1023,7 +1023,7 @@ static ST_retcode do_iv_regression(void)
     const int bs_retain = civreghdfe_boot_retain_requested && civreghdfe_boot_retain_hook;
     ST_int *bs_partial = NULL, *bs_collin_z = NULL;
     ST_double *bs_tilde = NULL, *bs_b = NULL;
-    ST_double *center_means = NULL;
+    ST_double *center_means = NULL, *shifts = NULL;
     ST_double *conley_c = NULL;  /* vce(conley): N x conley_nvars */
     civ_gram gram = {NULL, 0};   /* of the partialled columns */
     ST_int *gram_ix = NULL;      /* their places in it, see below */
@@ -2144,6 +2144,36 @@ static ST_retcode do_iv_regression(void)
         /* back to the columns' units, and Z's copy of X_exog */
         civ_columns_restore(part_cols, n_part, N);
     }
+    /* An explicit intercept must survive the rank tests on X, Z and
+     * [Z,X]. Translate before any Gram matrix or retained bootstrap copy
+     * is made. The last exogenous column is the constant, and pc->copy
+     * holds the matching instrument column. */
+    ST_double has_cons_value = 0;
+    SF_scal_use("__civreghdfe_has_cons", &has_cons_value);
+    if (!projection.status && !G && has_cons_value && !n_partial && K_exog > 0) {
+        int translate = 0;
+        for (ST_int p = 0; p < n_part - 1; p++) {
+            if (p == K_excl_in) continue;  /* y */
+            const civ_column *pc = &part_cols[p];
+            if (!(pc->sw > 0)) continue;
+            const ST_double ss = civ_wss_dev(pc->x, weights_c, N);
+            if (ss > 0 && fabs(pc->sum / pc->sw) > 100 * sqrt(ss / pc->sw)) {
+                translate = 1;
+                break;
+            }
+        }
+        if (translate) {
+            shifts = calloc((size_t)n_part, sizeof(*shifts));
+            if (!shifts) { iv_rc = 920; goto iv_cleanup; }
+            for (ST_int p = 0; p < n_part - 1; p++) {
+                civ_column *pc = &part_cols[p];
+                shifts[p] = pc->sum / pc->sw;
+                for (ST_int i = 0; i < N; i++) pc->x[i] -= shifts[p];
+                if (pc->copy) memcpy(pc->copy, pc->x, (size_t)N * sizeof(*pc->x));
+                pc->ss_unc = civ_wss(pc->x, weights_c, N);
+            }
+        }
+    }
     for (ST_int p = 0; p < n_part; p++) {
         ss_pre[col_excl + p] = part_cols[p].ss_pre;
         ss_unc[col_excl + p] = part_cols[p].ss_unc;
@@ -2911,9 +2941,8 @@ static ST_retcode do_iv_regression(void)
        (max(1, df_a), the nested-in-cluster convention), and nopartialsmall
        is ignored. dofminus() is the large-sample adjustment. */
     ST_int sdof_extra = sdofminus_opt + ((G > 0 || !nopartialsmall) ? n_partial_dof : 0);
-    ST_double small_value = 0, has_cons_value = 0;
+    ST_double small_value = 0;
     SF_scal_use("__civreghdfe_small", &small_value);
-    SF_scal_use("__civreghdfe_has_cons", &has_cons_value);
     ST_int small = G > 0 || small_value != 0;
     ST_int dofminus_vce = dofminus;
     ST_int df_a_small = df_a_for_vce + sdof_extra;
@@ -2956,70 +2985,45 @@ static ST_retcode do_iv_regression(void)
     ST_double iw = 0;
     if (!SF_scal_use("__civreghdfe_iweight", &iw) && iw == 1) xb.ex.N_diag = floor(N_eff);
 
-    /* Translate ill-conditioned models with an explicit constant before
-     * cross-products. A translation is exact model algebra; retain the
-     * ordinary path when means are small relative to variation. */
-    ST_int center_cons = -1;
-    ST_double center_y = 0;
-    if (!rc && G == 0 && has_cons_value != 0 && n_partial == 0 && K_exog > 0) {
-        ST_int c = K_exog - 1;
-        int is_one = 1, needs_center = 0;
-        for (ST_int i = 0; i < N; i++) if (X_exog_dem[(size_t)c * N + i] != 1.0) is_one = 0;
-        if (is_one) {
-            center_means = calloc((size_t)(K_total + K_iv), sizeof(ST_double));
-            if (!center_means) rc = 920;
-            ST_double sw = weights_c ? 0 : N;
-            if (weights_c) for (ST_int i = 0; i < N; i++) sw += weights_c[i];
-            for (ST_int k = 0; !rc && k < K_total + K_iv; k++) {
-                if (k == c || k == K_total + c) continue;
-                ST_double *x = k < K_exog ? X_exog_dem + (size_t)k * N :
-                    k < K_total ? X_endog_dem + (size_t)(k - K_exog) * N : Z_dem + (size_t)(k - K_total) * N;
-                ST_double m = 0;
-                for (ST_int i = 0; i < N; i++) m += (weights_c ? weights_c[i] : 1) * x[i];
-                m /= sw;
-                center_means[k] = m;
-                ST_double ss = civ_wss_dev(x, weights_c, N);
-                if (ss > 0 && fabs(m) > 100 * sqrt(ss / sw)) needs_center = 1;
-            }
-            if (!rc && needs_center) {
-                center_cons = c;
-                xb.ex.cons_col = c;
-                xb.ex.cons_means = center_means;
-                for (ST_int i = 0; i < N; i++) center_y += (weights_c ? weights_c[i] : 1) * y_dem[i];
-                center_y /= sw;
-                for (ST_int i = 0; i < N; i++) y_dem[i] -= center_y;
-                for (ST_int k = 0; k < K_total + K_iv; k++) {
-                    if (k == c || k == K_total + c) continue;
-                    ST_double *x = k < K_exog ? X_exog_dem + (size_t)k * N :
-                        k < K_total ? X_endog_dem + (size_t)(k - K_exog) * N : Z_dem + (size_t)(k - K_total) * N;
-                    for (ST_int i = 0; i < N; i++) x[i] -= center_means[k];
-                }
-                /* User-supplied moment matrices have the original units. */
-                for (int which = 0; which < 2; which++) {
-                    ST_double *dest = which ? xb.W0 : xb.S0;
-                    if (!dest) continue;
-                    ST_double *old = malloc((size_t)K_iv * K_iv * sizeof(ST_double));
-                    if (!old) { rc = 920; break; }
-                    memcpy(old, dest, (size_t)K_iv * K_iv * sizeof(ST_double));
-                    for (ST_int i = 0; i < K_iv; i++) for (ST_int j = 0; j < K_iv; j++) {
-                        ST_double value = old[i * K_iv + j];
-                        if (!which) {
-                            ST_double mi = center_means[K_total + i], mj = center_means[K_total + j];
-                            value += -mi * old[c * K_iv + j] - mj * old[i * K_iv + c] + mi * mj * old[c * K_iv + c];
-                        } else {
-                            if (i == c) for (ST_int k = 0; k < K_iv; k++) value += center_means[K_total + k] * old[k * K_iv + j];
-                            if (j == c) for (ST_int k = 0; k < K_iv; k++) value += center_means[K_total + k] * old[i * K_iv + k];
-                            if (i == c && j == c) for (ST_int k = 0; k < K_iv; k++) for (ST_int l = 0; l < K_iv; l++)
-                                value += center_means[K_total + k] * center_means[K_total + l] * old[k * K_iv + l];
-                        }
-                        dest[i * K_iv + j] = value;
+    /* Compact the translation with the columns retained by the rank
+     * checks. The solver and the reported diagnostics use these offsets. */
+    const ST_int center_cons = shifts ? K_exog - 1 : -1;
+    const ST_double center_y = shifts ? shifts[g_y] : 0;
+    if (!rc && shifts) {
+        const ST_int c = center_cons;
+        center_means = calloc((size_t)(K_total + K_iv), sizeof(*center_means));
+        if (!center_means) rc = 920;
+        if (!rc) {
+            for (ST_int k = 0; k < K_exog; k++) center_means[k] = shifts[g_exog[k]];
+            for (ST_int k = 0; k < K_endog; k++) center_means[K_exog + k] = shifts[g_endog[k]];
+            for (ST_int k = 0; k < K_iv; k++) center_means[K_total + k] = shifts[g_z[k]];
+            xb.ex.cons_col = c;
+            xb.ex.cons_means = center_means;
+            /* User-supplied moment matrices have the original units. */
+            for (int which = 0; which < 2; which++) {
+                ST_double *dest = which ? xb.W0 : xb.S0;
+                if (!dest) continue;
+                ST_double *old = malloc((size_t)K_iv * K_iv * sizeof(ST_double));
+                if (!old) { rc = 920; break; }
+                memcpy(old, dest, (size_t)K_iv * K_iv * sizeof(ST_double));
+                for (ST_int i = 0; i < K_iv; i++) for (ST_int j = 0; j < K_iv; j++) {
+                    ST_double value = old[i * K_iv + j];
+                    if (!which) {
+                        ST_double mi = center_means[K_total + i], mj = center_means[K_total + j];
+                        value += -mi * old[c * K_iv + j] - mj * old[i * K_iv + c] + mi * mj * old[c * K_iv + c];
+                    } else {
+                        if (i == c) for (ST_int k = 0; k < K_iv; k++) value += center_means[K_total + k] * old[k * K_iv + j];
+                        if (j == c) for (ST_int k = 0; k < K_iv; k++) value += center_means[K_total + k] * old[i * K_iv + k];
+                        if (i == c && j == c) for (ST_int k = 0; k < K_iv; k++) for (ST_int l = 0; l < K_iv; l++)
+                            value += center_means[K_total + k] * center_means[K_total + l] * old[k * K_iv + l];
                     }
-                    free(old);
+                    dest[i * K_iv + j] = value;
                 }
-                if (b0) {
-                    b0[c] -= center_y;
-                    for (ST_int k = 0; k < K_total; k++) if (k != c) b0[c] += center_means[k] * b0[k];
-                }
+                free(old);
+            }
+            if (b0) {
+                b0[c] -= center_y;
+                for (ST_int k = 0; k < K_total; k++) if (k != c) b0[c] += center_means[k] * b0[k];
             }
         }
     }
@@ -3034,9 +3038,7 @@ static ST_retcode do_iv_regression(void)
     if (!rc && !pre) rc = 920;
     ST_int *g_x = (ST_int *)malloc((size_t)(K_total > 0 ? K_total : 1) * sizeof(ST_int));
     if (!rc && !g_x) rc = 920;
-    /* the columns are as they were projected unless the constant's
-       translation below changed them */
-    if (!rc && center_cons < 0) {
+    if (!rc) {
         ST_double *const ZtZ = pre, *const ZtX = ZtZ + (size_t)K_iv * K_iv;
         ST_double *const Zty = ZtX + (size_t)K_iv * K_total, *const XtX = Zty + K_iv;
         for (ST_int k = 0; k < K_exog; k++) g_x[k] = g_exog[k];
@@ -3347,7 +3349,7 @@ static ST_retcode do_iv_regression(void)
             .K_endog = input.K_endog, .K_exog = input.K_exog, .K_excl = K_excl_in,
             .y = y_c, .X_endog = X_endog_c, .X_exog = X_exog_c,
             .Z_excl = Z_c + (size_t)N * input.K_exog,
-            .tilde = bs_tilde,
+            .tilde = bs_tilde, .shifts = shifts,
             .weights = has_weights ? weights_c : NULL, .weight_type = weight_type,
             .factors = state->factors,
             .partial = bs_partial,
@@ -3389,6 +3391,7 @@ static ST_retcode do_iv_regression(void)
 
 iv_cleanup:
     free(center_means);
+    free(shifts);
     /* Single exit: releases whatever the stage reached had allocated,
        including after a failed result publication. The memory is returned
        by a helper thread after the plugin call (ctools_release.h): at 10M

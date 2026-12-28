@@ -607,10 +607,8 @@ ST_retcode cbsample_main(const char *args) {
             obs_map = NULL;
             obs_start = in1;
         } else if (selection == CTOOLS_LOAD_MARKER) {
-            /* The sample marker, loaded as the only column, selects the rows */
-            int marker = SF_nvars();
-            rc = ctools_data_load(&by_filtered, &marker, 1, 0, 0,
-                                  CTOOLS_LOAD_MARKER | CTOOLS_LOAD_NO_SORT_ORDER);
+            /* The draw uses only the selected row numbers. */
+            rc = ctools_data_select(&by_filtered, 0, 0, CTOOLS_LOAD_MARKER);
             if (rc != STATA_OK) {
                 ctools_filtered_data_free(&by_filtered);
                 if (cluster_indices) free(cluster_indices);
@@ -713,9 +711,9 @@ ST_retcode cbsample_main(const char *args) {
             sort_vars[i] = (int)(i + 1);  /* 1-based */
         }
 
-        /* Sort using counting sort for integer group variables (optimal for ties),
-           fall back to LSD radix if data isn't suitable for counting sort */
-        rc = ctools_sort_dispatch(&by_filtered.data, sort_vars, total_by, SORT_ALG_COUNTING);
+        /* Keep an already ordered sample in place. Equal keys retain the
+         * input order, which fixes the row selected by each draw. */
+        rc = ctools_sort_dispatch(&by_filtered.data, sort_vars, total_by, SORT_ALG_AUTO);
         if (rc != STATA_OK) {
             free(sort_vars);
             free(clusters);

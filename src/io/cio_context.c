@@ -287,7 +287,7 @@ int cio_reserve_rows(cio_dataset *d, size_t rows)
             char **p = cio_realloc(c->strings, cap, sizeof(char *));
             if (!p)
                 return 909;
-            if (c->is_string)
+            if (c->binary)
             {
                 size_t *lengths = cio_realloc(c->lengths, cap, sizeof(size_t));
                 if (!lengths)

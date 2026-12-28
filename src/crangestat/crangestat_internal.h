@@ -53,6 +53,19 @@
  * least this many rows; narrower windows are scanned */
 #define CRANGESTAT_SPARSE_MIN_WINDOW 64
 
+/* A centered prefix can hide cancellation even if both endpoints have
+ * small totals. Cauchy-Schwarz bounds the absolute sum of its terms from
+ * the sum of squares and total weight (count for unweighted windows).
+ * Recompute sums and means directly if half the precision may be lost. */
+static inline int crangestat_unstable_total(double total, double scale, double sq_a, double sq_b,
+                                           double weight_a, double weight_b)
+{
+    if (!isfinite(total) || (sq_b == 0.0 && fabs(total) < sqrt(DBL_MIN)))
+        return 1;
+    scale += sqrt(sq_b) * sqrt(weight_b) + sqrt(sq_a) * sqrt(weight_a);
+    return !isfinite(scale) || fabs(total) <= sqrt(DBL_EPSILON) * scale;
+}
+
 /* Statistics identifiers */
 typedef enum
 {

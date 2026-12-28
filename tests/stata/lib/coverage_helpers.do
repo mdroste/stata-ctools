@@ -47,8 +47,8 @@ end
 
 mata:
 struct coverage_snapshot {
-    string rowvector names, labels, formats
-    string matrix value_labels, notes
+    string rowvector names, labels, formats, types, attachments
+    string matrix value_labels, chars
     string matrix strings
     real matrix numbers
     real rowvector isnumeric
@@ -59,24 +59,25 @@ struct coverage_snapshot scalar coverage_snapshot_data() {
     real colvector label_values
     string colvector label_text
     string scalar label_name
-    string colvector note_names
-    string rowvector note_vars
+    string colvector attrs
+    string scalar owner
     s.names=J(1,st_nvar(),""); s.labels=s.names; s.formats=s.names
+    s.types=s.names; s.attachments=s.names
     s.value_labels=J(0,3,"")
-    s.notes=J(0,3,"")
-    note_vars="_dta"
-    for(j=1;j<=st_nvar();j++) note_vars=note_vars,st_varname(j)
-    for(j=1;j<=cols(note_vars);j++) {
-        note_names=sort(st_dir("char",note_vars[j],"note*"),1)
-        for(k=1;k<=rows(note_names);k++) s.notes=s.notes\(note_vars[j],note_names[k],st_global(note_vars[j]+"["+note_names[k]+"]"))
+    s.chars=J(0,3,"")
+    for(j=0;j<=st_nvar();j++) {
+        owner=j ? st_varname(j) : "_dta"
+        attrs=sort(st_dir("char",owner,"*"),1)
+        for(k=1;k<=rows(attrs);k++) s.chars=s.chars\(owner,attrs[k],st_global(owner+"["+attrs[k]+"]"))
     }
     s.isnumeric=J(1,st_nvar(),0)
     s.numbers=J(st_nobs(),st_nvar(),.)
     s.strings=J(st_nobs(),st_nvar(),"")
     for(j=1;j<=st_nvar();j++) {
         s.names[j]=st_varname(j); s.labels[j]=st_varlabel(j); s.formats[j]=st_varformat(j)
-        label_name=st_varvaluelabel(j)
-        if(label_name!="") {
+        s.types[j]=st_vartype(j)
+        s.attachments[j]=label_name=st_varvaluelabel(j)
+        if(label_name!="") if(st_vlexists(label_name)) {
             st_vlload(label_name,label_values,label_text)
             for(k=1;k<=rows(label_values);k++) s.value_labels=s.value_labels\(s.names[j],strofreal(label_values[k],"%21x"),label_text[k])
         }
@@ -120,30 +121,52 @@ string scalar coverage_read_bytes(string scalar path) {
     fclose(fh)
     return(text)
 }
-void coverage_compare_data(struct coverage_snapshot scalar ref) {
+/* Numeric values are exact unless a case identifies a computed output
+   that can differ by rounding. In particular, never infer tolerance from
+   storage width: a double can hold an identifier, a group code or a count. */
+void coverage_compare_data(struct coverage_snapshot scalar ref, | string scalar approximate) {
     struct coverage_snapshot scalar got
-    real scalar same, j
+    real scalar same, j, k, tolerant, equal
+    string rowvector patterns
     got=coverage_snapshot_data()
-    same=0
-    if(cols(got.names)==cols(ref.names) & rows(got.numbers)==rows(ref.numbers)) {
-        same=all(got.names:==ref.names) & all(got.isnumeric:==ref.isnumeric)
-        if(same) same=coverage_isnumeric_equal(ref.numbers,got.numbers) &
-            (rows(ref.strings)==0 | all(ref.strings:==got.strings)) & all(ref.labels:==got.labels) & all(ref.formats:==got.formats)
-        if(same) {
-            same=(rows(ref.value_labels)==rows(got.value_labels))
-            if(same & rows(ref.value_labels)>0) same=all(ref.value_labels:==got.value_labels)
-            if(same) same=(rows(ref.notes)==rows(got.notes))
-            if(same & rows(ref.notes)>0) same=all(ref.notes:==got.notes)
-        }
-    }
-    if(!same & cols(got.names)==cols(ref.names) & rows(got.numbers)==rows(ref.numbers)) {
-        printf("DATA_DETAIL values=%g strings=%g names=%g labels=%g\n", coverage_isnumeric_equal(ref.numbers,got.numbers), (rows(ref.strings)==0 | all(ref.strings:==got.strings)), all(ref.names:==got.names), all(ref.labels:==got.labels))
+    if(args()==1) approximate=""
+    patterns=tokens(approximate)
+    same=cols(got.names)==cols(ref.names) & rows(got.numbers)==rows(ref.numbers)
+    if(same) {
+        same=all(got.names:==ref.names) & all(ref.labels:==got.labels) &
+             all(ref.formats:==got.formats) & all(ref.types:==got.types) &
+             all(ref.attachments:==got.attachments)
         for(j=1;j<=cols(ref.names);j++) {
+            if(ref.names[j]!=got.names[j]) printf("DATA_NAME %s got=%s\n",ref.names[j],got.names[j])
+            if(ref.types[j]!=got.types[j]) printf("DATA_TYPE %s ref=%s got=%s\n",ref.names[j],ref.types[j],got.types[j])
             if(ref.formats[j]!=got.formats[j]) printf("DATA_FORMAT %s ref=%s got=%s\n",ref.names[j],ref.formats[j],got.formats[j])
             if(ref.labels[j]!=got.labels[j]) printf("DATA_LABEL %s ref=%s got=%s\n",ref.names[j],ref.labels[j],got.labels[j])
+            if(ref.attachments[j]!=got.attachments[j]) printf("DATA_ATTACHMENT %s ref=%s got=%s\n",ref.names[j],ref.attachments[j],got.attachments[j])
+            if(!rows(ref.numbers)) continue
+            if(ref.isnumeric[j]) {
+                tolerant=0
+                for(k=1;k<=cols(patterns);k++) if(strmatch(ref.names[j],patterns[k])) tolerant=1
+                equal=tolerant ? coverage_isnumeric_equal(ref.numbers[,j],got.numbers[,j]) :
+                    all(ref.numbers[,j]:==got.numbers[,j])
+            }
+            else equal=all(ref.strings[,j]:==got.strings[,j])
+            if(!equal) {
+                same=0
+                printf("DATA_VALUES %s tolerant=%g\n",ref.names[j],tolerant)
+            }
         }
-        if(rows(ref.notes)!=rows(got.notes)) printf("DATA_NOTES ref=%g got=%g\n",rows(ref.notes),rows(got.notes))
-        if(rows(ref.value_labels)!=rows(got.value_labels)) printf("DATA_VALUE_LABELS ref=%g got=%g\n",rows(ref.value_labels),rows(got.value_labels))
+        if(ref.value_labels!=got.value_labels) {
+            same=0
+            printf("DATA_VALUE_LABELS ref=%g got=%g\n",rows(ref.value_labels),rows(got.value_labels))
+        }
+        if(ref.chars!=got.chars) {
+            same=0
+            printf("DATA_CHARACTERISTICS ref=%g got=%g\n",rows(ref.chars),rows(got.chars))
+            if(rows(ref.chars)==rows(got.chars)) {
+                for(j=1;j<=rows(ref.chars);j++) if(ref.chars[j,]!=got.chars[j,])
+                    printf("DATA_CHARACTERISTIC %s[%s] got=%s[%s]\n",ref.chars[j,1],ref.chars[j,2],got.chars[j,1],got.chars[j,2])
+            }
+        }
     }
     st_local("same",strofreal(same))
 }
@@ -151,7 +174,7 @@ end
 
 capture program drop coverage_data
 program define coverage_data
-    syntax, REFerence(string asis) CANDidate(string asis) NAME(string) [SORTby(varlist) REFAFTER(string)]
+    syntax, REFerence(string asis) CANDidate(string asis) NAME(string) [SORTby(varlist) REFAFTER(string) APPROXIMATE(string)]
     preserve
     tempfile original
     quietly save `original'
@@ -163,6 +186,13 @@ program define coverage_data
     }
     if !`nr' {
         if "`sortby'" != "" sort `sortby', stable
+        * The provenance characteristic records the invocation, including
+        * each implementation's own command name, qualifiers and options.
+        if word(`"`candidate'"',1)=="cdestring" {
+            local output = cond(strpos(`"`candidate'"',", replace"),"number","out")
+            assert word(`"`: char `output'[destring_cmd]'"',1)=="destring"
+            char `output'[destring_cmd] `"`candidate'"'
+        }
         mata: coverage_ref=coverage_snapshot_data()
     }
     quietly use `original', clear
@@ -171,7 +201,7 @@ program define coverage_data
     local same = 0
     if !`cr' & !`nr' {
         if "`sortby'" != "" sort `sortby', stable
-        mata: coverage_compare_data(coverage_ref)
+        mata: coverage_compare_data(coverage_ref,st_local("approximate"))
     }
     restore
     if `nr' | `cr' | !`same' {
@@ -405,15 +435,55 @@ real scalar coverage_tied_check(real matrix expected, real scalar att)
 }
 end
 
+* A draw must carry the original row with its ID. With replacement all
+* draws must be eligible. Without replacement keep excluded rows once.
+mata:
+real scalar coverage_sample_rows(struct coverage_snapshot scalar source,
+    real colvector eligible, real scalar replace)
+{
+    real colvector ids, freq
+    real scalar i, j
+    ids=st_data(.,"id")
+    if(any(ids:<1) | any(ids:>rows(eligible)) | any(ids:!=floor(ids))) return(0)
+    freq=J(rows(eligible),1,0)
+    for(i=1;i<=rows(ids);i++) freq[ids[i]]=freq[ids[i]]+1
+    if(replace) {
+        if(any((freq:>0):&(!eligible))) return(0)
+    }
+    else if(any(freq:>1) | any((freq:!=1):&(!eligible))) return(0)
+    for(j=1;j<=cols(source.names);j++) {
+        if(missing(_st_varindex(source.names[j],1))) return(0)
+        if(source.types[j]!=st_vartype(source.names[j])) return(0)
+        if(!rows(ids)) continue
+        if(source.isnumeric[j]) {
+            if(source.numbers[ids,j]!=st_data(.,source.names[j])) return(0)
+        }
+        else if(source.strings[ids,j]!=st_sdata(.,source.names[j])) return(0)
+    }
+    return(1)
+}
+end
+
 capture program drop coverage_sampling
 program define coverage_sampling
-    syntax, REFerence(string asis) CANDidate(string asis) NAME(string)
+    syntax, REFerence(string asis) CANDidate(string asis) NAME(string) [ELIGIBLE(string)]
     local stratified = strpos(`"`reference'"',"strata(group)") | strpos(`"`reference'"',"by(group)")
-    local idcluster = strpos(`"`candidate'"',"idcluster(newid)")
+    local idcluster = strpos(`"`reference'"',"idcluster(newid)")
     local ids_ref
+    local replacement = word(`"`reference'"',1)!="sample"
     preserve
     tempfile original
     quietly save `original'
+    * Mark in original order before sorting the lookup by its fixture ID.
+    tempvar selected
+    quietly gen byte `selected'=0
+    quietly replace `selected'=1 `eligible'
+    sort id
+    assert id==_n
+    mata: coverage_eligible=st_data(.,st_local("selected"))
+    drop `selected'
+    mata: coverage_source=coverage_snapshot_data()
+    quietly use `original', clear
     capture quietly `reference'
     local nr=_rc
     if !`nr' {
@@ -435,7 +505,7 @@ program define coverage_sampling
     local cr=_rc
     local same=0
     if !`cr' {
-        if strpos(`"`candidate'"',"cluster(g)") & _N {
+        if strpos(`"`reference'"',"cluster(g)") & _N {
             tempfile sampled
             quietly save `sampled'
             contract g id, freq(copies)
@@ -450,22 +520,18 @@ program define coverage_sampling
             coverage_idcluster
             if `"`r(ids)'"' != `"`ids_ref'"' local cr=9
         }
-        if strpos(`"`candidate'"',"csample ")==1 {
-            capture isid id
-            if _rc & _N local cr=9
-        }
+        mata: st_local("valid",strofreal(coverage_sample_rows(coverage_source,coverage_eligible,`replacement')))
+        if !`valid' local cr=9
         if !`stratified' replace group=0
-        capture assert inrange(id,1,600) & id==floor(id)
-        if _rc local cr=9
         if _N {
             contract group, freq(draws)
             sort group
-            if !`nr' mata: st_local("same",strofreal(coverage_isnumeric_equal(coverage_draws,st_data(.,tokens("group draws")))))
+            if !`nr' mata: st_local("same",strofreal(coverage_draws==st_data(.,tokens("group draws"))))
         }
         else if !`nr' mata: st_local("same",strofreal(rows(coverage_draws)==0))
     }
     restore
-    if `nr' | `cr' | !`same' coverage_failure "`name'" "reference rc=`nr'; candidate rc=`cr'; group counts equal=`same'"
+    if `nr' | `cr' | !`same' coverage_failure "`name'" "reference rc=`nr'; candidate rc=`cr'; group counts equal=`same'; eligible source rows=`valid'"
     else test_pass "`name' sampling counts"
 end
 
@@ -483,6 +549,16 @@ program define coverage_idcluster, rclass
     local k = r(sum)
     summarize newid, meanonly
     return local ids "`ok' `k' `r(min)' `r(max)' `meta'"
+end
+
+* cegen, autotype documents exact float storage for fractional medians
+* where egen keeps doubles. Apply that rule to the reference result only.
+capture program drop coverage_median_autotype
+program define coverage_median_autotype
+    if "`: type out'"=="double" {
+        quietly count if out!=float(out)
+        if !r(N) recast float out
+    }
 end
 
 capture program drop coverage_destring_reference
@@ -879,42 +955,82 @@ program define coverage_prepare_bins_reference
     quietly run "`reference_copy'"
 end
 
-* Counts must agree even though these commands do not change the dataset.
+* Capture the table as printed, with the timing block removed as in
+* commands/cdistinct/parity.do. Empty logs must never compare equal.
+capture program drop coverage_count_output
+program define coverage_count_output, rclass
+    _ct_loud coverage_count_output
+    tempfile output
+    tempname logname handle
+    quietly log using "`output'", text replace name(`logname')
+    capture noisily `0'
+    local rc=_rc
+    local n=r(N)
+    local d=r(ndistinct)
+    quietly log close `logname'
+    local text
+    local previous 0
+    local before_rule 0
+    file open `handle' using "`output'", read text
+    file read `handle' line
+    while !r(eof) {
+        if `"`macval(line)'"'=="cdistinct timing breakdown:" {
+            * The preceding blank line and horizontal rule are timing too.
+            local text=substr(`"`macval(text)'"',1,`before_rule')
+            continue, break
+        }
+        if substr(`"`macval(line)'"',1,5)!="r; t=" {
+            local before_rule `previous'
+            local previous=strlen(`"`macval(text)'"')
+            local text `"`macval(text)'`macval(line)';"'
+        }
+        file read `handle' line
+    }
+    file close `handle'
+    return local text `"`macval(text)'"'
+    return scalar rc=`rc'
+    return scalar N=`n'
+    return scalar ndistinct=`d'
+end
+
 capture program drop coverage_count
 program define coverage_count
     syntax, REFerence(string asis) CANDidate(string asis) NAME(string)
     preserve
     tempfile original
     quietly save `original'
-    capture quietly `reference'
-    local nr = _rc
-    if !`nr' {
-        local n = r(N)
-        local d = r(ndistinct)
-    }
+    mata: coverage_original=coverage_snapshot_data()
+    coverage_count_output `reference'
+    local nr=r(rc)
+    local n=r(N)
+    local d=r(ndistinct)
+    local expected `"`r(text)'"'
     quietly use `original', clear
-    capture quietly `candidate'
-    local cr = _rc
-    local same = 0
-    if !`cr' & !`nr' {
-        local same = r(N)==`n' & r(ndistinct)==`d'
-        capture cf _all using `original'
-        local same = `same' & !_rc
-    }
+    coverage_count_output `candidate'
+    local cr=r(rc)
+    local counts=r(N)==`n' & r(ndistinct)==`d'
+    local table=`"`expected'"'!="" & `"`expected'"'==`"`r(text)'"'
+    capture cf _all using `original'
+    local intact=!_rc
+    mata: coverage_compare_data(coverage_original)
     restore
-    if `nr' | `cr' | !`same' coverage_failure "`name'" "reference rc=`nr'; candidate rc=`cr'; counts and data equal=`same'"
+    if `nr' | `cr' | !`counts' | !`table' | !`intact' | !`same' {
+        coverage_failure "`name'" "reference rc=`nr'; candidate rc=`cr'; counts=`counts'; table=`table'; data=`same'"
+    }
     else test_pass "`name'"
 end
 
 * Inequality measures: every scalar the reference stores, to 7 significant
-* figures, in the candidate's r(); the data unchanged. Both failing with the
-* same return code is error compatibility.
+* figures, in the candidate's r(). These are positive cases, so both
+* commands must succeed and the input data and metadata must be unchanged.
 capture program drop coverage_inequality
 program define coverage_inequality
     syntax, REFerence(string asis) CANDidate(string asis) NAME(string)
     preserve
     tempfile original
     quietly save `original'
+    mata: coverage_ineq_input=coverage_snapshot_data()
+    return clear
     capture quietly `reference'
     local nr = _rc
     local names
@@ -926,12 +1042,17 @@ program define coverage_inequality
         }
     }
     quietly use `original', clear
+    return clear
     capture quietly `candidate'
     local cr = _rc
+    local got : r(scalars)
+    local required gini ge2
+    local missing_ref : list required - names
+    local absent : list names - got
     local why
-    if `nr' | `cr' {
-        if `nr' != `cr' local why "reference rc=`nr'; candidate rc=`cr'"
-    }
+    if `nr' | `cr' local why "reference rc=`nr'; candidate rc=`cr'"
+    else if "`missing_ref'" != "" local why "reference missing `missing_ref'"
+    else if "`absent'" != "" local why "candidate missing `absent'"
     else {
         foreach s of local names {
             local a = r(`s')
@@ -942,6 +1063,8 @@ program define coverage_inequality
         }
         capture cf _all using `original'
         if _rc & "`why'" == "" local why "the candidate changed the data"
+        mata: coverage_compare_data(coverage_ineq_input)
+        if !`same' & "`why'" == "" local why "the candidate changed the data or metadata"
     }
     restore
     if "`why'" != "" coverage_failure "`name'" "`why'"

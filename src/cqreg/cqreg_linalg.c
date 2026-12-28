@@ -7,6 +7,7 @@
  */
 
 #include "cqreg_linalg.h"
+#include "ctools_order_numeric.h"
 #include "../ctools_unroll.h"
 #include <math.h>
 #include <string.h>
@@ -240,21 +241,62 @@ static int compare_vw_pair(const void *a, const void *b)
     return (va > vb) - (va < vb);
 }
 
-/* Copy of the (value, weight) pairs sorted by value, and the total weight.
- * The order of tied values does not matter to either rule below: a
- * cumulative weight inside a run of ties selects that tied value. */
+static int cqreg_weight_tie(cqreg_vw_pair a, cqreg_vw_pair b)
+{
+    return a.v == b.v && (a.w != b.w || signbit(a.v) != signbit(b.v));
+}
+
+/* A small probe avoids paying for both sorts on common discrete outcomes.
+ * The complete check below still determines whether the order is usable. */
+static int cqreg_probe_ties(const ST_double *v, const ST_double *w, ST_int n)
+{
+    enum { PROBE = 256 };
+    cqreg_vw_pair sample[PROBE];
+    for (int k = 0; k < PROBE; k++) {
+        size_t i = (size_t)k * n / PROBE;
+        sample[k].v = v[i];
+        sample[k].w = w[i];
+    }
+    qsort(sample, PROBE, sizeof(*sample), compare_vw_pair);
+    for (int k = 1; k < PROBE; k++)
+        if (cqreg_weight_tie(sample[k-1], sample[k])) return 1;
+    return 0;
+}
+
+/* Copy of the (value, weight) pairs sorted by value, and the total weight. */
 static cqreg_vw_pair *cqreg_sorted_pairs(const ST_double *values, const ST_double *weights,
                                          ST_int N, ST_double *total)
 {
     cqreg_vw_pair *pairs = (cqreg_vw_pair *)malloc((size_t)(N > 0 ? N : 1) * sizeof(cqreg_vw_pair));
     if (pairs == NULL) return NULL;
     ST_double W = 0.0;
-    for (ST_int i = 0; i < N; i++) {
-        pairs[i].v = values[i];
-        pairs[i].w = weights[i];
+    for (ST_int i = 0; i < N; i++)
         W += weights[i];
+
+    /* The total above stays in input order. Preserve qsort's accumulation
+     * order when equal values have different weights, or signed zeros mix. */
+    perm_idx_t *order = NULL;
+    if (N >= CTOOLS_NUMERIC_ORDER_MIN && !cqreg_probe_ties(values, weights, N))
+        order = ctools_numeric_indices(values, (size_t)N);
+    int use_order = order != NULL;
+    if (order) {
+        for (ST_int i = 0; i < N; i++) {
+            pairs[i].v = values[order[i]];
+            pairs[i].w = weights[order[i]];
+            if (i && cqreg_weight_tie(pairs[i-1], pairs[i])) {
+                use_order = 0;
+                break;
+            }
+        }
+        free(order);
     }
-    qsort(pairs, (size_t)N, sizeof(cqreg_vw_pair), compare_vw_pair);
+    if (!use_order) {
+        for (ST_int i = 0; i < N; i++) {
+            pairs[i].v = values[i];
+            pairs[i].w = weights[i];
+        }
+        qsort(pairs, (size_t)N, sizeof(cqreg_vw_pair), compare_vw_pair);
+    }
     *total = W;
     return pairs;
 }

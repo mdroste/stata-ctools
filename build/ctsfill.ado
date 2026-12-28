@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated filling of gaps in time-series and panel data (ctools)
 *! original: Stata's tsfill (tsfill.ado 6.2.1, May 2, 2007)
 *! original: see help ctsfill for details
@@ -47,6 +47,7 @@ program define ctsfill, rclass
         exit 900
     }
     local N0 = _N
+    local changed0 = c(changed)
     local route "$CTOOLS_ctsfill_route"
     local nadd 0
     local ptsort = strtrim("`panel' `timevar'")
@@ -200,7 +201,26 @@ program define ctsfill, rclass
                     capture noisily plugin call ctools_plugin `__all', ///
                         "ctsfill `threadopt' write restore=1"
                     if _rc | "`ctsfill_wrc'" != "0" {
+                        * Leave a tagged empty shell for a later retry. Never
+                        * discard rows supplied by the user during recovery.
+                        if _N quietly drop in 1/l
                         local held 1
+                        tempname tag
+                        local chars : char _dta[]
+                        while `: list tag in chars' {
+                            tempname tag
+                        }
+                        local frame
+                        if c(stata_version) >= 16 local frame `c(frame)'
+                        * A unique tempfile name serves as the operation ID.
+                        * No file is written, including under memory pressure.
+                        tempfile token
+                        mata: st_global("_dta[`tag']", st_local("token"))
+                        mata: st_global("CTOOLS_ctsfill_held_token", st_local("token"))
+                        global CTOOLS_ctsfill_held_tag `tag'
+                        global CTOOLS_ctsfill_held_frame `frame'
+                        global CTOOLS_ctsfill_held_changed `changed0'
+                        global CTOOLS_ctsfill_held_types `__ctsfill_types'
                         global CTOOLS_ctsfill_held_N `N0'
                         global CTOOLS_ctsfill_held_vars `__all'
                         global CTOOLS_ctsfill_held_sort `sorted0'
@@ -214,7 +234,10 @@ program define ctsfill, rclass
             if `rc' & !`held' capture plugin call ctools_plugin, "ctsfill clear"
         }
         if `rc' {
-            if !`held' & "`sorted0'" != "" quietly sort `sorted0', stable
+            if !`held' {
+                if "`sorted0'" != "" quietly sort `sorted0', stable
+                mata: st_updata(`changed0')
+            }
             _ctsfill_drop
             exit `rc'
         }
@@ -287,20 +310,38 @@ program define _ctsfill_recover
         if !_rc & "`ctsfill_held'" == "`N0'" local held 1
     }
     if !`held' {
-        foreach g in N vars sort {
+        foreach g in N vars sort types frame tag token changed {
             global CTOOLS_ctsfill_held_`g'
         }
         di as error "ctsfill holds no data to restore"
         exit 198
     }
-    unab all : _all
-    if !`: list all == vars' {
-        di as error "ctsfill: the data in memory are not the ones ctsfill holds observations of"
+    local frame
+    if c(stata_version) >= 16 local frame `c(frame)'
+    local tag "$CTOOLS_ctsfill_held_tag"
+    local types "$CTOOLS_ctsfill_held_types"
+    local ok = _N == 0 & "`frame'" == "$CTOOLS_ctsfill_held_frame" & "`tag'" != ""
+    if `ok' mata: st_local("ok", strofreal(st_global("CTOOLS_ctsfill_held_token") != "" & ///
+        st_global("_dta[" + st_local("tag") + "]") == st_global("CTOOLS_ctsfill_held_token")))
+    if `ok' {
+        capture unab all : _all
+        if _rc local ok 0
+        if !`: list all == vars' local ok 0
+    }
+    if `ok' {
+        local current
+        foreach v of local all {
+            local current `current' `: type `v''
+        }
+        if !`: list current == types' local ok 0
+    }
+    if !`ok' {
+        di as error "ctsfill: restore requires the original empty dataset, frame and variable types"
         exit 198
     }
     nobreak {
-        if _N quietly drop in 1/l
         if "`sorted0'" != "" quietly sort `sorted0'
+        else if "`: sortedby'" != "" _ctools_unsort
         capture noisily quietly set obs `N0'
         local rc = _rc
         if !`rc' {
@@ -308,12 +349,19 @@ program define _ctsfill_recover
             local rc = _rc
             if !`rc' & "`ctsfill_wrc'" != "0" local rc `ctsfill_wrc'
         }
+        if `rc' {
+            if _N quietly drop in 1/l
+        }
+        else {
+            char _dta[`tag']
+            mata: st_updata($CTOOLS_ctsfill_held_changed)
+        }
     }
     if `rc' {
         di as error "ctsfill: the data could not be written back yet; ctsfill still holds them"
         exit `rc'
     }
-    foreach g in N vars sort {
+    foreach g in N vars sort types frame tag token changed {
         global CTOOLS_ctsfill_held_`g'
     }
     di as text "(ctsfill: the original data are back)"
@@ -469,7 +517,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -635,5 +683,44 @@ program define _ctools_timing_rows
             " sec" as text `"`note'"'
     }
     c_local `total' `sum'
+end
+
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
+    local marked : sortedby
+    if "`marked'" == "" exit
+    local changed = c(changed)
+    local v : word 1 of `marked'
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
+    }
 end
 * ctools-helpers:end

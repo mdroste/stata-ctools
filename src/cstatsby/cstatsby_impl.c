@@ -313,26 +313,29 @@ static int csb_pair_cmp(const void *a, const void *b)
     equal values does not matter: where W_i = P falls inside a run of equal
     values, the mean is that value.
 */
-static void csb_weighted_pct(csb_pair *a, size_t n, double *value)
+static void csb_weighted_pct(csb_pair *a, size_t n, const int *pct, int npct, double *value)
 {
     qsort(a, n, sizeof(*a), csb_pair_cmp);
     double W = 0.0;
     for (size_t i = 0; i < n; i++)
         W += a[i].w;
-    for (int k = 0; k < CSB_NPCT; k++)
+
+    /* The requested cutoffs are sorted. Keep the current pair at equality
+     * so the next cutoff includes the same prefix, even if it rounds to P.
+     * An invalid negative total can occur during the whole-sample checks. */
+    size_t i = 0;
+    double cumulative = a[0].w;
+    for (int k = 0; k < npct; k++)
     {
-        const double P = W * (double)csb_pct[k] / 100.0;
-        double cumulative = 0.0;
-        size_t i = 0;
-        for (; i < n; i++)
+        const double P = W * (double)pct[k] / 100.0;
+        if (W < 0.0)
         {
-            cumulative += a[i].w;
-            if (cumulative >= P)
-                break;
+            i = 0;
+            cumulative = a[0].w;
         }
-        if (i >= n)
-            value[k] = a[n - 1].x;
-        else if (cumulative == P && i + 1 < n)
+        while (i + 1 < n && !(cumulative >= P))
+            cumulative += a[++i].w;
+        if (cumulative == P && i + 1 < n)
             value[k] = (a[i].x + a[i + 1].x) / 2.0;
         else
             value[k] = a[i].x;
@@ -366,6 +369,22 @@ static int csb_has_missing(const stata_variable *v, size_t i)
     return !(v->data.dbl[i] < SV_missval);
 }
 
+/* Only the pointer arrays of string columns belong to the grouping view. */
+static void csb_free_eligible(stata_variable *ecols, size_t nby)
+{
+    if (ecols)
+    {
+        for (size_t k = 0; k < nby; k++)
+        {
+            if (ecols[k].type == STATA_TYPE_STRING)
+                free(ecols[k].data.str);
+            else
+                free(ecols[k].data.dbl);
+        }
+        free(ecols);
+    }
+}
+
 static ST_retcode csb_save_scalars(double ok, size_t nrows, size_t ngroups, size_t nstata,
                                    size_t nobs, double nfull, int lasttotal, const double *t)
 {
@@ -391,10 +410,10 @@ static ST_retcode csb_plan(const char *args)
     size_t nparts = 0;
     csb_out *outs = NULL;
     unsigned char *elig = NULL;
-    size_t *elig_map = NULL;
+    perm_idx_t *elig_map = NULL;
     stata_variable *ecols = NULL; /* by() columns of the eligible rows */
     stata_variable *empty_vars = NULL; /* the columns when no observation is loaded */
-    double **pctvals = NULL;      /* [nparts + 1][CSB_NPCT * groups] */
+    double **pctvals = NULL;      /* [nparts + 1][npct * groups] */
     int *columns = NULL;
     size_t *byrow = NULL;
     stata_data out;
@@ -505,21 +524,28 @@ static ST_retcode csb_plan(const char *args)
 
     /* The rows statsby groups */
     double mark = ctools_timer_seconds();
-    elig = malloc(n ? n : 1);
-    if (!elig)
+    size_t check[CSB_MAX_BY], ncheck = 0;
+    for (size_t k = 0; !config.missing && k < config.nby; k++)
+        if (vars[k].type == STATA_TYPE_STRING || vars[k].missing_state != CTOOLS_MISSING_NONE)
+            check[ncheck++] = k;
+    size_t n_elig = n;
+    if (ncheck && n)
     {
-        status = STATA_ERR_MEMORY;
-        goto failed;
-    }
-    size_t n_elig = 0;
-    for (size_t i = 0; i < n; i++)
-    {
-        int miss = 0;
-        if (!config.missing)
-            for (size_t k = 0; k < config.nby && !miss; k++)
-                miss = csb_has_missing(&vars[k], i);
-        elig[i] = (unsigned char)!miss;
-        n_elig += !miss;
+        elig = malloc(n);
+        if (!elig)
+        {
+            status = STATA_ERR_MEMORY;
+            goto failed;
+        }
+        n_elig = 0;
+        for (size_t i = 0; i < n; i++)
+        {
+            int miss = 0;
+            for (size_t k = 0; k < ncheck && !miss; k++)
+                miss = csb_has_missing(&vars[check[k]], i);
+            elig[i] = (unsigned char)!miss;
+            n_elig += !miss;
+        }
     }
     if (n_elig < n)
     {
@@ -533,7 +559,7 @@ static ST_retcode csb_plan(const char *args)
         }
         for (size_t i = 0, e = 0; i < n; i++)
             if (elig[i])
-                elig_map[e++] = i;
+                elig_map[e++] = (perm_idx_t)i;
         for (size_t k = 0; k < config.nby; k++)
         {
             ecols[k] = vars[k];
@@ -565,6 +591,9 @@ static ST_retcode csb_plan(const char *args)
             }
         }
     }
+
+    free(elig);
+    elig = NULL;
 
     /* The groupings: every subset in statsby's order (by() variable j is in
      * subset t when bit nby - 1 - j of t is set), or all the by()
@@ -606,17 +635,31 @@ static ST_retcode csb_plan(const char *args)
             status = cc_groups_order(&parts[t].groups, threads);
         if (status != STATA_OK)
             goto failed;
-        parts[t].rows = malloc(n_elig * sizeof(perm_idx_t));
+        /* Only starts and the ordered loaded rows are used below. Transfer
+         * the stable permutation and translate eligible indices in place. */
+        cc_groups *groups = &parts[t].groups;
+        free(groups->gid);
+        groups->gid = NULL;
+        free(groups->first);
+        groups->first = NULL;
+        parts[t].rows = groups->perm;
+        groups->perm = NULL;
         if (!parts[t].rows)
         {
-            status = STATA_ERR_MEMORY;
-            goto failed;
+            /* Contiguous groups have an implicit identity permutation. */
+            parts[t].rows = malloc(n_elig * sizeof(perm_idx_t));
+            if (!parts[t].rows)
+            {
+                status = STATA_ERR_MEMORY;
+                goto failed;
+            }
+            for (size_t e = 0; e < n_elig; e++)
+                parts[t].rows[e] = (perm_idx_t)(elig_map ? elig_map[e] : e);
         }
-        const perm_idx_t *perm = parts[t].groups.perm;
-        for (size_t e = 0; e < n_elig; e++)
+        else if (elig_map)
         {
-            size_t r = perm ? perm[e] : e;
-            parts[t].rows[e] = (perm_idx_t)(elig_map ? elig_map[r] : r);
+            for (size_t e = 0; e < n_elig; e++)
+                parts[t].rows[e] = (perm_idx_t)elig_map[parts[t].rows[e]];
         }
         if (ctools_cancel_requested())
         {
@@ -624,6 +667,12 @@ static ST_retcode csb_plan(const char *args)
             goto failed;
         }
     }
+
+    /* Every partition now uses loaded row numbers. */
+    csb_free_eligible(ecols, config.nby);
+    ecols = NULL;
+    free(elig_map);
+    elig_map = NULL;
 
     /* The rows of the result dataset, in statsby's posting order */
     size_t nrows = 0, ngroups = 0;
@@ -754,10 +803,21 @@ static ST_retcode csb_plan(const char *args)
                 xcols[j] = vars[config.nby + 1 + j].data.dbl;
             job.x = xcols;
         }
-        int pctwanted = 0;
-        for (size_t t = 0; t < config.nitems; t++)
-            pctwanted |= config.items[t].code == CSB_ITEM_R_PCT;
-        pctwanted &= config.kind == CSB_KIND_SUMMARIZE && config.detail;
+        /* Compute each requested percentile once, in ascending order.
+         * pctslot maps the standard summarize slots to the compact output. */
+        int pctslot[CSB_NPCT] = {0}, pct[CSB_NPCT], npct = 0;
+        if (config.kind == CSB_KIND_SUMMARIZE && config.detail)
+        {
+            for (size_t it = 0; it < config.nitems; it++)
+                if (config.items[it].code == CSB_ITEM_R_PCT)
+                    pctslot[csb_pct_slot(config.items[it].param)] = 1;
+            for (int k = 0; k < CSB_NPCT; k++)
+                if (pctslot[k])
+                {
+                    pctslot[k] = npct;
+                    pct[npct++] = csb_pct[k];
+                }
+        }
 
         /* The whole sample: statsby's first call (regress), and the total
          * rows */
@@ -778,9 +838,12 @@ static ST_retcode csb_plan(const char *args)
             ok = 0.0;
         if (config.kind == CSB_KIND_SUMMARIZE)
         {
-            const double *y = job.y;
-            for (size_t i = 0; i < n; i++)
-                nfull += y[i] < SV_missval;
+            /* Weight exclusions can have introduced missing values after loading. */
+            if (!weighted && vars[config.nby].missing_state == CTOOLS_MISSING_NONE)
+                nfull = (double)n;
+            else
+                for (size_t i = 0; i < n; i++)
+                    nfull += job.y[i] < SV_missval;
         }
 
         /* Large groups first, each with every thread; then the others, a
@@ -858,7 +921,7 @@ static ST_retcode csb_plan(const char *args)
         }
 
         /* The percentiles of summarize, detail */
-        if (pctwanted)
+        if (npct)
         {
             pctvals = calloc(nparts + 1, sizeof(*pctvals));
             if (!pctvals)
@@ -867,7 +930,7 @@ static ST_retcode csb_plan(const char *args)
                 status = STATA_ERR_MEMORY;
                 goto failed;
             }
-            for (size_t t = 0; t <= nparts && status == STATA_OK; t++)
+            for (size_t t = 0; t < nparts + (size_t)need_whole && status == STATA_OK; t++)
             {
                 /* t == nparts: the whole sample, one group of every row */
                 size_t one_start[2] = {0, n};
@@ -897,7 +960,7 @@ static ST_retcode csb_plan(const char *args)
                 const size_t G = gs->ngroups;
                 if (G == 0)
                     continue;
-                pctvals[t] = malloc((size_t)CSB_NPCT * G * sizeof(double));
+                pctvals[t] = malloc((size_t)npct * G * sizeof(double));
                 if (!pctvals[t])
                 {
                     status = STATA_ERR_MEMORY;
@@ -907,11 +970,11 @@ static ST_retcode csb_plan(const char *args)
                 {
                     cc_target targets[CSB_NPCT];
                     double *vals[CSB_NPCT];
-                    for (int k = 0; k < CSB_NPCT; k++)
+                    for (int k = 0; k < npct; k++)
                     {
                         targets[k].source = 0;
                         targets[k].stat = CC_STAT_PCTILE;
-                        targets[k].pct = csb_pct[k];
+                        targets[k].pct = pct[k];
                         vals[k] = pctvals[t] + (size_t)k * G;
                     }
                     stata_variable ycol = vars[config.nby];
@@ -927,7 +990,7 @@ static ST_retcode csb_plan(const char *args)
                     cj.nsources = 1;
                     cj.groups = gs;
                     cj.targets = targets;
-                    cj.ntargets = CSB_NPCT;
+                    cj.ntargets = (size_t)npct;
                     cj.values = vals;
                     cj.threads = threads;
                     status = cc_compute_quantiles(&cj);
@@ -967,8 +1030,8 @@ static ST_retcode csb_plan(const char *args)
                             }
                             double value[CSB_NPCT];
                             if (m)
-                                csb_weighted_pct(pairs, m, value);
-                            for (int k = 0; k < CSB_NPCT; k++)
+                                csb_weighted_pct(pairs, m, pct, npct, value);
+                            for (int k = 0; k < npct; k++)
                                 pctvals[t][(size_t)k * G + g] = m ? value[k] : SV_missval;
                         }
                         free(pairs);
@@ -992,7 +1055,7 @@ static ST_retcode csb_plan(const char *args)
                 {
                     if (config.items[it].code != CSB_ITEM_R_PCT)
                         continue;
-                    int slot = csb_pct_slot(config.items[it].param);
+                    int slot = pctslot[csb_pct_slot(config.items[it].param)];
                     double v = pctvals[t] ? pctvals[t][(size_t)slot * G + g] : SV_missval;
                     res[it][r] = v < SV_missval ? v : SV_missval;
                 }
@@ -1107,17 +1170,7 @@ done:
         }
         free(parts);
     }
-    if (ecols)
-    {
-        for (size_t k = 0; k < config.nby; k++)
-        {
-            if (ecols[k].type == STATA_TYPE_STRING)
-                free(ecols[k].data.str);
-            else
-                free(ecols[k].data.dbl);
-        }
-        free(ecols);
-    }
+    csb_free_eligible(ecols, config.nby);
     free(empty_vars);
     free(elig_map);
     free(elig);

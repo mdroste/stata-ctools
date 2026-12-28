@@ -28,7 +28,7 @@ set graphics off
 if `"`outdir'"' == "" local outdir "docs/benchmarks/readme_profile"
 if `"`sizes'"' == "" local sizes "1000000 10000000 25000000"
 if "`threads'" == "" local threads = c(processors)
-local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby append append_many append_wide append_str reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str generate generate_if generate_float generate_fn generate_lag generate_str generate_random summarize summarize_detail distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg regress regress_robust regress_cluster regress_fe areg areg_cluster logit logit_robust logit_cluster logit_fe probit probit_cluster statsby statsby_sum statsby_many statsby_generic"
+local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sql_count sort sort_str merge merge_11 join joinby append append_many append_wide append_str reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str generate generate_if generate_float generate_fn generate_lag generate_str generate_random summarize summarize_detail distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg regress regress_robust regress_cluster regress_fe areg areg_cluster logit logit_robust logit_cluster logit_fe probit probit_cluster statsby statsby_sum statsby_many statsby_generic"
 if `"`pairs'"' == "" local pairs "`allpairs'"
 capture mkdir "`outdir'"
 log using "`outdir'/profile.log", text replace name(profile)
@@ -62,7 +62,7 @@ program define profile_readme
     about
     ctools, version
     di "PROFILE_SETTINGS sizes=`sizes' variables=20 processors=`threads' seed=95183 pairs=`pairs'"
-    foreach cmd in cimport cexport csort cmerge cappend cjoinby csample cbsample cencode cdecode ///
+    foreach cmd in cimport cexport csql csort cmerge cappend cjoinby csample cbsample cencode cdecode ///
         cdestring creplace cgenerate ctsfill csummarize cdistinct distinct cinterpolate csplit crangejoin cqreg cwinsor crangestat cpsmatch ///
         cbinscatter creghdfe civreghdfe cppmlhdfe chdfe cstatsby cregress clogistic cprobit rangejoin rangestat gstats winsor2 ///
         psmatch2 binscatter binscatter2 binsreg reghdfe fereg xhdfe ivreghdfe ppmlhdfe feppml hdfe ///
@@ -129,6 +129,8 @@ program define profile_readme
     local ctools_export_pq "cexport"
     local stata_import_pq "pq use"
     local ctools_import_pq "cimport"
+    local stata_sql_count "collapse (count)"
+    local ctools_sql_count "csql"
     foreach p in sort sort_str {
         local ctools_`p' "csort"
     }
@@ -560,6 +562,9 @@ program define profile_readme
         local c_fastreshape_long "creshape long y x1, i(firm) j(month)"
         * Collapse: many groups, several statistics over few groups, string
         * keys, and frequency weights.
+        * Both leave sorted firm IDs and counts of nonmissing outcomes in memory.
+        local ref_sql_count "collapse (count) nobs=yi, by(firm) fast"
+        local c_sql_count `"csql, query("SELECT firm, count(yi) AS nobs FROM stata GROUP BY firm ORDER BY firm") clear"'
         local ref_collapse_mean "collapse (mean) x1 x2 x3, by(firm) fast"
         local c_collapse_mean "ccollapse (mean) x1 x2 x3, by(firm) fast"
         local ref_collapse_stats "collapse (mean) y (sd) x1 (p50) x2 (count) yi, by(group) fast"
@@ -819,6 +824,7 @@ program define profile_readme
                 local checkrc = 0
                 if `rc'==0 {
                     local expected = `N'
+                    if "`cmd'"=="sql_count" local expected = `N'/200
                     if "`cmd'"=="sample" local expected = `N'/10
                     if "`cmd'"=="joinby" local expected = 400*floor(`N'/400)
                     if "`stem'"=="append" local expected = 2*`N'
@@ -834,6 +840,18 @@ program define profile_readme
                     local n_ref = _N
                     capture assert _N==`expected'
                     local checkrc = _rc
+                    if "`cmd'"=="sql_count" {
+                        capture assert c(k)==2 & firm==_n & inrange(nobs, 0, 200)
+                        if _rc local checkrc = _rc
+                        if "`method'"=="ref" {
+                            tempfile counts
+                            quietly save `counts'
+                        }
+                        else {
+                            capture cf firm nobs using `counts'
+                            if _rc local checkrc = _rc
+                        }
+                    }
                     if inlist("`stem'","qreg","reghdfe","fereg","xhdfe","ivreghdfe","ppmlhdfe","feppml","logit","probit") {
                         capture assert e(N)==`N'
                         if _rc local checkrc = _rc

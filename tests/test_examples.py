@@ -8,8 +8,7 @@ has. A template is fenced as ```stata template in a guide and follows a line
 fenced as ```text.
 
 All selected pages run in one Stata session, each in a scratch folder. Example
-datasets come from tests/data/cache where they are cached
-(scripts/fetch_test_data.py), otherwise webuse downloads them.
+datasets come from the checksum-verified cache prepared by scripts/fetch_test_data.py.
 """
 
 import os
@@ -18,7 +17,7 @@ import re
 import pytest
 
 from tests import ROOT
-from tests.harness.stata import launch_driver, quote
+from tests.harness.stata import launch_driver, quote, setup_paths
 
 CACHE = ROOT / "tests/data/cache"
 # Commands that change the reader's installation, settings or windows
@@ -91,6 +90,8 @@ def guide_examples(path):
                 fence = None
         elif fence is not None:
             block.append(line)
+    if fence == "stata":
+        raise ValueError(f"Unterminated Stata block in {path} at line {start}")
     return found
 
 
@@ -99,15 +100,29 @@ def cached(text):
 
     def local(match):
         file = CACHE / f"{match[1]}.dta"
-        return f"use {quote(file)}" if file.is_file() else match[0]
+        if not file.is_file():
+            raise ValueError(f"Missing example fixture {file}")
+        return f"use {quote(file)}"
 
+    text = text.replace("https://www.stata-press.com/data/r19/parent", quote(CACHE / "parent.dta"))
     return re.sub(r"\bwebuse (\w+)(?=\s*(?:,|$))", local, text, flags=re.M)
+
+
+def executable(text):
+    """Exclude comments and quoted strings before matching mutating commands."""
+    commands = []
+    for line in re.sub(r"/\*.*?\*/", "", text, flags=re.S).splitlines():
+        if not line.strip() or line.lstrip().startswith(("*", "//")):
+            continue
+        commands.append(re.sub(r'"[^"]*"', '""', line).split("//")[0])
+    return commands
 
 
 def page_source(name, path, folder):
     """A do-file that runs one page's examples and reports each one that fails."""
     guide = path.suffix == ".md"
     out, closing = [], None
+    count = 0
     for line, text in guide_examples(path) if guide else help_examples(path):
         text = cached(text)
         mark = f'di "@@FAIL {name}:{line} r(" _rc ")"'
@@ -116,9 +131,16 @@ def page_source(name, path, folder):
             if text.strip() == closing:
                 closing = None
                 out.append("if _rc " + mark)
-        elif SKIP.search(text):
             continue
-        elif guide:
+        commands = executable(text)
+        if not commands:
+            continue
+        if any(SKIP.search(cmd) for cmd in commands):
+            if len(commands) > 1:
+                raise ValueError(f"Separate installation/settings commands in {name}:{line}")
+            continue
+        count += 1
+        if guide:
             block = folder / f"line{line}.do"
             block.write_text(text + "\n", encoding="utf-8")
             out += [f"capture noisily do {quote(block)}", "if _rc " + mark]
@@ -129,7 +151,9 @@ def page_source(name, path, folder):
             out.append(text)
         else:
             out += ["capture noisily " + text, "if _rc " + mark]
-    return "\n".join(out + [f'di "@@DONE {name}"', ""])
+    if closing or not count:
+        raise ValueError(f"Incomplete or empty examples in {name}")
+    return "\n".join(out + [f'di "@@DONE {name} {count}"', ""])
 
 
 @pytest.fixture(scope="module")
@@ -143,7 +167,10 @@ def session(request, tmp_path_factory):
         }
     )
     folder = tmp_path_factory.mktemp("examples")
-    build = os.environ.get("CTOOLS_TEST_PLUGIN_DIR") or ROOT / "build"
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "scripts/fetch_test_data.py", "--check-only"], cwd=ROOT, check=True)
     log = folder / "examples.log"
     driver = [
         "clear all",
@@ -151,15 +178,27 @@ def session(request, tmp_path_factory):
         "set linesize 255",
         "capture log close _all",
         f"log using {quote(log)}, text replace",
-        f"adopath ++ {quote(build)}",
+        *setup_paths(),
+        "which ctools",
+        "ctools, version",
     ]
     if os.environ.get("CSQL_DUCKDB"):
-        driver.append(f"global CSQL_DUCKDB {quote(os.environ['CSQL_DUCKDB'])}")
+        library = (ROOT / os.environ["CSQL_DUCKDB"]).resolve()
+        if not library.is_file():
+            raise ValueError(f"Missing configured DuckDB library {library}")
+        driver.append(f"global CSQL_DUCKDB {quote(library)}")
+    if any("csql" in name for name in selected):
+        driver += ["capture noisily csql, version", "local sqlrc = _rc"]
+        if os.environ.get("CSQL_DUCKDB"):
+            driver.append("assert `sqlrc' == 0")
+        driver.append("""di "@@DUCKDB `sqlrc'" """)
     for number, name in enumerate(selected):
         work = folder / f"page{number}"
         work.mkdir()
         page = folder / f"page{number}.do"
         page.write_text(page_source(name, pages()[name], work), encoding="utf-8")
+        if "csql" in name:
+            driver.append("if `sqlrc' != 601 {")
         driver += [
             "clear all",
             "set graphics off",
@@ -168,6 +207,8 @@ def session(request, tmp_path_factory):
             f"capture noisily do {quote(page)}",
             f'if _rc di "@@FAIL {name} r(" _rc ")"',
         ]
+        if "csql" in name:
+            driver.append("}")
     driver += ["local rc = 0", "log close", "exit, clear", ""]
     source = folder / "driver.do"
     source.write_text("\n".join(driver), encoding="utf-8")
@@ -177,8 +218,8 @@ def session(request, tmp_path_factory):
 @pytest.mark.stata
 @pytest.mark.parametrize("page", pages())
 def test_examples_run(page, session):
-    if "csql" in page and "no DuckDB" in session:
-        pytest.skip("no DuckDB library: type csql, install, or set CSQL_DUCKDB to its file")
     failed = re.findall(rf"^@@FAIL ({re.escape(page)}\S* r\(\d+\))", session, re.M)
     assert not failed, "\n".join(failed)
-    assert f"\n@@DONE {page}\n" in session, "the page's examples did not run to the end"
+    if "csql" in page and "\n@@DUCKDB 601\n" in session:
+        pytest.skip("DuckDB unavailable during preflight")
+    assert re.search(rf"^@@DONE {re.escape(page)} [1-9]\d*$", session, re.M), "no complete examples"

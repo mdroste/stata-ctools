@@ -7,7 +7,7 @@ do "tests/stata/lib/bootstrap_reference.do"
 
 capture program drop _civfe_data
 program define _civfe_data
-    webuse nlswork, clear
+    ctools_fixture nlswork, clear
     xtset, clear
     keep if inrange(idcode, 1, 300) & !missing(ln_wage, tenure, ttl_exp, hours, union)
 end

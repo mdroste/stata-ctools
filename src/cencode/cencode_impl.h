@@ -5,9 +5,9 @@
  * Part of the ctools suite
  *
  * Replaces "encode" with a C-accelerated implementation featuring:
- * - Parallel unique string collection using thread-local hash sets
- * - Lock-free parallel encoding phase
- * - Efficient string interning with arena allocator
+ * - Parallel string collection in a shared insert-only dictionary
+ * - Per-worker arenas for immutable label text
+ * - Parallel publication of the final numeric codes
  */
 
 #ifndef CENCODE_IMPL_H
@@ -27,9 +27,9 @@
  *
  * The plugin:
  *   1. Reads the source string variable
- *   2. Builds a mapping of unique strings to integers (1, 2, 3, ...)
+ *   2. Preserves existing label codes and numbers new strings in byte order
  *   3. Writes the encoded values to the destination variable
- *   4. Stores the label mapping in macros for the .ado to read
+ *   4. Writes label data to a file for the .ado to install
  *
  * Returns:
  *   0 on success, Stata error code on failure

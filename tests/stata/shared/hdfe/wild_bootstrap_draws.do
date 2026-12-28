@@ -40,7 +40,7 @@ else {
         return scalar reps_bt = `reps_bt'
     end
 
-    webuse nlswork, clear
+    ctools_fixture nlswork, clear
     keep if inrange(idcode, 1, 40) & !missing(ln_wage, tenure, ttl_exp)
     sort idcode year
     egen long cl = group(idcode)
@@ -90,7 +90,7 @@ else {
     else test_fail "noenumerate" "enumerate `enum' reps `reps' cols `cols'"
 
     * Observation-level bootstrap (vce(robust)): one weight per row, in data order
-    webuse nlswork, clear
+    ctools_fixture nlswork, clear
     keep if inrange(idcode, 1, 12) & !missing(ln_wage, tenure, ttl_exp)
     sort idcode year
     gen long row = _n

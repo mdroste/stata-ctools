@@ -112,6 +112,12 @@ the rows per regressor when there are at most a quarter as many clusters as rows
 and the sums fit `CTOOLS_VCE_CLUSTER_SUMS`. Otherwise it works from the rows
 sorted by cluster. Both give the same result.
 
+`ctools_numeric_to_cluster_ids()` ranks compact integer codes by counting.
+For sparse or fractional keys it can borrow a numeric column and sort row
+indices using the same radix passes as `ctools_order_stable()`. The two paths
+share the numeric sorter's 32,768-row threshold. Invalid labels retain ID
+−1 on the fallback path. `chdfe, keepids` adds one to the retained ranks.
+
 One builder, `civ_omega_build()` in `civreghdfe_omega.c`, serves `civreghdfe`'s
 covariance, GMM weights, J and C statistics and Kleibergen-Paap statistics, so
 all of them use the same cluster and kernel structure. Two-way clusters are
@@ -268,6 +274,36 @@ diagonal of `S`. What an iteration works on depends on the effects:
   worker), has its terms written to bins and added up block by block, which
   keeps the additions in the cache.
 
+In a panel sorted by period, the solver checks whether every period lists
+each unit once in the same order. If so, it groups rows by unit with a
+transpose that preserves their order within unit.
+
+When every active unit has exactly 20 rows, the sweep can keep a unit's
+20 fitted values per column in local storage. This requires two or three
+lookup tables, at most five columns and no prefetching. In
+`benchmarks/benchmark_hdfe_coef.c`, this reduced projection time by 21%
+relative to the general sweep in both unit order (`panel20`) and period
+order (`panel20t`). The comparison used 50,000 units, three columns,
+12 threads on Apple silicon and the default solver without weights.
+
+For a six-column unweighted projection, the 1 GiB bin budget can force
+two solves. When the first kept effect alone needs bins, the solver can
+instead process two consecutive groups of chunks per sweep. The second
+group continues the first group's sums in row order. Both groups must
+fit separately, as must the diagonal. This path requires three to five
+effects, at most 64 rows per eliminated level, and at most 4,096 levels
+in the unbinned kept effects combined.
+
+At 25 million rows, six columns of terms occupy about 1.2 GB. Reusing
+the bins halfway through the sweep cuts this to about 600 MB. In
+`benchmarks/hdfe_random.do` with 12 threads on Apple silicon, the
+combined grouping and solver optimizations reduced median projection
+time from 655 to 532 ms for three effects and from 879 to 665 ms for
+five. The command also checks whether the first eighth of the sample
+proves connectivity for the pairs involving the first effect. If that
+check is inconclusive, the full component count determines the absorbed
+degrees of freedom.
+
 The diagonal is slow when the kept effects are poorly connected through the
 eliminated one, as when workers rarely change firm. The solver therefore predicts
 the iterations left from the rate of the last steps, after 14 iterations and
@@ -311,6 +347,12 @@ variants use that, and their residuals must equal those of
 | `partial_out_columns_lazy()` | As above, when the level counts are not summed yet: the caller's function sums them only if the row iteration runs |
 | `partial_out_columns_plan()` | The same effects again and again with new weights (`cppmlhdfe`) |
 
+For a weighted two-effect solve, the plan can index the cells by kept
+level at a cost of one integer per cell. Each level then accumulates
+its count, diagonal and graph entries together.
+In a reduced worker–firm–year solve, the plan also retains the worker–firm
+grouping and graph. Each IRLS step recomputes the weight-dependent values.
+
 `tests/c/hdfe/hdfe_coef.c` checks plans call by call, for every method, with
 changing weights and batches, failed allocations and Break. After changing the
 other two, compare builds bit for bit.
@@ -324,6 +366,20 @@ and the native tests can fail each allocation (`tests/c/hdfe/hdfe_coef.c`,
 [reproducible sums](#reproducible-sums).
 
 ## PPML: cppmlhdfe
+
+The loader maps each logical regressor to a physical input. A repeated
+factor in `__cppmlhdfe_fvsrc` refers to an earlier regressor. Each indicator
+still has its own design column and level. A cluster that aliases an effect
+keeps its effect number separately from the load position.
+
+For Q cluster dimensions the ado sends Q marginal columns. The number of
+covariance terms remains 2^Q − 1. After singleton and separation removal,
+the plugin ranks each dimension once for nesting and covariance. It visits
+subsets in increasing mask order and intersects their dimensions in varlist
+order. Sorting the pairs preserves the group order of explicit joint codes.
+At most two temporary columns are needed for intersections. The case in
+`tests/stata/commands/cppmlhdfe/cluster_sources.do` compares this design with
+explicit indicators and recoded cluster variables.
 
 The IRLS weight of an observation is its fitted mean times the user's weight.
 For a zero outcome that mean can tend to zero without bound. The weights then
@@ -424,6 +480,14 @@ previous build to 15 digits, not within a tolerance.
 `_cppmlhdfe_time_*`.
 
 ## Quantile regression: cqreg
+
+A numeric weight variable is read directly after sample selection. Its
+sum stays in observation order. Large weighted order statistics can use the
+shared numeric index sort. A small probe checks for ties with unequal
+weights or opposite signed zeros. The full ordered pass checks them again
+and uses the original pair sort if needed, preserving the accumulation at
+quantile boundaries. For the unweighted median the response transformation
+has already centered the data at the desired order statistic.
 
 `cqreg_fn.c` solves with one Frisch-Newton interior-point method. The two
 auxiliary quantiles of the sparsity estimate are solved side by side with at most
@@ -742,6 +806,11 @@ Stata's generator is the only source of randomness. `seed()` runs `set seed`.
 `e(rngstate)` is `c(rngstate)` before the first draw, and the RNG is left
 advanced past the draws, as the `bootstrap` prefix leaves it. A fit without a
 bootstrap takes no draw.
+
+With neither strata nor resampling clusters the retained row number is
+the unit number. A null `stratum_start` represents the one stratum spanning
+all rows. This skips the unit sort and leaves frequency expansion and
+the sequence of draws unchanged.
 
 - **`draws(fast)`**. `_ctools_hdfe_boot seed, fast` takes two
   `runiform()` values as 31-bit halves, which `boot_chunk` receives as

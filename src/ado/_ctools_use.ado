@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! _ctools_use — load key and keepusing() variables of a file, each named once
 *!
 *! Usage:  _ctools_use `"filename"' "keys" `"keepusing"'

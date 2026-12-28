@@ -192,7 +192,7 @@ ST_retcode csample_main(const char *args) {
     int *sort_vars = NULL;
     uint8_t *keep_flags = NULL;
     ctools_group_range *groups = NULL;
-    perm_idx_t *sort_perm = NULL;  /* Saved permutation for mapping back */
+    const perm_idx_t *sort_perm = NULL;  /* Borrowed from by_filtered */
     size_t *work_indices = NULL;
     ctools_filtered_data by_filtered, saved;
     perm_idx_t *obs_map = NULL;
@@ -310,10 +310,8 @@ ST_retcode csample_main(const char *args) {
             obs_map = NULL;
             obs_start = in1;
         } else if (selection == CTOOLS_LOAD_MARKER) {
-            /* The sample marker, loaded as the only column, selects the rows */
-            int marker = SF_nvars();
-            rc = ctools_data_load(&by_filtered, &marker, 1, 0, 0,
-                                  CTOOLS_LOAD_MARKER | CTOOLS_LOAD_NO_SORT_ORDER);
+            /* The draw uses only the selected row numbers. */
+            rc = ctools_data_select(&by_filtered, 0, 0, CTOOLS_LOAD_MARKER);
             if (rc != STATA_OK) {
                 ctools_filtered_data_free(&by_filtered);
                 ctools_error(CSAMPLE_MODULE, "failed to load data");
@@ -402,9 +400,9 @@ ST_retcode csample_main(const char *args) {
             sort_vars[i] = (int)(i + 1);  /* 1-based */
         }
 
-        /* Sort using counting sort for integer group variables (optimal for ties),
-           fall back to LSD radix if data isn't suitable for counting sort */
-        rc = ctools_sort_dispatch(&by_filtered.data, sort_vars, nby, SORT_ALG_COUNTING);
+        /* Keep an already ordered sample in place. Equal keys retain the
+         * input order, which fixes the row selected by each draw. */
+        rc = ctools_sort_dispatch(&by_filtered.data, sort_vars, nby, SORT_ALG_AUTO);
         if (rc != STATA_OK) {
             free(sort_vars);
             free(groups);
@@ -415,36 +413,11 @@ ST_retcode csample_main(const char *args) {
             return ctools_stata_rc(rc);
         }
 
-        /* Save the sort permutation before applying (for mapping back to original indices) */
-        sort_perm = (perm_idx_t *)malloc(nobs * sizeof(perm_idx_t));
-        if (!sort_perm) {
-            free(sort_vars);
-            free(groups);
-            ctools_filtered_data_free(&by_filtered);
-            free(keep_flags);
-            free(by_indices);
-            ctools_error_alloc(CSAMPLE_MODULE);
-            return 920;
-        }
-        memcpy(sort_perm, by_filtered.data.sort_order, nobs * sizeof(perm_idx_t));
-
-        /* Apply permutation to physically reorder the data */
-        rc = ctools_apply_permutation(&by_filtered.data);
-        if (rc != STATA_OK) {
-            free(sort_perm);
-            free(sort_vars);
-            free(groups);
-            ctools_filtered_data_free(&by_filtered);
-            free(keep_flags);
-            free(by_indices);
-            ctools_error(CSAMPLE_MODULE, "permutation failed");
-            return ctools_stata_rc(rc);
-        }
-
+        /* Keep the keys in load order. Group boundaries and draws use
+         * the same stable permutation, owned by by_filtered. */
+        sort_perm = by_filtered.data.sort_order;
         free(sort_vars);
-
-        /* Detect groups from sorted data */
-        ctools_group_ranges(&by_filtered.data, NULL, NULL, nby, groups, &ngroups);
+        ctools_group_ranges(&by_filtered.data, sort_perm, NULL, nby, groups, &ngroups);
     } else {
         groups[0].start = 0;
         groups[0].count = nobs;
@@ -579,7 +552,6 @@ cleanup:
     t_cleanup = ctools_timer_seconds();
     free(work_indices);
     free(thread_rngs);
-    if (sort_perm) free(sort_perm);
     free(groups);
     ctools_filtered_data_free(&by_filtered);
     free(if_map);

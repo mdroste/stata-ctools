@@ -317,7 +317,14 @@ void hc2_apply(void *ctx, const ST_double *p, ST_double *q)
         const ST_int *sblk = M->sblk;
         const int mpar =
             ((size_t)M->sptr[nS] + (size_t)nS) * (size_t)K > HDFE_COEF_PARALLEL_MIN && nsblk > 1;
-#pragma omp parallel for schedule(dynamic, 1) if (mpar)
+        /* Reuse each worker for several contiguous runs of nonzeros.
+         * Short products otherwise spend much of each PCG step joining
+         * a team of which some workers receive no runs. */
+        const int available = hdfe_coef_threads();
+        const int blocks = (nsblk + 4) / 5;
+        const int useful = blocks < 2 ? 2 : blocks;
+        const int team = available < useful ? available : useful;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(team) if (mpar && team > 1)
         for (int c = 0; c < nsblk; c++)
         {
             HDFE_COEF_K_DISPATCH(K, hc2_merged_gather(M, sblk[c], sblk[c + 1], p, q, KK))
@@ -471,6 +478,11 @@ static void hc2_by_column_values(hc2_system *M, const ST_int *dest)
 #endif
 /* Levels of S per stretch of the loops that build it */
 #define HC2_MERGED_STRETCH 256
+/* Merging does several operations per cell. Starting at 16,384 cells,
+ * with shorter stretches and smaller teams for sparse products, cut
+ * projection time by a third on akmreg (benchmarks/benchmark_hdfe_coef.c,
+ * 500,000 rows, three columns, 12 threads, 100 rows per firm). */
+#define HC2_MERGED_PARALLEL_MIN 16384
 /* Entries and levels of S per block of the sweep */
 #define HC2_MERGED_BLOCK 4096
 /* The threads' arrays over the levels of S may use this much memory together
@@ -665,7 +677,8 @@ static ST_retcode hc2_merged_build(hc2_system *M, long long pairs, long long mos
     const ST_int nS = M->nS, nnz = M->C.nnz;
     const ST_int *rowptr = M->C.rowptr, *cptr = M->cptr, *crow = M->crow;
     const int weighted = valued && M->C.val != NULL;
-    const int tuse = nnz > HDFE_COEF_PARALLEL_MIN ? hc2_merged_threads(nS, sizeof(uint64_t)) : 1;
+    const int stretch = nS < 32768 ? 64 : HC2_MERGED_STRETCH;
+    const int tuse = nnz > HC2_MERGED_PARALLEL_MIN ? hc2_merged_threads(nS, sizeof(uint64_t)) : 1;
     ST_retcode rc = 0;
     long long total = 0;
     int failed = 0;
@@ -730,7 +743,7 @@ static ST_retcode hc2_merged_build(hc2_system *M, long long pairs, long long mos
             failed = 1;
         else
             memset(mark, 0xFF, (size_t)nS * sizeof(uint64_t));
-#pragma omp for schedule(dynamic, HC2_MERGED_STRETCH)
+#pragma omp for schedule(dynamic, stretch)
         for (ST_int j = 0; j < nS; j++)
         {
             if (failed)
@@ -793,7 +806,7 @@ static ST_retcode hc2_merged_build(hc2_system *M, long long pairs, long long mos
         ST_int *RESTRICT scol = M->scol;
         ST_double *RESTRICT sval = M->sval;
         const ST_int *RESTRICT ptr = M->sptr;
-#pragma omp parallel for schedule(dynamic, HC2_MERGED_STRETCH) if (tuse > 1)
+#pragma omp parallel for schedule(dynamic, stretch) if (tuse > 1)
         for (ST_int j = 0; j < nS; j++)
         {
             const hc2_entry *RESTRICT from = where[j];
@@ -832,7 +845,8 @@ done:
 static ST_retcode hc2_merged_values(hc2_system *M)
 {
     const ST_int nS = M->nS;
-    const int tuse = M->C.nnz > HDFE_COEF_PARALLEL_MIN ? hc2_merged_threads(nS, sizeof(ST_int)) : 1;
+    const int stretch = nS < 32768 ? 64 : HC2_MERGED_STRETCH;
+    const int tuse = M->C.nnz > HC2_MERGED_PARALLEL_MIN ? hc2_merged_threads(nS, sizeof(ST_int)) : 1;
     /* every level writes the positions it reads: no starting values */
     ST_int *slots = (ST_int *)malloc((size_t)tuse * (size_t)nS * sizeof(ST_int));
     if (!slots)
@@ -840,7 +854,7 @@ static ST_retcode hc2_merged_values(hc2_system *M)
 #pragma omp parallel num_threads(tuse) if (tuse > 1)
     {
         ST_int *pos = slots + (size_t)hc2_merged_thread() * (size_t)nS;
-#pragma omp for schedule(dynamic, HC2_MERGED_STRETCH)
+#pragma omp for schedule(dynamic, stretch)
         for (ST_int j = 0; j < nS; j++)
         {
             hc2_merged_level_values(M, j, pos);
@@ -951,7 +965,24 @@ static ST_retcode hc2_system_structure(hc2_system *M, int allow_twopass, int wei
                    M->merged ? (int)M->sptr[nS] : 0);
     }
     if (!rc && M->merged)
+    {
         M->twopass = 0;
+        /* A changing set of weights will be read by kept level. Retain
+         * the cell number, in the order of crow, instead of the forward
+         * permutation used by the two-pass sweep. */
+        if (kept && C->nnz >= HC2_MERGED_PARALLEL_MIN)
+        {
+            const ST_int nnz = C->nnz;
+            ST_int *rev = (ST_int *)malloc((size_t)nnz * sizeof(ST_int));
+            if (rev)
+            {
+#pragma omp parallel for schedule(static) if (nnz > HDFE_COEF_PARALLEL_MIN)
+                for (ST_int x = 0; x < nnz; x++)
+                    rev[dest ? dest[x] : x] = x;
+                *cdest = rev;
+            }
+        }
+    }
     else if (!rc && M->twopass)
     {
         if (weighted)
@@ -972,6 +1003,75 @@ static ST_retcode hc2_system_structure(hc2_system *M, int allow_twopass, int wei
     }
     free(dest);
     return rc;
+}
+
+/* A kept level owns its counts, diagonal, and every entry of its
+ * row of the graph. The rows of B in crow are ascending, so consuming
+ * them through the same chunk boundaries gives the exact same sums
+ * as the private count arrays. ch_all can include empty chunks.
+ * Each cell contributes its weight once and its off-diagonal products
+ * in the order of hc2_merged_level_values. */
+static ST_retcode hc2_kept_levels(hc2_system *M, const ST_int *RESTRICT cell,
+                                  hdfe_coef_buf *scratch)
+{
+    const ST_int nS = M->nS;
+    const int threads = hc2_merged_threads(nS, sizeof(ST_int));
+    const ST_int *RESTRICT rowptr = M->C.rowptr, *RESTRICT col = M->C.col;
+    const ST_int *RESTRICT cptr = M->cptr, *RESTRICT crow = M->crow;
+    const ST_int *RESTRICT sptr = M->sptr, *RESTRICT scol = M->scol;
+    const ST_double *RESTRICT val = M->C.val, *RESTRICT invB = M->invB;
+    ST_double *RESTRICT sval = M->sval;
+    ST_int *slots = (ST_int *)hdfe_coef_buf_get(scratch, (size_t)threads * nS * sizeof(ST_int));
+    if (!slots)
+        return 920;
+#pragma omp parallel num_threads(threads) if (threads > 1)
+    {
+        ST_int *RESTRICT pos = slots + (size_t)hc2_merged_thread() * nS;
+#pragma omp for schedule(dynamic, 64)
+        for (ST_int j = 0; j < nS; j++)
+        {
+            for (ST_int e = sptr[j]; e < sptr[j + 1]; e++)
+            {
+                pos[scol[e]] = e;
+                sval[e] = 0.0;
+            }
+            ST_double count = 0.0, single = 0.0, square = 0.0;
+            ST_int e = cptr[j], end = cptr[j + 1];
+            for (int c = 0; c < M->nch; c++)
+            {
+                const ST_int f1 = M->ch_all[c + 1];
+                ST_double nc = 0.0, ns = 0.0, sq = 0.0;
+                while (e < end && crow[e] < f1)
+                {
+                    const ST_int f = crow[e], me = cell[e++];
+                    const ST_int x0 = rowptr[f], x1 = rowptr[f + 1];
+                    const ST_double v = val[me];
+                    nc += v;
+                    if (x1 - x0 == 1)
+                    {
+                        ns += v;
+                        continue;
+                    }
+                    const ST_double ib = invB[f];
+                    sq += v * v * ib;
+                    for (ST_int x = x0; x < x1; x++)
+                        if (x != me)
+                            sval[pos[col[x] - 1]] += val[x] * v * ib;
+                }
+                count += nc;
+                single += ns;
+                square += sq;
+            }
+            M->nSw[j] = count;
+            M->dS[j] = count - single;
+            M->diag[j] = count - single - square;
+            ST_double total = 0.0;
+            for (ST_int x = sptr[j]; x < sptr[j + 1]; x++)
+                total += sval[x];
+            M->sdiag[j] = total;
+        }
+    }
+    return 0;
 }
 
 /* What follows the weights, from the cell weights M->C.val (NULL: every cell
@@ -1005,6 +1105,9 @@ static ST_retcode hc2_system_values(hc2_system *M, const ST_double *w, const ST_
             total = (ST_double)(rowptr[f + 1] - rowptr[f]);
         invB[f] = total > 0.0 ? 1.0 / total : 0.0;
     }
+
+    if (M->merged && !M->svalued && cdest && val)
+        return hc2_kept_levels(M, cdest, scratch);
 
     /* Weighted counts of S, the part of them in single-cell rows and the
      * diagonal of S: per chunk, then chunks in order. */
@@ -1096,6 +1199,35 @@ ST_retcode hc2_system_build_levels(hc2_system *M, ST_int N, const ST_int *lvB, S
     return rc;
 }
 
+/* Cells in B order with one weight per distinct (B,S), as produced
+ * by the reduced system. Keep the graph but refresh every value. */
+ST_retcode hc2_refresh_cells(hc2_system *M, ST_int N, const ST_int *lvB, ST_int nB,
+                              const ST_int *lvS, ST_int nS, const ST_double *w, ST_int **perm,
+                              hdfe_coef_buf *scratch)
+{
+    if (!M->C.rowptr)
+    {
+        M->N = N;
+        M->nB = nB;
+        M->nS = nS;
+        M->lvB = lvB;
+        M->lvS = lvS;
+        ST_retcode rc = hdfe_crosstab_build(&M->C, N, lvB, nB, lvS, nS, w);
+        if (!rc)
+            rc = hc2_system_structure(M, 1, 1, 1, perm);
+        if (rc)
+        {
+            hc2_system_free(M);
+            memset(M, 0, sizeof(*M));
+            free(*perm);
+            *perm = NULL;
+            return rc;
+        }
+    }
+    M->C.val = w;
+    return hc2_system_values(M, w, *perm, scratch);
+}
+
 size_t hc2_sweep_doubles(const hc2_system *M, int K)
 {
     if (M->merged)
@@ -1160,7 +1292,7 @@ typedef struct
 {
     hc2_system M;      /* M.C is a view of X.C */
     hdfe_crossplan X;  /* the cells, and where every row's weight goes */
-    ST_int *cdest;     /* two-pass sweep: hc2_by_column()'s positions */
+    ST_int *cdest;     /* two-pass: forward cell permutation. Merged: inverse. */
     int allow_twopass; /* as the structure was built */
     hdfe_coef_rowplan R;
     hdfe_coef_buf buf[HC2_BUFS];
@@ -1804,6 +1936,23 @@ static ST_retcode hc2_dense_sum(const hc2_system *M, ST_double *Sd, hdfe_coef_bu
     int nch = M->nch;
     while (nch > 1 && n2 * (size_t)nch * sizeof(ST_double) > 2 * HDFE_COEF_BUFFER_BYTES)
         nch /= 2;
+    /* Unit cells from a complete rectangular panel all contribute
+     * the same term to every entry. Reproduce the chunk sums in order. */
+    if (!M->C.val && M->nact == M->nB && (long long)nS * M->nB == M->C.nnz &&
+        nch == M->nch)
+    {
+        ST_double total = 0.0;
+        for (int c = 0; c < nch; c++)
+        {
+            ST_double acc = 0.0;
+            for (ST_int t = M->ch_act[c]; t < M->ch_act[c + 1]; ++t)
+                acc += M->invB[M->act[t]];
+            total += acc;
+        }
+        for (size_t j = 0; j < n2; j++)
+            Sd[j] = total;
+        return 0;
+    }
     /* the chunks of the sweep when their number stands */
     ST_int *bound_own = nch == M->nch ? NULL : hdfe_coef_chunks(rowptr, M->act, M->nact, nch);
     const ST_int *bound = bound_own ? bound_own : (nch == M->nch ? M->ch_act : NULL);
@@ -1825,17 +1974,43 @@ static ST_retcode hc2_dense_sum(const hc2_system *M, ST_double *Sd, hdfe_coef_bu
     memset(dense, 0, rstride * (size_t)nch * sizeof(ST_double));
 #pragma omp parallel for schedule(dynamic, 1) if (nch > 1)
     for (int c = 0; c < nch; c++)
-        hc2_dense_chunk(M, bound[c], bound[c + 1], buf + (size_t)c * bstride,
-                        dense + (size_t)c * rstride);
-#pragma omp parallel for schedule(static) if (n2 > HDFE_COEF_PARALLEL_MIN)
+    {
+        if (!M->C.val && nS <= 64 && 2LL * M->nnz_act <= (long long)M->nact * nS)
+        {
+            /* Each cell occurs once within f. Visit each unordered pair
+             * exactly once, retaining the level order of each sum. */
+            ST_double *B = buf + (size_t)c * bstride;
+            memset(B, 0, n2 * sizeof(*B));
+            for (ST_int t = bound[c]; t < bound[c + 1]; t++)
+            {
+                const ST_int f = M->act[t], end = rowptr[f + 1];
+                const ST_double ib = M->invB[f];
+                for (ST_int x = rowptr[f]; x < end; x++)
+                {
+                    const ST_int j = M->C.col[x] - 1;
+                    for (ST_int y = rowptr[f]; y <= x; y++)
+                    {
+                        const ST_int k = M->C.col[y] - 1;
+                        B[(size_t)(j > k ? j : k) * nS + (j > k ? k : j)] += ib;
+                    }
+                }
+            }
+        }
+        else
+            hc2_dense_chunk(M, bound[c], bound[c + 1], buf + (size_t)c * bstride,
+                            dense + (size_t)c * rstride);
+    }
+    /* Adjacent entries use the same source chunks in the same order. */
+#pragma omp parallel for schedule(static) if (n2 > 8192)
     for (ST_int j1 = 0; j1 < nS; j1++)
     {
-        for (ST_int j2 = 0; j2 <= j1; j2++)
+        ST_double *row = Sd + (size_t)j1 * nS;
+        memset(row, 0, (size_t)(j1 + 1) * sizeof(*row));
+        for (int c = 0; c < nch; c++)
         {
-            ST_double total = 0.0;
-            for (int c = 0; c < nch; c++)
-                total += buf[(size_t)c * bstride + (size_t)j1 * nS + j2];
-            Sd[(size_t)j1 * nS + j2] = total;
+            const ST_double *RESTRICT from = buf + (size_t)c * bstride + (size_t)j1 * nS;
+            for (ST_int j2 = 0; j2 <= j1; j2++)
+                row[j2] += from[j2];
         }
     }
     free(bound_own);
@@ -2059,12 +2234,14 @@ void hc2_lap_apply(void *ctx, const ST_double *r, ST_double *z)
 void hc2_eliminated(const hc2_system *M, int K, ST_double *a0, const ST_double *b)
 {
     const ST_int nB = M->nB;
-    const ST_int nbB = (nB + 4095) / 4096;
-#pragma omp parallel for schedule(dynamic, 4) if ((size_t)M->C.nnz * (size_t)K >                   \
+    /* A few thousand firms may still own a million cells. */
+    const int tile = nB < 16384 ? 128 : 512;
+    const ST_int nbB = nB / tile + (nB % tile != 0);
+#pragma omp parallel for schedule(dynamic, 1) if ((size_t)M->C.nnz * (size_t)K >                   \
                                                       HDFE_COEF_PARALLEL_MIN)
     for (ST_int blk = 0; blk < nbB; blk++)
     {
-        const ST_int f0 = blk * 4096, f1 = nB - f0 > 4096 ? f0 + 4096 : nB;
+        const ST_int f0 = blk * tile, f1 = nB - f0 > tile ? f0 + tile : nB;
         HDFE_COEF_K_DISPATCH(K, hc2_rows_gather(M, f0, f1, b, a0, 1, KK))
     }
 }

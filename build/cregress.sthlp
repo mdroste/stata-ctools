@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cregress##syntax"}{...}
 {viewerjumpto "Description" "cregress##description"}{...}
 {viewerjumpto "Options" "cregress##options"}{...}
@@ -204,6 +204,12 @@ statistics ({cmd:hat}, {cmd:cooksd}, {cmd:rstandard}, {cmd:rstudent},
 are not available, as after {cmd:areg}. {cmd:margins}, {cmd:test},
 {cmd:lincom}, {cmd:nlcom}, {cmd:estimates} and {cmd:estat ic},
 {cmd:summarize} and {cmd:vce} work as after {cmd:regress}.
+
+{pstd}
+If weights depend on random draws or stored results, generate a weight
+variable before estimation to use diagnostics that refit the model.
+The fit evaluates a weight expression once. A diagnostic refit that would
+redraw the weights or read new stored results exits with error 198.
 
 
 {marker remarks}{...}

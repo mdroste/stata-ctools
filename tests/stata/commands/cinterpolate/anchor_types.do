@@ -34,5 +34,17 @@ capture noisily {
 if _rc test_fail "cipolate values, type, label and missing count with duplicate and distinct anchors" "r(`=_rc')"
 else test_pass "cipolate values, type, label and missing count with duplicate and distinct anchors"
 
+clear
+set obs 6
+gen x=_n
+gen y=x*x
+replace y=.a in 3
+replace y=.z in 6
+capture noisily {
+    cinterpolate y x, gen(z) cubic compat(cipolate)
+    assert z[3]==9 & z[6]==. & r(N)==1
+}
+if _rc test_fail "cipolate extended missing codes" "r(`=_rc')"
+else test_pass "cipolate extended missing codes"
 print_summary "cinterpolate cubic reference storage and missing counts"
 global CTOOLS_TEST_COMPLETE "checks"

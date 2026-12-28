@@ -951,7 +951,7 @@ stata_retcode csort_stream_sort(
     t_phase = ctools_timer_seconds();
 
     ctools_filtered_data_init(&key_filtered);
-    rc = ctools_data_load(&key_filtered, key_var_indices, nkeys, 0, 0, 0);
+    rc = ctools_data_load(&key_filtered, key_var_indices, nkeys, 0, 0, CTOOLS_LOAD_SKIP_IF);
 
     local_timings.load_keys_time = ctools_timer_seconds() - t_phase;
 

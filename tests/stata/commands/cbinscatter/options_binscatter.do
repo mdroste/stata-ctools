@@ -492,8 +492,8 @@ else test_pass "BIN-03 genxq() equals binscatter's"
 * It compares the return code, the variables either one leaves behind,
 * e(N), e(sample), e(y#_coefs) (values within 1e-6 and row and column
 * names), e(byvalues) and e(rdintervals), and, with savedata(), the .csv
-* (header, rows, values within 1e-6) and the .do (every line, with the
-* numbers masked: binscatter takes the fits from regress).
+* (header, rows, values within 1e-6) and the .do (literal series, labels
+* and cutoffs, and fitted functions compared over their actual ranges).
 * A shared error passes only where binscatter must refuse: the cases named
 * in $S2B_REF_ERR ("name=rc"), each with the code binscatter gives; any
 * other reference error, or success where an error is listed, fails.
@@ -581,7 +581,10 @@ program define _s2b_s3
             else {
                 mata: st_local("csv", _s2b_csvdiff("_s2b_ref.csv", "_s2b_sd.csv", 1e-6))
                 if "`csv'" != "" local bad `bad' csv:`csv'
-                mata: st_local("dof", _s2b_dodiff("_s2b_ref.do", "_s2b_sd.do"))
+                * With controls(), the plotted endpoints are estimated
+                * residuals. Only those bounds permit the fit tolerance.
+                local boundtol=cond(strpos(`"`0'"',"controls("),1e-6,0)
+                mata: st_local("dof", _s2b_dodiff("_s2b_ref.do", "_s2b_sd.do", `boundtol'))
                 if "`dof'" != "" local bad `bad' do:`dof'
             }
         }
@@ -605,6 +608,7 @@ program define _s2b_s3
 end
 capture mata: mata drop _s2b_matdiff()
 capture mata: mata drop _s2b_csvdiff()
+capture mata: mata drop _s2b_fields()
 capture mata: mata drop _s2b_dodiff()
 capture mata: mata drop _s2b_fneval()
 capture mata: mata drop _s2b_fnclose()
@@ -634,23 +638,38 @@ string colvector _s2b_lines(string scalar f)
     fclose(fh)
     return(L)
 }
+// savedata() writes a variable-name header and unquoted numeric fields.
+// Split on commas only. Retain empty positions and internal whitespace.
+string rowvector _s2b_fields(string scalar line)
+{
+    real scalar j
+    string rowvector fields
+    fields=J(1,0,"")
+    while ((j=strpos(line,","))>0) {
+        fields=fields,strtrim(substr(line,1,j-1))
+        line=substr(line,j+1,.)
+    }
+    return((fields,strtrim(line)))
+}
 string scalar _s2b_csvdiff(string scalar a, string scalar b, real scalar tol)
 {
     string colvector A, B
     string rowvector ra, rb
-    real scalar i, j, x, y
+    real scalar i, j, x, y, n
     A = _s2b_lines(a)
     B = _s2b_lines(b)
     if (rows(A) != rows(B)) return("rows " + strofreal(rows(A)) + "/" + strofreal(rows(B)))
-    if (A[1] != B[1]) return("header")
+    if (rows(A)<2) return("no data")
+    if (A[1] != B[1] | A[1]=="") return("header")
+    n=cols(_s2b_fields(A[1]))
     for (i = 2; i <= rows(A); i++) {
-        ra = tokens(subinstr(A[i], ",", " "))
-        rb = tokens(subinstr(B[i], ",", " "))
-        if (cols(ra) != cols(rb)) return("row " + strofreal(i))
-        for (j = 1; j <= cols(ra); j++) {
+        ra = _s2b_fields(A[i])
+        rb = _s2b_fields(B[i])
+        if (cols(ra) != n | cols(rb) != n) return("row " + strofreal(i))
+        for (j = 1; j <= n; j++) {
+            if (ra[j]==rb[j] & anyof(("", "."),ra[j])) continue
             x = strtoreal(ra[j])
             y = strtoreal(rb[j])
-            if (x >= . & y >= .) continue
             if (x >= . | y >= . | reldif(x, y) > tol) return("row " + strofreal(i) + " col " + strofreal(j))
         }
     }
@@ -680,16 +699,19 @@ real scalar _s2b_fnclose(string scalar ea, string scalar eb, real scalar lo, rea
     stata("capture scalar drop __s2b_fv")
     return(d <= 1e-6 * s)
 }
-string scalar _s2b_dodiff(string scalar a, string scalar b)
+string scalar _s2b_dodiff(string scalar a, string scalar b, | real scalar boundtol)
 {
     string colvector A, B
     real scalar i
-    string scalar pat, fpat, la, lb, ea, eb
-    real scalar lo, hi
+    string scalar fpat, la, lb, ea, eb
+    real scalar lo, hi, lo2, hi2
+    if (args()==2) boundtol=0
     A = _s2b_lines(a)
     B = _s2b_lines(b)
     if (rows(A) != rows(B)) return("lines " + strofreal(rows(A)) + "/" + strofreal(rows(B)))
-    pat = "[0-9]*[.]?[0-9]+(e[-+]?[0-9]+)?"
+    if (!rows(A)) return("empty graph script")
+    // The two loaders read the same file. The candidate additionally
+    // preserves column case and requests double precision.
     // cbinscatter writes each fitted line centered and scaled, the stable
     // evaluation commands/cbinscatter/fit_scaling requires, where binscatter
     // writes the raw polynomial: compare each (function ..., range(lo hi))
@@ -704,17 +726,73 @@ string scalar _s2b_dodiff(string scalar a, string scalar b)
             hi = strtoreal(ustrregexs(3))
             if (!ustrregexm(lb, fpat)) return("line " + strofreal(i))
             eb = ustrregexs(1)
-            if (reldif(lo, strtoreal(ustrregexs(2))) > 1e-6 | reldif(hi, strtoreal(ustrregexs(3))) > 1e-6) return("line " + strofreal(i) + " range")
+            lo2 = strtoreal(ustrregexs(2))
+            hi2 = strtoreal(ustrregexs(3))
+            if (lo>=. | hi>=. | lo2>=. | hi2>=. |
+                reldif(lo,lo2)>boundtol | reldif(hi,hi2)>boundtol)
+                return("line " + strofreal(i) + " range")
             if (!_s2b_fnclose(ea, eb, lo, hi)) return("line " + strofreal(i) + " function")
             la = ustrregexrf(la, fpat, "(fit)")
             lb = ustrregexrf(lb, fpat, "(fit)")
         }
         if (ustrregexm(lb, fpat)) return("line " + strofreal(i))
-        if (ustrregexra(la, pat, "N") != ustrregexra(lb, pat, "N")) return("line " + strofreal(i))
+        if (la=="insheet using _s2b_sd.csv" &
+            lb=="import delimited using " + char(34) + "_s2b_sd.csv" + char(34) +
+                ", varnames(1) case(preserve) asdouble") continue
+        if (la != lb) return("line " + strofreal(i))
     }
     return("")
 }
 end
+
+* Mutation controls for the savedata() comparisons. The files contain
+* only the header and numeric cells, or a single saved graph command.
+tempfile control changed
+tempname handle
+foreach change in same rounding shifted text malformed spaced number variable short {
+    local header "x,y_by1,y_by2"
+    local row "12,,2"
+    if "`change'"=="malformed" local row "12,,bad"
+    local other "`row'"
+    local names "`header'"
+    if "`change'"=="rounding" local other "12,,2.0000001"
+    if "`change'"=="shifted" local other "12,2,"
+    if "`change'"=="text" local other "12,,bad"
+    if "`change'"=="spaced" local other "1 2,,2"
+    if "`change'"=="number" local other "12,,20"
+    if "`change'"=="variable" local names "x,y_by2,y_by1"
+    if "`change'"=="short" local other "12,2"
+    file open `handle' using "`control'", write text replace
+    file write `handle' "`header'" _n "`row'" _n
+    file close `handle'
+    file open `handle' using "`changed'", write text replace
+    file write `handle' "`names'" _n "`other'" _n
+    file close `handle'
+    mata: st_local("diff",_s2b_csvdiff(st_local("control"),st_local("changed"),1e-6))
+    if ("`diff'"=="")==inlist("`change'","same","rounding") test_pass "BIN-04 CSV control `change'"
+    else test_fail "BIN-04 CSV control `change'" "difference [`diff']"
+}
+
+local script "twoway (scatter y_by1 x) (scatter y_by2 x) (function 2*x, range(0 100000000)), xline(25) legend(label(1 Group1))"
+file open `handle' using "`control'", write text replace
+file write `handle' "`script'" _n
+file close `handle'
+foreach change in same equivalent series cutoff label bounds value dropped {
+    local other "`script'"
+    if "`change'"=="equivalent" local other=subinstr("`script'","2*x","x+x",1)
+    if "`change'"=="series" local other=subinstr("`script'","y_by1 x) (scatter y_by2","y_by2 x) (scatter y_by1",1)
+    if "`change'"=="cutoff" local other=subinstr("`script'","xline(25)","xline(99)",1)
+    if "`change'"=="label" local other=subinstr("`script'","Group1","Group2",1)
+    if "`change'"=="bounds" local other=subinstr("`script'","100000000","100000001",1)
+    if "`change'"=="value" local other=subinstr("`script'","2*x","3*x",1)
+    if "`change'"=="dropped" local other=subinstr("`script'","(function 2*x, range(0 100000000))","",1)
+    file open `handle' using "`changed'", write text replace
+    file write `handle' "`other'" _n
+    file close `handle'
+    mata: st_local("diff",_s2b_dodiff(st_local("control"),st_local("changed")))
+    if ("`diff'"=="")==inlist("`change'","same","equivalent") test_pass "BIN-04 graph control `change'"
+    else test_fail "BIN-04 graph control `change'" "difference [`diff']"
+}
 
 sysuse auto, clear
 gen str5 fs = cond(foreign, "f", "d")

@@ -315,9 +315,28 @@ stata_retcode ctools_data_select(ctools_filtered_data *result, size_t obs_start,
     return STATA_OK;
 }
 
+stata_retcode ctools_data_select_stream(ctools_filtered_data *result, int flags, size_t *first)
+{
+    if (!result || !first)
+        return STATA_ERR_INVALID_INPUT;
+    ST_int begin = SF_in1(), end = SF_in2();
+    *first = begin > 0 ? (size_t)begin : 1;
+    if (!(flags & CTOOLS_LOAD_SKIP_IF))
+        return ctools_data_select(result, 0, 0, flags);
+
+    ctools_filtered_data_init(result);
+    if (begin < 1 || end < begin)
+        return STATA_OK;
+    size_t count = (size_t)(end - begin) + 1;
+    if (ctools_io_validate_range(*first, count))
+        return STATA_ERR_INVALID_INPUT;
+    result->n_range = result->data.nobs = count;
+    return STATA_OK;
+}
+
 stata_retcode ctools_io_plan_load(ctools_load_plan *plan, int *var_indices, size_t nvars,
                                   size_t obs_start, size_t obs_end, int flags,
-                                  const int *str_widths)
+                                  const int *str_widths, const ctools_io_batch *batch)
 {
     memset(plan, 0, sizeof(*plan));
     size_t n_range = 0, n_filtered = 0;
@@ -367,9 +386,20 @@ stata_retcode ctools_io_plan_load(ctools_load_plan *plan, int *var_indices, size
         str_widths = auto_str_widths;
     }
 
-    /* Build observation map (shared filtering logic) */
-    stata_retcode rc = ctools_io_build_obs_map(obs_start, obs_end, flags, &obs_map, &n_filtered,
-                                               &n_range, &was_filtered);
+    /* A batch reuses the selected rows, validating bounds before unchecked
+     * SPI reads. Its map may point into the middle of a larger allocation. */
+    stata_retcode rc;
+    if (batch)
+    {
+        obs_map = batch->map;
+        n_range = n_filtered = batch->count;
+        was_filtered = obs_map != NULL;
+        rc = obs_map ? ctools_io_validate_obs_map(obs_map, n_filtered)
+                     : ctools_io_validate_range(batch->first, n_filtered);
+    }
+    else
+        rc = ctools_io_build_obs_map(obs_start, obs_end, flags, &obs_map, &n_filtered,
+                                     &n_range, &was_filtered);
     if (rc != STATA_OK)
     {
         free(auto_str_widths);

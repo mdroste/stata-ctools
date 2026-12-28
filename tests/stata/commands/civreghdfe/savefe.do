@@ -11,7 +11,7 @@ noi di as text "Running civreghdfe saved fixed-effect checks..."
 
 capture program drop _cs_data
 program define _cs_data
-    webuse nlswork, clear
+    ctools_fixture nlswork, clear
     keep if inrange(idcode, 1, 300) & !missing(ln_wage, tenure, ttl_exp, hours, union)
     gen w = 0.5 + mod(idcode, 7) / 5
 end

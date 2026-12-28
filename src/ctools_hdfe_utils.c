@@ -12,6 +12,7 @@
 #include <math.h>
 
 #include "ctools_hdfe_utils.h"
+#include "ctools_order_numeric.h"
 
 /*
     `row` is the only row still counted in one of its levels. Drop it unless
@@ -1373,6 +1374,55 @@ ST_int ctools_compute_hdfe_dof(
     return 0;
 }
 
+/* An exact certificate of connectivity for pairs (0,g). In the first
+ * eighth of the sample choose one row per observed level of effect 0.
+ * Join the other rows of that level to it separately within each g.
+ * If every g is connected, every level of 0 is necessarily attached to
+ * that component in the full sample (the factors have contiguous,
+ * populated IDs). Otherwise run the usual component counts. */
+static int cc_large_first(const FE_Factor *f, ST_int G, ST_int N)
+{
+    const ST_int L = f[0].num_levels;
+    if (G < 3 || G > 5 || N < 1000000 || L < 100000 || L > N / 4 ||
+        f[0].max_level != L || !f[0].levels) return 0;
+    ST_int offset[5], m = 0;
+    for (ST_int g = 1; g < G; ++g) {
+        if (f[g].num_levels <= 0 || f[g].num_levels > L / 8 || f[g].max_level != f[g].num_levels || !f[g].levels)
+            return 0;
+        offset[g] = m;
+        m += f[g].num_levels;
+    }
+    if (m > N / 100) return 0;
+    ST_int *row = (ST_int *)malloc((size_t)L * sizeof(*row));
+    ST_int *parent = (ST_int *)malloc((size_t)m * sizeof(*parent));
+    if (!row || !parent) {
+        free(row);
+        free(parent);
+        return 0;
+    }
+    const ST_int sample = N / 8;
+    const ST_int *a = f[0].levels;
+    ST_int links = 0;
+    #pragma omp parallel for schedule(static)
+    for (ST_int i = 0; i < sample; ++i)
+        CTOOLS_HDFE_STORE(&row[a[i] - 1], i);
+    #pragma omp parallel for schedule(static)
+    for (ST_int j = 0; j < m; ++j) parent[j] = j;
+    #pragma omp parallel for schedule(static) reduction(+ : links)
+    for (ST_int i = 0; i < sample; ++i) {
+        const ST_int r = row[a[i] - 1];
+        if (r == i) continue;
+        for (ST_int g = 1; g < G; ++g) {
+            const ST_int *v = f[g].levels;
+            const ST_int u = offset[g] + v[i] - 1, w = offset[g] + v[r] - 1;
+            if (!cc_same_parent(parent, u, w)) links += cc_unite(parent, u, w);
+        }
+    }
+    free(row);
+    free(parent);
+    return links == m - (G - 1);
+}
+
 /*
     Redundant intercept coefficients of each absorbed effect (reghdfe's rule).
 */
@@ -1392,7 +1442,9 @@ ST_int ctools_hdfe_redundant_intercepts(
     /* Every pair is examined and the first three effects are not nested:
      * the pairs (0, 1) and (0, 2) are counted together */
     ST_int two[2] = {-1, -1};
-    if (G >= 3 && (flags & CTOOLS_DOF_PAIRWISE) && !(flags & CTOOLS_DOF_FIRSTPAIR) &&
+    const int certified = !any_nested && flags == CTOOLS_DOF_PAIRWISE &&
+                          cc_large_first(factors, G, N);
+    if (!certified && G >= 3 && (flags & CTOOLS_DOF_PAIRWISE) && !(flags & CTOOLS_DOF_FIRSTPAIR) &&
         !(nested && (nested[0] || nested[1] || nested[2])) &&
         cc_count_two(factors[0].levels, factors[1].levels, factors[2].levels, N,
                      factors[0].num_levels, factors[1].num_levels, factors[2].num_levels,
@@ -1411,7 +1463,8 @@ ST_int ctools_hdfe_redundant_intercepts(
         for (ST_int h = 0; h < g; h++) {
             if (nested && nested[h]) continue;
             if ((flags & CTOOLS_DOF_FIRSTPAIR) && pairs) break;
-            ST_int groups = (h == 0 && g <= 2 && two[g - 1] >= 0) ? two[g - 1]
+            ST_int groups = h == 0 && certified ? 1
+                : (h == 0 && g <= 2 && two[g - 1] >= 0) ? two[g - 1]
                 : ctools_count_connected_components(
                       factors[h].levels, factors[g].levels,
                       N, factors[h].num_levels, factors[g].num_levels);
@@ -1608,6 +1661,7 @@ ST_int ctools_numeric_to_cluster_ids(const ST_double *values, ST_int N,
     *num_groups = 0;
     if (N == 0) return 0;
 
+    int all_valid = 1;
     /* Integer codes in a compact range (the usual cluster variable) are
      * ranked by counting: same dense IDs in ascending value order as the
      * sort below, in O(N + range). The three passes over the rows (whether
@@ -1618,10 +1672,10 @@ ST_int ctools_numeric_to_cluster_ids(const ST_double *values, ST_int N,
         int compact = 1, any = 0;
         ST_int i;
         #pragma omp parallel for schedule(static) reduction(min : lo) reduction(max : hi)          \
-            reduction(& : compact) reduction(| : any) if (N > 100000)
+            reduction(& : compact, all_valid) reduction(| : any) if (N > 100000)
         for (i = 0; i < N; i++) {
             const ST_double v = values[i];
-            if (SF_is_missing(v) || !isfinite(v)) continue;
+            if (SF_is_missing(v) || !isfinite(v)) { all_valid = 0; continue; }
             /* a whole number: within 4e15 the conversion and back is exact */
             if (fabs(v) > 4.0e15 || v != (ST_double)(long long)v) compact = 0;
             else {
@@ -1662,6 +1716,20 @@ ST_int ctools_numeric_to_cluster_ids(const ST_double *values, ST_int N,
             for (ST_int i = 0; i < N; i++) ids[i] = -1;
             return 0;
         }
+    }
+
+    /* Sparse and fractional labels retain their exact numerical ordering.
+     * Leave invalid rows to the original path, which gives them ID -1. */
+    perm_idx_t *order = all_valid ? ctools_numeric_indices(values, (size_t)N) : NULL;
+    if (order) {
+        ST_int group = -1;
+        for (ST_int i = 0; i < N; i++) {
+            if (!i || values[order[i]] != values[order[i-1]]) group++;
+            ids[order[i]] = group;
+        }
+        free(order);
+        *num_groups = group + 1;
+        return 0;
     }
 
     ctools_numeric_cluster_pair *pairs = malloc((size_t)N * sizeof(*pairs));

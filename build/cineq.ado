@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated inequality measures and distributional statistics
 *! original: ineqdeco 2.2.0 (March 2024) by Stephen P. Jenkins
 *! original: ineqdec0 2.2.0 (March 2024) by Stephen P. Jenkins
@@ -6,10 +6,22 @@
 
 program define cineq, rclass
     version 14.1
+    _ctools_protect cineq
+    nobreak {
+        capture noisily break version `=_caller()': _cineq_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    return add
+    exit `__ct_rc'
+end
+
+program define _cineq_run, rclass
+    version 14.1
     * The plugin's scalars (_cineq_*) are read by _cineq_impl and dropped
     * here, also when it fails.
     local __cineq_mats
-    capture noisily _cineq_impl `0'
+    capture noisily _cineq_impl `macval(0)'
     local rc = _rc
     if `rc' {
         * after Break: the matrices the plugin fills, and its results
@@ -124,7 +136,11 @@ program define _cineq_impl, rclass
         }
         gettoken comma gopts : gopts, parse(",")
     }
-    if "`format'" != "" confirm format `format'
+    if "`format'" != "" {
+        confirm format `format'
+        capture confirm numeric format `format'
+        if _rc error 120
+    }
     local by : list uniq by
     local nby : word count `by'
     if "`bygroup'" != "" & `: list bygroup in by' {
@@ -154,7 +170,12 @@ program define _cineq_impl, rclass
         local subskip `s(nomatrix)'
         local subfile `"`s(file)'"'
         local subreplace `s(replace)'
-        if `"`subfile'"' == `"`savefile'"' {
+        * Compare absolute names with dot components removed before writing.
+        local samefile 0
+        if `"`savefile'"' != "" {
+            mata: st_local("samefile", strofreal(_ctools_abspath(pwd(),st_local("subfile")) == _ctools_abspath(pwd(),st_local("savefile"))))
+        }
+        if `samefile' {
             di as error "specify different files for the pooled and subgroup results"
             exit 198
         }
@@ -403,6 +424,15 @@ program define _cineq_impl, rclass
     * ---------------------------------------------------------------------
     * Weights, sample marker and the plugin's variables
     * ---------------------------------------------------------------------
+    local touse
+    local markeropt
+    local range `in'
+    if `"`if'"' != "" {
+        tempvar touse
+        _ctools_mark `touse' `macval(if)' `in'
+        local markeropt marker
+        local range
+    }
     local wvar
     local wtype none
     local wexp
@@ -417,17 +447,10 @@ program define _cineq_impl, rclass
         if `direct' local wvar `wexp'
         else {
             tempvar wvar
-            quietly generate double `wvar' `exp' `if' `in'
+            local selection `range'
+            if "`touse'" != "" local selection if `touse'
+            quietly generate double `wvar' `macval(exp)' `selection'
         }
-    }
-    local touse
-    local markeropt
-    local range `in'
-    if `"`if'"' != "" {
-        tempvar touse
-        _ctools_mark `touse' `macval(if)' `in'
-        local markeropt marker
-        local range
     }
     local threadopt
     if `threads' > 0 local threadopt threads(`threads')
@@ -912,9 +935,9 @@ program define _cineq_impl, rclass
         foreach target of local targets {
             if inlist("`target'", "frame", "file") & c(stata_version) >= 16 {
                 * a frame of results, by() variables carried by frame put
-                local f `frname'
-                if "`target'" == "file" tempname f
-                capture frame drop `f'
+                * Temporary frames are reclaimed even on a format or save error.
+                tempname f
+                if "`target'" == "frame" local staged `f'
                 if `nby' quietly frame put `by' in 1, into(`f')
                 else frame create `f'
                 frame `f' {
@@ -942,9 +965,9 @@ program define _cineq_impl, rclass
                 }
                 continue
             }
-            * in memory: the data are replaced (with preserve, for a file on
-            * Stata 14 and 15)
-            if "`target'" == "file" preserve
+            * Retain the original through saving, r() and the frame swap.
+            * On error Stata unwinds this preserve automatically.
+            preserve
             nobreak {
                 quietly drop _all
                 quietly set obs `G'
@@ -1030,6 +1053,7 @@ program define _cineq_impl, rclass
             if "`nonpositive'" != "" local legacy p90p10 9010 p75p25 7525 gini gini ge2 i2
             forvalues j = 1/`K' {
                 foreach nm of local cineq_a`j' {
+                    local pooled `pooled' `nm'
                     return scalar `nm' = `R'[1, `j']
                     local at : list posof "`nm'" in legacy
                     if `at' & mod(`at', 2) {
@@ -1111,7 +1135,9 @@ program define _cineq_impl, rclass
                 foreach k of local srows {
                     local ++f
                     forvalues p = 1/`np' {
-                        return scalar `pn`p''_`k' = `S'[`f', `pc`p'']
+                        local key `pn`p''_`k'
+                        if `: list key in pooled' local key sg_`key'
+                        if strlen("`key'") <= 32 return scalar `key' = `S'[`f', `pc`p'']
                     }
                     return scalar mean_`k' = `S'[`f', 6]
                     return scalar lgmean_`k' = `S'[`f', 9]
@@ -1250,6 +1276,21 @@ program define _cineq_impl, rclass
             di as text "    Max threads available:  " as result %8.0f `__threads_max'
             di as text "{hline 55}"
         }
+    }
+    nobreak {
+        if "`frname'" != "" {
+            tempname previous
+            capture confirm frame `frname'
+            local exists = !_rc
+            if `exists' frame rename `frname' `previous'
+            capture noisily frame rename `staged' `frname'
+            local rc = _rc
+            if `rc' {
+                if `exists' frame rename `previous' `frname'
+                exit `rc'
+            }
+        }
+        if "`clear'" != "" restore, not
     }
 end
 
@@ -1438,7 +1479,7 @@ end
 program define _cineq_saveopt, sclass
     syntax anything(name=file id="filename") [, REPLACE]
     local file `file'
-    if !strpos(`"`file'"', ".") local file `"`file'.dta"'
+    mata: st_local("file", st_local("file") + (pathsuffix(st_local("file")) == "" ? ".dta" : ""))
     sreturn local file `"`file'"'
     sreturn local replace `replace'
 end
@@ -1640,6 +1681,54 @@ program define _cineq_table
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Normalize a local file path lexically, including relative dot components.
+program define _ctools_abspath
+    version 14.1
+    args result filename
+    mata: st_local("filename", _ctools_abspath(pwd(),st_local("filename")))
+    c_local `result' `"`macval(filename)'"'
+end
+
+capture mata: mata drop _ctools_abspath()
+mata:
+/* An absolute path from the working directory and a relative path, made as
+   Stata 16's path resolution makes it (which Stata 14.1 lacks): forward
+   slashes, no empty, . or .. components, no trailing slash. */
+string scalar _ctools_abspath(string scalar base, string scalar f)
+{
+    string scalar s, prefix, part
+    string rowvector stack
+    real scalar at
+    s = subinstr(pathisabs(f) ? f : base + "/" + f, "\", "/", .)
+    prefix = ""
+    if (substr(s, 1, 2) == "//") prefix = "//"
+    else if (substr(s, 1, 1) == "/") prefix = "/"
+    else if (regexm(s, "^[A-Za-z]:")) {
+        prefix = substr(s, 1, 2) + "/"
+        s = substr(s, 3, .)
+    }
+    stack = J(1, 0, "")
+    while (s != "") {
+        at = strpos(s, "/")
+        if (at) {
+            part = substr(s, 1, at - 1)
+            s = substr(s, at + 1, .)
+        }
+        else {
+            part = s
+            s = ""
+        }
+        if (part == "" | part == ".") continue
+        if (part == "..") {
+            if (cols(stack)) stack = cols(stack) > 1 ? stack[1..cols(stack) - 1] : J(1, 0, "")
+            continue
+        }
+        stack = (stack, part)
+    }
+    return(prefix + invtokens(stack, "/"))
+}
+end
+
 * Private monotonic timestamp in seconds; no public Stata timer IDs.
 program define _ctools_clock
     version 14.1
@@ -1730,7 +1819,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1799,19 +1888,24 @@ end
 * quotes in its string literals survive.
 program define _ctools_mark
     version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
     gettoken touse 0 : 0
     local _ctm_ok
     if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
         capture plugin call ctools_plugin, "mark scan"
-        if _rc {
-            * the plugin's first use; the command reports a load that fails
-            capture _ctools_load
-            if !_rc {
-                capture program ctools_plugin, plugin using("`__ctools_plugin'")
-                capture plugin call ctools_plugin, "mark scan"
-            }
-            if _rc local _ctm_ok
-        }
+        if _rc local _ctm_ok
     }
     local names
     local __ctools_strw
@@ -1870,7 +1964,87 @@ program define _ctools_mark
             }
         }
     }
-    if "`_ctm_done'" == "" mark `touse' `macval(0)'
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
+end
+
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
@@ -1878,7 +2052,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -1888,23 +2062,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 * ctools-helpers:end

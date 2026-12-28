@@ -50,22 +50,22 @@ static ST_retcode hcc_group_check(ST_int N, const ST_int *levels, ST_int nlev,
                                   const ST_int *second, ST_int nsecond, int *unsorted_out,
                                   int *repeats_out)
 {
+    /* Split out the first row so that every lane can read a predecessor.
+     * The remaining tests are independent integer OR reductions. */
+    if (N < 1 || levels[0] < 1 || levels[0] > nlev ||
+        (second && (second[0] < 1 || second[0] > nsecond)))
+        return 198;
     int bad = 0, unsorted = 0, repeats = 0;
-#pragma omp parallel for schedule(dynamic, 65536)                                                  \
+#pragma omp parallel for schedule(dynamic, 16384)                                                  \
     reduction(| : bad, unsorted, repeats) if (N > HDFE_COEF_PARALLEL_MIN)
-    for (ST_int i = 0; i < N; i++)
+    for (ST_int i = 1; i < N; i++)
     {
-        const ST_int l = levels[i];
-        if (l < 1 || l > nlev)
-            bad |= 1;
-        if (second && (second[i] < 1 || second[i] > nsecond))
-            bad |= 1;
-        if (i > 0)
+        bad |= (levels[i] < 1) | (levels[i] > nlev);
+        unsorted |= levels[i] < levels[i - 1];
+        if (second)
         {
-            if (l < levels[i - 1])
-                unsorted |= 1;
-            else if (second && l == levels[i - 1] && second[i] <= second[i - 1])
-                repeats |= 1;
+            bad |= (second[i] < 1) | (second[i] > nsecond);
+            repeats |= (levels[i] == levels[i - 1]) & (second[i] <= second[i - 1]);
         }
     }
     *unsorted_out = unsorted;
@@ -325,6 +325,134 @@ static void hcc_move_free(hdfe_coef_fields *F)
     F->order = NULL;
 }
 
+/* Scatter a random row into a single contiguous record. Without this,
+ * a thread writes one open cache line per field and range. The range
+ * supplies the high bits of B. For two fields the chunk supplies the
+ * high bits of the input row number as well. Larger values fall through
+ * to the general grouping without ever being truncated. */
+static int hcc_pack_ranges(ST_int N, const ST_int *levels, ST_int nlev, const hdfe_coef_fields *F,
+                           ST_int *rowptr, int nc, int shift, ST_int P, size_t stride, ST_int *cnt,
+                           ST_int *tstart)
+{
+    const int nf = F->nint;
+    if (!F->want_order || F->dsrc || nf < 2 || nf > 4 || shift < 1 || shift > 15 || P < 32 ||
+        (nf == 2 && N > (long long)nc * 1048576))
+        return 0;
+    const int width = nf == 2 ? 2 : 3;
+    const ST_int span = (ST_int)1 << shift;
+    const unsigned mask = (unsigned)span - 1;
+    int bad = 0;
+#pragma omp parallel for schedule(dynamic, 1) reduction(| : bad)
+    for (int c = 0; c < nc; ++c)
+    {
+        ST_int *h = cnt + (size_t)c * stride;
+        const ST_int i0 = (ST_int)((long long)N * c / nc);
+        const ST_int i1 = (ST_int)((long long)N * (c + 1) / nc);
+        for (ST_int i = i0; i < i1; ++i)
+        {
+            ++h[(levels[i] - 1) >> shift];
+            bad |= (unsigned)F->isrc[0][i] >= 131072;
+            bad |= (unsigned)F->isrc[1][i] >= (nf == 2 ? 4096u : 1024u);
+            if (nf >= 3)
+                bad |= (unsigned)F->isrc[2][i] >= 1024;
+            if (nf == 4)
+                bad |= (unsigned)F->isrc[3][i] >= 4096;
+        }
+    }
+    uint32_t *tmp = bad ? NULL : (uint32_t *)malloc((size_t)N * width * sizeof(*tmp));
+    if (!tmp)
+    {
+        memset(cnt, 0, (size_t)nc * stride * sizeof(*cnt));
+        return 0;
+    }
+    ST_int run = 0;
+    for (ST_int p = 0; p < P; ++p)
+    {
+        tstart[p] = run;
+        for (int c = 0; c < nc; ++c)
+        {
+            ST_int *cell = cnt + (size_t)c * stride + p;
+            const ST_int count = *cell;
+            *cell = run;
+            run += count;
+        }
+    }
+    tstart[P] = N;
+    for (int a = 0; a < nf; ++a)
+        hcc_first_touch(F->idst[a], (size_t)N * sizeof(ST_int));
+    hcc_first_touch(F->order, (size_t)N * sizeof(ST_int));
+    hcc_first_touch(tmp, (size_t)N * width * sizeof(*tmp));
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int c = 0; c < nc; ++c)
+    {
+        ST_int *cur = cnt + (size_t)c * stride;
+        const ST_int i0 = (ST_int)((long long)N * c / nc);
+        const ST_int i1 = (ST_int)((long long)N * (c + 1) / nc);
+        for (ST_int i = i0; i < i1; ++i)
+        {
+            const unsigned lv = (unsigned)(levels[i] - 1);
+            uint32_t *out = tmp + (size_t)cur[lv >> shift]++ * width;
+            out[0] = (lv & mask) | ((uint32_t)F->isrc[0][i] << 15);
+            if (nf == 2)
+                out[1] = (unsigned)(i - i0) | ((uint32_t)F->isrc[1][i] << 20);
+            else
+            {
+                out[1] = (unsigned)i;
+                out[2] = (unsigned)F->isrc[1][i] | ((uint32_t)F->isrc[2][i] << 10) |
+                         (nf == 4 ? (uint32_t)F->isrc[3][i] << 20 : 0u);
+            }
+        }
+    }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (ST_int p = 0; p < P; ++p)
+    {
+        const ST_int l0 = p << shift;
+        const ST_int nl = nlev - l0 < span ? nlev - l0 : span;
+        ST_int *cur = rowptr + l0;
+        const ST_int r0 = tstart[p], r1 = tstart[p + 1];
+        for (ST_int j = r0; j < r1; ++j)
+            ++cur[tmp[(size_t)j * width] & mask];
+        ST_int pos = r0;
+        for (ST_int j = 0; j < nl; ++j)
+        {
+            const ST_int count = cur[j];
+            cur[j] = pos;
+            pos += count;
+        }
+        ST_int j = r0;
+        for (int c = 0; c < nc; ++c)
+        {
+            const ST_int end = cnt[(size_t)c * stride + p];
+            const ST_int i0 = (ST_int)((long long)N * c / nc);
+            for (; j < end; ++j)
+            {
+                const uint32_t *in = tmp + (size_t)j * width;
+                const ST_int at = cur[in[0] & mask]++;
+                F->idst[0][at] = (ST_int)(in[0] >> 15);
+                if (nf == 2)
+                {
+                    F->idst[1][at] = (ST_int)(in[1] >> 20);
+                    F->order[at] = i0 + (ST_int)(in[1] & 1048575u);
+                }
+                else
+                {
+                    F->order[at] = (ST_int)in[1];
+                    F->idst[1][at] = (ST_int)(in[2] & 1023);
+                    F->idst[2][at] = (ST_int)((in[2] >> 10) & 1023);
+                    if (nf == 4)
+                        F->idst[3][at] = (ST_int)(in[2] >> 20);
+                }
+            }
+        }
+        for (ST_int l = nl - 1; l > 0; --l)
+            cur[l] = cur[l - 1];
+        cur[0] = r0;
+    }
+    rowptr[nlev] = N;
+    free(tmp);
+    return 1;
+}
+
 ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, const ST_int *second,
                                 ST_int nsecond, hdfe_coef_fields *F, ST_int **rowptr_out,
                                 int *sorted_out, int *increasing_out)
@@ -385,6 +513,50 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
     /* a copy that the loops below can keep in registers */
     const hdfe_coef_fields L = *F;
 
+    /* A balanced panel in period order has the same permutation of
+     * units every period. Verify the whole ordering before transposing.
+     * rowptr, initially zero, doubles as a set for the first period. */
+    if (N >= 32768 && N % nlev == 0 && N / nlev >= 2 && N / nlev <= 1024 &&
+        levels[0] == levels[nlev])
+    {
+        int mismatch = 0;
+        for (ST_int i = 0; i < nlev; i++)
+        {
+            const ST_int l = levels[i] - 1;
+            mismatch |= rowptr[l];
+            rowptr[l] = 1;
+        }
+        if (!mismatch)
+        {
+#pragma omp parallel for schedule(static) reduction(| : mismatch) if (N > HDFE_COEF_PARALLEL_MIN)
+            for (ST_int i = nlev; i < N; i++)
+                mismatch |= levels[i] != levels[i - nlev];
+        }
+        if (!mismatch)
+        {
+            const ST_int periods = N / nlev;
+            for (ST_int l = 0; l <= nlev; l++)
+                rowptr[l] = l * periods;
+#pragma omp parallel for schedule(dynamic, 32) if (N > HDFE_COEF_PARALLEL_MIN)
+            for (ST_int i = 0; i < nlev; i++)
+            {
+                const ST_int at = (levels[i] - 1) * periods;
+                for (int a = 0; a < L.nint; a++)
+                    for (ST_int t = 0; t < periods; t++)
+                        L.idst[a][at + t] = L.isrc[a][i + t * nlev];
+                if (L.want_order)
+                    for (ST_int t = 0; t < periods; t++)
+                        L.order[at + t] = i + t * nlev;
+                if (L.dsrc)
+                    for (ST_int t = 0; t < periods; t++)
+                        L.ddst[at + t] = L.dsrc[i + t * nlev];
+            }
+            *rowptr_out = rowptr;
+            return 0;
+        }
+        memset(rowptr, 0, (size_t)nlev * sizeof(*rowptr));
+    }
+
     if (N < HDFE_COEF_MOVE_MIN_ROWS)
     {
         ST_int *dest = NULL;
@@ -425,6 +597,14 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
     const size_t stride = (size_t)P + 32;
     ST_int *cnt = (ST_int *)calloc((size_t)nc * stride, sizeof(ST_int));
     ST_int *tstart = (ST_int *)malloc(((size_t)P + 1) * sizeof(ST_int));
+    if (cnt && tstart &&
+        hcc_pack_ranges(N, levels, nlev, &L, rowptr, nc, shift, P, stride, cnt, tstart))
+    {
+        free(cnt);
+        free(tstart);
+        *rowptr_out = rowptr;
+        return 0;
+    }
     /* the level of every dealt row, unless a range is one level */
     ST_int *tlev = shift > 0 ? (ST_int *)malloc((size_t)N * sizeof(ST_int)) : NULL;
     if (!cnt || !tstart || (shift > 0 && !tlev))
@@ -744,6 +924,8 @@ ST_retcode hdfe_crosstab_build(hdfe_crosstab *C, ST_int N, const ST_int *row_lev
     if (sorted && increasing)
         return 0;
 
+    /* Smaller batches keep short effects parallel even with few groups. */
+    const int stretch = nrow < 65536 ? 64 : 1024;
     /* Distinct cells of every row */
     const ST_int *rowptr = C->rowptr;
     len = (ST_int *)malloc((size_t)nrow * sizeof(ST_int));
@@ -763,12 +945,25 @@ ST_retcode hdfe_crosstab_build(hdfe_crosstab *C, ST_int N, const ST_int *row_lev
                 failed |= 1;
             else
                 memset(stamp, 0xFF, (size_t)ncol * sizeof(ST_int));
-#pragma omp for schedule(dynamic, 1024)
+#pragma omp for schedule(dynamic, stretch)
             for (ST_int r = 0; r < nrow; r++)
             {
                 if (!stamp)
                     continue;
-                const ST_int distinct = hcc_row_distinct(src_col, rowptr[r], rowptr[r + 1], stamp, r);
+                ST_int distinct;
+#if defined(__GNUC__) || defined(__clang__)
+                /* All ids are checked before this point.  A short effect fits
+                 * in a single register, so no stamp writes are needed. */
+                if (ncol <= 64)
+                {
+                    uint64_t seen = 0;
+                    for (ST_int e = rowptr[r]; e < rowptr[r + 1]; ++e)
+                        seen |= UINT64_C(1) << (src_col[e] - 1);
+                    distinct = __builtin_popcountll(seen);
+                }
+                else
+#endif
+                    distinct = hcc_row_distinct(src_col, rowptr[r], rowptr[r + 1], stamp, r);
                 len[r] = distinct;
                 total += distinct;
             }
@@ -808,7 +1003,7 @@ ST_retcode hdfe_crosstab_build(hdfe_crosstab *C, ST_int N, const ST_int *row_lev
                 failed |= 1;
             else
                 memset(mark, 0xFF, (size_t)ncol * sizeof(hcc_mark));
-#pragma omp for schedule(dynamic, 1024)
+#pragma omp for schedule(dynamic, stretch)
             for (ST_int r = 0; r < nrow; r++)
             {
                 if (!mark)
@@ -854,6 +1049,30 @@ ST_int *hdfe_coef_chunks(const ST_int *rowptr, const ST_int *rows, ST_int n, int
     ST_int *bound = (ST_int *)malloc(((size_t)nchunks + 1) * sizeof(ST_int));
     if (!bound)
         return NULL;
+    /* With all rows present, rowptr gives the prefix sums directly.
+     * Find the first end of a row that crosses each target. Repeated
+     * cuts are allowed and a zero total first crosses at row end 1. */
+    if (!rows && n > 0)
+    {
+        bound[0] = 0;
+        bound[nchunks] = n;
+        const long long span = (long long)rowptr[n] - rowptr[0];
+        ST_int lo = 1;
+        for (int c = 1; c < nchunks; ++c)
+        {
+            ST_int hi = n;
+            while (lo < hi)
+            {
+                const ST_int mid = lo + (hi - lo) / 2;
+                if (((long long)rowptr[mid] - rowptr[0]) * nchunks < span * c)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            bound[c] = lo;
+        }
+        return bound;
+    }
     long long total = 0;
     for (ST_int a = 0; a < n; a++)
     {
@@ -2277,14 +2496,27 @@ void hdfe_coef_rows_residual(const hdfe_coef_rows *D, ST_double *X, int K, const
 {
     const ST_int N = D->N;
     const int nk = D->nk;
-    const ST_int nblk = (N + 65535) / 65536;
+    const ST_int tile = 8192;
+    const ST_int nblk = N / tile + (N % tile != 0);
 #pragma omp parallel for schedule(dynamic, 2) if ((size_t)N * (size_t)K > HDFE_COEF_PARALLEL_MIN)
     for (ST_int blk = 0; blk < nblk; blk++)
     {
-        const ST_int i0 = blk * 65536, i1 = N - i0 > 65536 ? i0 + 65536 : N;
+        const ST_int i0 = blk * tile, i1 = N - i0 > tile ? i0 + tile : N;
         if (nk == 1)
         {
             HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 1, KK))
+        }
+        else if (K <= 6 && nk == 2)
+        {
+            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 2, KK))
+        }
+        else if (K <= 6 && nk == 3)
+        {
+            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 3, KK))
+        }
+        else if (K <= 6 && nk == 4)
+        {
+            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 4, KK))
         }
         else
         {

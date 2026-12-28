@@ -34,6 +34,7 @@ typedef struct civreghdfe_boot_source_s
     ST_int endo_in_z; /* endogenous regressors collinear with the instruments */
     ST_int K_b;       /* coefficients posted: [endogenous, exogenous], zeros where omitted */
     const ST_double *b_hat;
+    const ST_double *shifts; /* offsets in tilde order, or NULL */
     ST_int est_method;
     ST_double kclass_user, fuller_alpha;
     ST_int center, dofminus, maxiter, keep_singletons;

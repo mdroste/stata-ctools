@@ -13,12 +13,35 @@ import tempfile
 from pathlib import Path
 
 from tests import ROOT
-from tests.harness.stata import launch_driver
+from tests.harness.stata import candidate_path, launch_driver, setup_paths
 
 CASES = []
 
 
+# Only these computed outputs can use the established relative tolerance.
+# Unmentioned variables (including IDs, counts and untouched inputs) are exact.
+COMPUTED_OUTPUTS = {
+    "ccollapse": "y x med_x total",
+    "cdestring": "out number",
+    "cfuzzyjoin": "out sim similscore score",
+    "cgenerate": "v",
+    "cgeonear": "d km_to_* mi_to_* miles_to_*",
+    "chdfe": "out_y out_x",
+    "cinterpolate": "out",
+    "crangestat": "y_mean y_sum y_sd y_variance y_median y_skewness y_kurtosis",
+    "creplace": "y",
+    "cstatsby": "_b_* _se_* _eq2_stat_2 mean Var sd r2 kurtosis skewness",
+}
+
+
 def case(command, name, options, reference, candidate, oracle="data", **kwargs):
+    if oracle == "data":
+        if command == "cegen" and re.search(
+            r"= (mean|sd|total|rowtotal|pctile|rowpctile|std|pc|ma)\(", candidate
+        ):
+            kwargs["approximate"] = "out"
+        elif command in COMPUTED_OUTPUTS:
+            kwargs["approximate"] = COMPUTED_OUTPUTS[command]
     CASES.append(
         dict(
             command=command,
@@ -670,6 +693,7 @@ for selection in ["", "if id<451", "in 20/480"]:
             f'sample {percent} {selection}, by(group)',
             f"csample {percent} {selection}, by(group) threads(2) verbose",
             "byin_rejection" if selection.startswith("in ") and percent != 100 else "sampling",
+            eligible=selection if not selection.startswith("in ") or percent == 100 else "",
         )
     case(
         "csample",
@@ -678,6 +702,7 @@ for selection in ["", "if id<451", "in 20/480"]:
         f'sample 25 {selection}, count by(group)',
         f"csample {selection}, count(25) by(group)",
         "byin_rejection" if selection.startswith("in ") else "sampling",
+        eligible=selection if not selection.startswith("in ") else "",
     )
     for n in ["", "25"]:
         case(
@@ -687,6 +712,7 @@ for selection in ["", "if id<451", "in 20/480"]:
             f"bsample {n} {selection}, strata(group)",
             f"cbsample {n} {selection}, strata(group) threads(2) verbose",
             "sampling",
+            eligible=selection,
         )
 
 merge_setup = """tempfile usingdata
@@ -1245,6 +1271,7 @@ for covered, spec in [
         covered + " threads verbose",
         "egen " + spec,
         "cegen " + spec + separator + "threads(2) verbose",
+        ref_after="coverage_median_autotype" if spec == "out = median(g), autotype by(h)" else "",
     )
 
 for effects in ["g h", "g##c.time h"]:
@@ -1576,6 +1603,19 @@ for opt in ["snapshot", "fast", "compat(append)"]:
         setup=append_setup,
     )
 
+# Use visibly abbreviated names, filtering boundaries and a non-default row
+# order as separate controls for the distinct table comparison.
+for opt in ["abbrev(8)", "min(4) max(16)", "sort(distinct)"]:
+    case(
+        "cdistinct",
+        f"distinct table {opt}",
+        "abbrev minimum maximum sort2",
+        f"distinct distinct_values s h if id<451, {opt}",
+        f"cdistinct distinct_values s h if id<451, {opt} verbose threads(2)",
+        "count",
+        setup="rename g distinct_values",
+    )
+
 # Audit public option declarations against executable differential cases.
 #
 # This is an inventory gate, not a claim that a passing call proves equivalence.
@@ -1622,7 +1662,7 @@ def inventory(root=ROOT):
             # cregress parses in a program under its cleanup wrapper
             elif path.stem == "cregress" and program == "_cregress_fit":
                 pass
-            elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl"):
+            elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl", "_" + path.stem + "_run"):
                 continue
             m = re.match(r"\s*(?:capture noisily |capture )?syntax\b(.*)", line)
             if not m or "," not in m[1]:
@@ -1859,6 +1899,7 @@ def source(cases, log):
         "capture log close _all",
         f'log using "{log}", text replace',
         "capture noisily {",
+        *setup_paths(),
         "quietly do tests/stata/lib/validate_setup.do",
         "quietly do tests/stata/lib/coverage_helpers.do",
         "local failed_cases=0",
@@ -1881,7 +1922,7 @@ def source(cases, log):
         for line in c.get("setup", "").splitlines():
             lines.append("quietly " + line)
         opts = ""
-        for key in ("sortby", "predict", "scalars", "required", "ref_after"):
+        for key in ("sortby", "predict", "scalars", "required", "ref_after", "approximate", "eligible"):
             if c.get(key):
                 opts += " " + key.replace("ref_after", "refafter") + "(" + quote(c[key]) + ")"
         lines += [
@@ -1933,21 +1974,9 @@ def validate_cases(text, cases):
 
 
 def plugins_under_test():
-    """The plugin Stata loads on this platform (_ctools_load.ado's choice of name), from
-    $CTOOLS_TEST_PLUGIN_DIR, which validate_setup.do puts first on the ado path, and
-    from build/; at least one must exist."""
-    if platform.system() == "Windows":
-        name = "ctools_windows.plugin"
-    elif platform.system() == "Darwin":
-        arm = platform.machine().lower() in ("arm64", "aarch64")
-        name = "ctools_mac_arm.plugin" if arm else "ctools_mac_x86.plugin"
-    else:
-        name = "ctools_linux.plugin"
-    folders = [Path(d) for d in [os.environ.get("CTOOLS_TEST_PLUGIN_DIR", "")] if d] + [ROOT / "build"]
-    found = [folder / name for folder in folders if (folder / name).is_file()]
-    if not found:
-        raise SystemExit(f"no {name} in {', '.join(map(str, folders))}")
-    return found
+    """Hash the actual candidate, including any overriding ado files."""
+    plugin = candidate_path()
+    return [plugin, *sorted(plugin.parent.glob("*.ado"))]
 
 
 def run(output, commands=None):

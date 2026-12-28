@@ -250,14 +250,55 @@ static inline uint32_t enum_at(const void *d, duckdb_type internal, size_t i)
     }
 }
 
-static inline double decimal_at(const void *d, duckdb_type internal, size_t i, double div)
+/* DECIMAL has at most 38 digits. Retain its integer coefficient until
+ * after checking an observation number or formatting an exact local(). */
+static inline __int128 decimal_coefficient(const res_col *c, const void *d, size_t i)
 {
-    switch (internal) {
-    case DUCKDB_TYPE_SMALLINT: return ((const int16_t *)d)[i] / div;
-    case DUCKDB_TYPE_INTEGER: return ((const int32_t *)d)[i] / div;
-    case DUCKDB_TYPE_BIGINT: return ((const int64_t *)d)[i] / div;
-    default: return huge_to_double(((const duckdb_hugeint *)d)[i]) / div;
+    switch (c->internal) {
+    case DUCKDB_TYPE_SMALLINT: return ((const int16_t *)d)[i];
+    case DUCKDB_TYPE_INTEGER: return ((const int32_t *)d)[i];
+    case DUCKDB_TYPE_BIGINT: return ((const int64_t *)d)[i];
+    default: {
+        duckdb_hugeint h = ((const duckdb_hugeint *)d)[i];
+        return (__int128)h.upper * ((__int128)1 << 64) + h.lower;
     }
+    }
+}
+
+/* At most a sign, 0., 38 digits and the terminator. */
+static void decimal_text(__int128 value, int scale, char *text)
+{
+    char reverse[40];
+    int n = 0;
+    if (value < 0) {
+        *text++ = '-';
+        value = -value;
+    }
+    do {
+        reverse[n++] = '0' + (char)(value % 10);
+        value /= 10;
+    } while (value || n <= scale);
+    while (n) {
+        if (n == scale) *text++ = '.';
+        *text++ = reverse[--n];
+    }
+    *text = 0;
+}
+
+static inline double decimal_at(const res_col *c, const void *d, size_t i)
+{
+    __int128 v = decimal_coefficient(c, d, i);
+    /* If both operands are exact doubles, division rounds only once.
+     * Wider coefficients and scales go through the exact decimal string. */
+    if (!c->scale) return (double)v;
+    if (c->scale <= 22 && v >= -INT64_C(9007199254740992) && v <= INT64_C(9007199254740992))
+        return (double)v / c->div;
+    char text[48];
+    decimal_text(v, 0, text);
+    /* A decimal exponent avoids dependence on the locale's radix point. */
+    size_t n = strlen(text);
+    snprintf(text + n, sizeof(text) - n, "e-%d", c->scale);
+    return strtod(text, NULL);
 }
 
 static inline void string_at(const void *d, size_t i, const char **p, size_t *len)
@@ -279,7 +320,7 @@ static double value_at(const res_col *c, const void *d, size_t i)
     case K_UHUGE: return uhuge_to_double(((const duckdb_uhugeint *)d)[i]);
     case K_FLOAT: return (double)((const float *)d)[i];
     case K_DOUBLE: return ((const double *)d)[i];
-    case K_DECIMAL: return decimal_at(d, c->internal, i, c->div);
+    case K_DECIMAL: return decimal_at(c, d, i);
     case K_DATE: {
         int32_t days = ((const duckdb_date *)d)[i].days;
         /* +-infinity dates */
@@ -306,6 +347,17 @@ static double value_at(const res_col *c, const void *d, size_t i)
     case K_ENUM: return (double)enum_at(d, c->internal, i) + 1.0;
     default: return csql_missing();
     }
+}
+
+/* Validation and both write paths use the same exact row conversion.
+ * A nonzero remainder cannot be rounded into a neighboring observation. */
+static inline double observation_at(const res_col *c, const void *d, size_t i)
+{
+    if (c->kind != K_DECIMAL) return value_at(c, d, i);
+    __int128 v = decimal_coefficient(c, d, i);
+    __int128 divisor = 1;
+    for (int n = 0; n < c->scale; n++) divisor *= 10;
+    return v % divisor ? NAN : (double)(v / divisor);
 }
 
 /* ------------------------------------------------------------ stats */
@@ -1076,7 +1128,8 @@ static int result_chars(const csql_ctx *ctx, const res_col *cols, size_t ncols, 
 
 /* The first row, for r() (one row), scalar() and local(): numbers in
  * scalars __csql_v<j>, every value as text in locals _csql_t<j>, the
- * names in _csql_vnames and kinds (n, s) in _csql_vkinds. */
+ * names in _csql_vnames and kinds in _csql_vkinds: n for numbers, s for
+ * text and b for bytes that cannot be represented in a Stata macro. */
 #define CSQL_FIRSTROW_MAX 500
 
 static void number_text(double v, char *buf, size_t cap)
@@ -1096,8 +1149,12 @@ static int save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk c
     csql_buf names = {0}, kinds = {0};
     char mname[48], text[64];
     int rc = 0;
+    char limit[32] = {0};
+    size_t max_bytes = 0;
+    if (!SF_macro_use("___csql_macrolen", limit, (int)sizeof(limit)))
+        max_bytes = (size_t)strtoull(limit, NULL, 10);
     size_t n = ncols < CSQL_FIRSTROW_MAX ? ncols : CSQL_FIRSTROW_MAX;
-    for (size_t j = 0; j < n; j++) {
+    for (size_t j = 0; !rc && j < n; j++) {
         const res_col *c = &cols[j];
         duckdb_vector vec = DK(data_chunk_get_vector)(chunk, (idx_t)j);
         const void *d = DK(vector_get_data)(vec);
@@ -1107,7 +1164,7 @@ static int save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk c
         csql_buf_str(&names, j ? " " : "");
         csql_buf_str(&names, c->name);
         csql_buf_str(&kinds, j ? " " : "");
-        csql_buf_str(&kinds, str ? "s" : "n");
+
         snprintf(mname, sizeof(mname), "_csql_t%llu", (unsigned long long)j + 1);
         if (str) {
             const char *s = "";
@@ -1118,16 +1175,22 @@ static int save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk c
                 s = c->dict && k < c->ndict && c->dict[k] ? c->dict[k] : "";
                 len = strlen(s);
             }
+            if ((max_bytes && len >= max_bytes) || memchr(s, 0, len)) {
+                csql_buf_str(&kinds, "b");
+                continue;
+            }
+            csql_buf_str(&kinds, "s");
             char *t = malloc(len + 1);
             if (t) {
                 memcpy(t, s, len);
                 t[len] = '\0';
-                SF_macro_save(mname, t);
+                rc = SF_macro_save(mname, t);
                 free(t);
             } else {
                 rc = 920;
             }
         } else {
+            csql_buf_str(&kinds, "n");
             double v = csql_missing();
             if (ok && c->kind != K_NULL) {
                 v = value_at(c, d, 0);
@@ -1136,9 +1199,12 @@ static int save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk c
             }
             char sname[48];
             snprintf(sname, sizeof(sname), "__csql_v%llu", (unsigned long long)j + 1);
-            SF_scal_save(sname, v);
+            rc = SF_scal_save(sname, v);
+            if (rc) break;
             number_text(v, text, sizeof(text));
-            if (ok && c->kind == K_INT)
+            if (ok && c->kind == K_DECIMAL)
+                decimal_text(decimal_coefficient(c, d, 0), c->scale, text);
+            else if (ok && c->kind == K_INT)
                 snprintf(text, sizeof(text), "%lld", (long long)int_at(d, c->bytes, 0));
             else if (ok && c->kind == K_UINT)
                 snprintf(text, sizeof(text), "%llu", (unsigned long long)uint_at(d, c->bytes, 0));
@@ -1159,11 +1225,11 @@ static int save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk c
                        (c->kind == K_UINT && uint_at(d, c->bytes, 0) > UINT64_C(9007199254740992)) ||
                        ((c->kind == K_HUGE || c->kind == K_UHUGE) && fabs(v) >= 9007199254740992.0)))
                 ctools_msg("", "{txt}note: %s exceeds exact scalar integer precision; use local() for integer text", c->name);
-            SF_macro_save(mname, text);
+            rc = SF_macro_save(mname, text);
         }
     }
-    SF_macro_save("_csql_vnames", names.p ? names.p : "");
-    SF_macro_save("_csql_vkinds", kinds.p ? kinds.p : "");
+    if (!rc) rc = SF_macro_save("_csql_vnames", names.p ? names.p : "");
+    if (!rc) rc = SF_macro_save("_csql_vkinds", kinds.p ? kinds.p : "");
     if (names.failed || kinds.failed) rc = 920;
     csql_buf_free(&names);
     csql_buf_free(&kinds);
@@ -1444,7 +1510,7 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
                 double v = 0;
                 if (!row_valid(valid, i)) why = 1;
                 else {
-                    v = value_at(&cols[jn], d, i);
+                    v = observation_at(&cols[jn], d, i);
                     if (!(v >= 1 && v <= (double)nobs) || v != floor(v)) why = 2;
                     else {
                         uint64_t o = (uint64_t)v - 1, bit = UINT64_C(1) << (o & 63);
@@ -1468,6 +1534,10 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
         if (bad == 4) return 920;
         if (bad == 1) {
             snprintf(ctx->error, sizeof(ctx->error), "_n is NULL in a row of the result: each row needs the observation it goes to");
+            return 459;
+        }
+        if (bad == 2 && nk == K_DECIMAL && isnan(badv)) {
+            snprintf(ctx->error, sizeof(ctx->error), "_n must be a whole number in every row");
             return 459;
         }
         if (bad == 2) {
@@ -1520,7 +1590,11 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
             ctools_dta_type et = code_type(ev->type, &ew);
             /* a DATE into a %tm (%tq, %th, %tw) variable: its periods */
             if (c->kind == K_DATE && ctx->datetime) c->period = csql_period_format(ev->format);
-            if (c->kind == K_DATE && ctx->datetime && fmt_kind(ev->format, "tc")) c->period = 'c';
+            if (c->kind == K_DATE && ctx->datetime && fmt_kind(ev->format, "tc")) {
+                /* value_at() stores milliseconds here, rather than day counts. */
+                c->period = 'c';
+                c->stype = CTOOLS_DTA_DOUBLE;
+            }
             if (c->kind == K_TS && ctx->datetime) {
                 c->period = csql_period_format(ev->format);
                 if (fmt_kind(ev->format, "td") || (ev->format[0] == '%' && ev->format[1] == 'd')) c->period = 'd';
@@ -1786,7 +1860,7 @@ int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl)
         if (!e) {
             duckdb_vector nv = DK(data_chunk_get_vector)(chunk, (idx_t)g->jn);
             const void *nd = DK(vector_get_data)(nv);
-            for (size_t i = 0; i < m; i++) ob[i] = (ST_int)value_at(&g->ncol, nd, i);
+            for (size_t i = 0; i < m; i++) ob[i] = (ST_int)observation_at(&g->ncol, nd, i);
         }
         for (size_t k = 0; !e && k < g->ntargets; k++) {
             if (g->ttype[k] == CTOOLS_DTA_STRL) continue;
@@ -1873,7 +1947,7 @@ int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl)
                     if ((c->kind == K_STRING || c->kind == K_BLOB) && row_valid(valid, i)) string_at(d, i, &s, &len);
                     /* a new variable is "" already */
                     if (!len && g->tnew[k]) continue;
-                    put_u32(hdr, (uint32_t)value_at(&g->ncol, nd, i));
+                    put_u32(hdr, (uint32_t)observation_at(&g->ncol, nd, i));
                     put_u32(hdr + 4, (uint32_t)len);
                     if (fwrite(hdr, 1, 8, f) != 8 || (len && fwrite(s, 1, len, f) != len)) err = 603;
                 }
@@ -1929,8 +2003,7 @@ static void cols_free(res_col *cols, size_t n)
     free(cols);
 }
 
-/* The first row of a materialized result, for scalar(), local() and r();
- * 0 or 920. */
+/* The first row of a materialized result, for scalar(), local() and r(). */
 static int first_row_of(duckdb_result *res, const csql_out_opts *opts, const res_col *cols, size_t ncols,
                         uint64_t total)
 {

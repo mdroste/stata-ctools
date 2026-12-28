@@ -145,7 +145,8 @@ static int strl_read_direct(csql_ctx *ctx, int var, int64_t row0, size_t n, duck
 {
     char small[256];
     for (size_t i = 0; i < n; i++) {
-        ST_int obs = ctx->stata_obs ? (ST_int)ctx->stata_obs[row0 - 1 + (int64_t)i] : (ST_int)(row0 + (int64_t)i);
+        ST_int obs = ctx->stata_obs ? (ST_int)ctx->stata_obs[row0 - 1 + (int64_t)i]
+                                    : (ST_int)(ctx->stata_offset + row0 + (int64_t)i);
         ST_int len = SF_sdatalen(var, obs);
         if (len < 0) return 3;
         char *buf = (size_t)len + 1 <= sizeof(small) ? small : malloc((size_t)len + 1);
@@ -240,7 +241,7 @@ static void stata_bind_free(void *p)
 static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
 {
     stata_bind *b = arg;
-    const int32_t *rows = b->def.ctx->stata_obs; /* if/in: the observations */
+    const int32_t *rows = b->def.ctx->stata_obs; /* absolute observations for if */
     size_t n = pre->n, need = 0;
     char sbuf[CSQL_STR_MAX + 2];
     for (size_t c = 0; c < nproj; c++) {
@@ -253,7 +254,7 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
         idx_t j = proj[c];
         if (j >= b->def.nsrc || b->strl[j]) continue;
         ST_int var = (ST_int)b->var[j];
-        ST_int obs = (ST_int)(pre->r0 + 1);
+        ST_int obs = (ST_int)(b->def.ctx->stata_offset + pre->r0 + 1);
         const int32_t *ob = rows ? rows + pre->r0 : NULL;
         uint64_t *valid = pre->valid[c];
 #define CSQL_OBS(i) (ob ? (ST_int)ob[i] : obs + (ST_int)(i))

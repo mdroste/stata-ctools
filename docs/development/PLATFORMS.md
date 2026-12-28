@@ -9,7 +9,7 @@ The distribution plugins use Stata's 3.0 plugin interface and require Stata 14.1
 | Linux | x86-64, without AVX2/FMA requirements | glibc 2.17 (manylinux2014, as on RHEL/CentOS 7) or newer | glibc only; static LLVM OpenMP bundled (no `libgomp`) |
 | Windows | x86-64, without AVX2/FMA requirements | Windows 10 or newer | System DLLs; GCC/OpenMP/winpthreads linked statically |
 
-The minimum versions above are build requirements. CI checks linked libraries and deployment settings; release candidates must also be tested in Stata on the minimum supported systems. Custom builds using OpenBLAS or a dynamic llvm-mingw OpenMP runtime must supply those dependencies.
+The minimum versions above are build requirements. CI checks the binary format, target architecture, linked libraries and deployment settings. Each plugin must export exactly the two Stata entry points, `stata_call` and `pginit`. Release candidates must also be tested in Stata on the minimum supported systems. Custom builds using OpenBLAS or a dynamic llvm-mingw OpenMP runtime must supply those dependencies.
 
 ## Build tools
 
@@ -50,7 +50,7 @@ Linux distribution CI compiles inside the `quay.io/pypa/manylinux2014_x86_64` co
 - needs a symbol version newer than `GLIBC_2.17`;
 - needs any `GOMP`/`OMP` symbol version or `libgomp.so.1`;
 - does not link `libm.so.6`;
-- exports anything besides `stata_call` and `pginit`;
+- is not an x86-64 ELF shared object, lacks either entry point or exports other symbols;
 - has an undefined symbol bound to no library version;
 - needs a shared library outside the allowed list, or one `ldd` cannot find.
 

@@ -897,10 +897,8 @@ ST_retcode cfj_link_using(const char *args)
     comb.nv = k;
     for (int i = 0; i < k; i++)
         comb.vars[i] = i;
-    uint32_t *comb_of = (uint32_t *)malloc((nuse ? nuse : 1) * sizeof(uint32_t));
-    if (!comb_of || vindex_build(&comb, &lk.ufd, urows, nuse, comb_of))
+    if (vindex_build(&comb, &lk.ufd, urows, nuse, NULL))
     {
-        free(comb_of);
         vindex_free(&comb);
         free(mskip);
         free(urows);
@@ -913,7 +911,7 @@ ST_retcode cfj_link_using(const char *args)
     uint32_t *perfect = (uint32_t *)malloc((nm ? nm : 1) * sizeof(uint32_t));
     uint8_t *gone = (uint8_t *)calloc(ncomb ? ncomb : 1, 1);
     rc = (!perfect || !gone) ? STATA_ERR_MEMORY : STATA_OK;
-    size_t nperfect = 0;
+    size_t nperfect = 0, remaining = ncomb;
     if (!rc)
     {
 #pragma omp parallel for schedule(static) reduction(+ : nperfect) if (nm > 20000)
@@ -930,17 +928,25 @@ ST_retcode cfj_link_using(const char *args)
             }
         }
         for (size_t i = 0; i < nm; i++)
-            if (perfect[i] != UINT32_MAX)
+            if (perfect[i] != UINT32_MAX && !gone[perfect[i]])
+            {
                 gone[perfect[i]] = 1;
+                remaining--;
+            }
     }
     lk.perfect = (double)nperfect;
+    /* Several masters may exhaust the same using combination. Skip fuzzy
+     * setup when either side is exhausted, but still lay out every row. */
+    const int fuzzy = !rc && nperfect < mleft && remaining;
+    if (!rc && !fuzzy && nm && ctools_cancel_requested())
+        rc = STATA_ERR_CANCELLED;
 
     /* reclink reads master matching values into expression locals, which
      * trim leading ASCII blanks for fuzzy scoring and blocking tests.
      * Its initial perfect-match merge compares the original bytes, so this
      * normalization must occur only after perfect matches are identified.
      * The in-memory master and its output payload retain the original text. */
-    for (int j = 1; j <= lk.k; j++) {
+    for (int j = 1; fuzzy && j <= lk.k; j++) {
         stata_variable *v = &lk.mfd.data.vars[j];
         if (!is_str(v)) continue;
         for (size_t i = 0; i < lk.nm; i++) {
@@ -964,23 +970,18 @@ ST_retcode cfj_link_using(const char *args)
     memset(&req, 0, sizeof(req));
     vindex orb[64];
     memset(orb, 0, sizeof(orb));
-    uint32_t *crow = NULL; /* representative using row of each combination */
-    if (!rc)
-    {
-        crow = (uint32_t *)malloc((ncomb ? ncomb : 1) * sizeof(uint32_t));
-        if (!crow)
-            rc = STATA_ERR_MEMORY;
-        else
-            memcpy(crow, comb.rep, ncomb * sizeof(uint32_t));
-    }
-    if (!rc && nreq)
+    const uint32_t *crow = comb.rep;
+    /* With required keys, test the optional fields on the candidates from
+     * that one index. Only the union of optional indexes needs stamps. */
+    const int norb_indexes = fuzzy && !nreq ? norb : 0;
+    if (fuzzy && nreq)
     {
         req.nv = nreq;
         memcpy(req.vars, reqvars, sizeof(int) * (size_t)nreq);
         if (vindex_build(&req, &lk.ufd, crow, ncomb, NULL))
             rc = STATA_ERR_MEMORY;
     }
-    for (int o = 0; o < norb && !rc; o++)
+    for (int o = 0; o < norb_indexes && !rc; o++)
     {
         orb[o].nv = 1;
         orb[o].vars[0] = orbvars[o];
@@ -995,7 +996,7 @@ ST_retcode cfj_link_using(const char *args)
     int bslot[64], nbig = 0;
     for (int i = 0; i < k; i++)
         bslot[i] = spec[i].kind == KIND_BIGRAM && !spec[i].req ? nbig++ : -1;
-    for (int i = 0; i < k && !rc; i++)
+    for (int i = 0; fuzzy && i < k && !rc; i++)
     {
         if (bslot[i] < 0)
             continue;
@@ -1078,7 +1079,7 @@ ST_retcode cfj_link_using(const char *args)
     cx.weak_ceiling = weak_first_ceiling(spec, k, &par);
 
     const int threads = ctools_get_max_threads();
-    int team = threads;
+    int team = fuzzy ? threads : 0;
     if ((size_t)team > nm / 16 + 1)
         team = (int)(nm / 16 + 1);
     /* results: per master, the best combinations */
@@ -1090,14 +1091,14 @@ ST_retcode cfj_link_using(const char *args)
     hit **hits = NULL;
     size_t *nhits = NULL;
     double cand_total = 0;
-    if (!rc)
+    if (!rc && fuzzy)
     {
         hits = (hit **)calloc((size_t)team, sizeof(hit *));
         nhits = (size_t *)calloc((size_t)team, sizeof(size_t));
         if (!hits || !nhits)
             rc = STATA_ERR_MEMORY;
     }
-    if (!rc)
+    if (!rc && fuzzy)
     {
         atomic_int failed = 0;
 #pragma omp parallel num_threads(team) if (team > 1) reduction(+ : cand_total)
@@ -1113,10 +1114,10 @@ ST_retcode cfj_link_using(const char *args)
             mp.mcnt = (uint16_t **)calloc((size_t)(nbig ? nbig : 1), sizeof(uint16_t *));
             mp.mstr = (char **)calloc((size_t)(nbig ? nbig : 1), sizeof(char *));
             mp.mlen = (size_t *)calloc((size_t)(nbig ? nbig : 1), sizeof(size_t));
-            uint32_t *stamp = (uint32_t *)calloc(ncomb ? ncomb : 1, sizeof(uint32_t));
-            uint32_t *cand = (uint32_t *)malloc((ncomb ? ncomb : 1) * sizeof(uint32_t));
-            uint32_t *best = (uint32_t *)malloc((ncomb ? ncomb : 1) * sizeof(uint32_t));
-            int ok = mine && mp.mcnt && mp.mstr && mp.mlen && stamp && cand && best;
+            uint32_t *stamp = norb_indexes ? (uint32_t *)calloc(ncomb, sizeof(uint32_t)) : NULL;
+            uint32_t *cand = (uint32_t *)malloc(remaining * sizeof(uint32_t));
+            uint32_t *best = (uint32_t *)malloc(remaining * sizeof(uint32_t));
+            int ok = mine && mp.mcnt && mp.mstr && mp.mlen && (!norb_indexes || stamp) && cand && best;
             for (int v = 0; ok && v < k; v++)
             {
                 if (bslot[v] < 0)
@@ -1171,9 +1172,9 @@ ST_retcode cfj_link_using(const char *args)
                         cand[nc++] = c;
                     }
                 }
-                else if (norb)
+                else if (norb_indexes)
                 {
-                    for (int o = 0; o < norb; o++)
+                    for (int o = 0; o < norb_indexes; o++)
                     {
                         const stata_variable *mv = &lk.mfd.data.vars[1 + orbvars[o]];
                         if (is_str(mv) && !sval(mv, i)[0])
@@ -1405,12 +1406,10 @@ ST_retcode cfj_link_using(const char *args)
         free(ub[i].code);
         free(length[i]);
     }
-    for (int o = 0; o < norb; o++)
+    for (int o = 0; o < norb_indexes; o++)
         vindex_free(&orb[o]);
     vindex_free(&req);
     vindex_free(&comb);
-    free(comb_of);
-    free(crow);
     free(perfect);
     free(gone);
     free(mskip);

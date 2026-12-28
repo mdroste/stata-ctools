@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ctools_order.h"
+#include "ctools_order_numeric.h"
 #include "ctools_config.h"
 
 int ctools_compare_rows(const stata_data *a, size_t i, const int *ak,
@@ -62,61 +63,6 @@ size_t ctools_group_starts_parallel(const stata_data *d, const perm_idx_t *order
 }
 
 
-static stata_retcode numeric_order(stata_data *d, const int *keys, size_t nk,
-                                  perm_idx_t *tmp)
-{
-    size_t n = d->nobs;
-    int nt = ctools_get_max_threads();
-    if ((size_t)nt > (n + 16383) / 16384) nt = (int)((n + 16383) / 16384);
-    uint64_t *bits = malloc(n * sizeof(*bits));
-    size_t *hist = malloc((size_t)nt * 256 * sizeof(*hist));
-    if (!bits || !hist) { free(bits); free(hist); return STATA_ERR_MEMORY; }
-    perm_idx_t *src = d->sort_order, *dst = tmp;
-    /* LSD over both columns and bytes gives a stable lexicographic order. */
-    for (size_t k = nk; k-- > 0;) {
-        const double *x = d->vars[keys[k]].data.dbl;
-        uint64_t first = ctools_double_to_sortable(x[0]), varying = 0;
-        #pragma omp parallel for num_threads(nt) reduction(|:varying)
-        for (size_t i = 0; i < n; i++) {
-            bits[i] = ctools_double_to_sortable(x[i]);
-            varying |= bits[i] ^ first;
-        }
-        for (unsigned shift = 0; shift < 64; shift += 8) {
-            if (!((varying >> shift) & 255)) continue;
-            #pragma omp parallel num_threads(nt)
-            {
-                int tid = 0, team = 1;
-                #ifdef _OPENMP
-                tid = omp_get_thread_num(); team = omp_get_num_threads();
-                #endif
-                size_t begin = n * (size_t)tid / team, end = n * (size_t)(tid+1) / team;
-                size_t *h = hist + (size_t)tid * 256;
-                memset(h, 0, 256 * sizeof(*h));
-                for (size_t i = begin; i < end; i++) h[(bits[src[i]] >> shift) & 255]++;
-                #pragma omp barrier
-                #pragma omp single
-                {
-                    size_t offset = 0;
-                    for (size_t b = 0; b < 256; b++) {
-                        for (int t = 0; t < team; t++) {
-                            size_t *v = hist + (size_t)t * 256 + b, count = *v;
-                            *v = offset; offset += count;
-                        }
-                    }
-                }
-                for (size_t i = begin; i < end; i++) {
-                    perm_idx_t row = src[i];
-                    dst[h[(bits[row] >> shift) & 255]++] = row;
-                }
-            }
-            perm_idx_t *swap = src; src = dst; dst = swap;
-        }
-    }
-    if (src != d->sort_order) memcpy(d->sort_order, src, n * sizeof(*src));
-    free(bits); free(hist);
-    return STATA_OK;
-}
-
 /* Locate a diagonal in a stable merge. Equal keys from the left run precede
  * keys from the right run. This lets the final, largest merge use every worker. */
 static size_t merge_left(const stata_data *d, const int *keys, size_t nk,
@@ -145,11 +91,11 @@ stata_retcode ctools_order_stable(stata_data *d, const int *keys, size_t nk)
     if (i == n) return STATA_OK;
     perm_idx_t *tmp = malloc(n * sizeof(*tmp));
     if (!tmp) return STATA_ERR_MEMORY;
-    int numeric = n >= 32768;
+    int numeric = n >= CTOOLS_NUMERIC_ORDER_MIN;
     for (size_t k = 0; k < nk; k++)
         if (d->vars[keys[k]].type != STATA_TYPE_DOUBLE) numeric = 0;
     if (numeric) {
-        stata_retcode rc = numeric_order(d, keys, nk, tmp);
+        stata_retcode rc = ctools_numeric_order(d, keys, nk, tmp);
         free(tmp);
         return rc;
     }

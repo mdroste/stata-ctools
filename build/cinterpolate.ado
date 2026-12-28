@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated linear and cubic interpolation (ctools)
 *! original: Stata's ipolate (ipolate.ado 1.3.5, April 23, 2020)
 *! original: cipolate 1.0.0 (July 4, 2002) by Nicholas J. Cox
@@ -18,8 +18,12 @@ program define cinterpolate, byable(onecall)
     * the r() or e() results it may name.
     if `"`if'"' != "" {
         tempvar iftouse
-        if _by() mark `iftouse' `if' `in'
-        else _ctools_mark `iftouse' `macval(if)' `in'
+        if _by() {
+            mark `iftouse' `macval(if)' `in'
+        }
+        else {
+            _ctools_mark `iftouse' `macval(if)' `in'
+        }
         local if "if `iftouse'"
     }
     if "`cubic'" != "" & "`epolate'" != "" {
@@ -36,6 +40,10 @@ program define cinterpolate, byable(onecall)
     confirm new variable `generate'
     if `threads' < 0 {
         di as error "threads() may not be negative"
+        exit 198
+    }
+    if `threads' > 256 {
+        di as error "threads() may not exceed 256"
         exit 198
     }
     if _N > 2147483647 exit 920
@@ -59,8 +67,8 @@ program define cinterpolate, byable(onecall)
         quietly count if `touse'
         local run = r(N) > 0
     }
-    * The plugin already leaves missing x values missing. Pass the original
-    * selection through once instead of materializing and rescanning touse.
+    * The plugin already leaves missing x values missing. With ordinary keys
+    * it reads the if marker directly alongside x and y.
     * With no restriction it writes every result, including missing values.
     if `"`if'`in'"' == "" & !`longby' mata: (void) st_addvar("double", st_local("result"), 1)
     else quietly gen double `result' = .
@@ -97,26 +105,38 @@ program define cinterpolate, byable(onecall)
         if `threads' local threadopt threads(`threads')
         local selectopt
         if `"`if'"' == "" & !`longby' local selectopt skipif
-        _ctools_strw `sourcey' `sourcex' `by'
-        if `__timing' quietly _ctools_clock __ct_call
-        plugin call ctools_plugin `sourcey' `sourcex' `by' `result' `sample', ///
-            "cinterpolate `threadopt' `nby' `ext' `timing' `selectopt' `cubic'"
+        local marker
+        if "`iftouse'" != "" & !`longby' {
+            local selectopt touse
+            local marker `iftouse'
+            local sample `in'
+        }
+        _ctools_strw `sourcey' `sourcex' `by' `result' `marker'
+        local phases time_load time_sort time_interpolate time_store ///
+            time_cleanup time_total rows groups threads_max openmp_enabled
         if `__timing' {
-            quietly _ctools_clock __ct_done
-            * the plugin's phase times (none from a plugin older than this ado)
-            local __times
-            capture confirm scalar _cinterpolate_time_total
-            if !_rc {
-                foreach __s in time_load time_sort time_interpolate time_store ///
-                    time_cleanup time_total rows groups threads_max openmp_enabled {
-                    local __times `__times' `=scalar(_cinterpolate_`__s')'
+            foreach s of local phases {
+                capture confirm scalar _cinterpolate_`s'
+                if !_rc {
+                    tempname old_`s'
+                    scalar `old_`s'' = scalar(_cinterpolate_`s')
                 }
-                scalar drop _cinterpolate_time_load _cinterpolate_time_sort ///
-                    _cinterpolate_time_interpolate _cinterpolate_time_store ///
-                    _cinterpolate_time_cleanup _cinterpolate_time_total ///
-                    _cinterpolate_rows _cinterpolate_groups ///
-                    _cinterpolate_threads_max _cinterpolate_openmp_enabled
             }
+            quietly _ctools_clock __ct_call
+        }
+        nobreak {
+            capture noisily break plugin call ctools_plugin `sourcey' `sourcex' `by' `result' `marker' `sample', ///
+                "cinterpolate `threadopt' `nby' `ext' `timing' `selectopt' `cubic'"
+            local rc = _rc
+            if `__timing' {
+                quietly _ctools_clock __ct_done
+                foreach s of local phases {
+                    if !`rc' local __times `__times' `=scalar(_cinterpolate_`s')'
+                    capture scalar drop _cinterpolate_`s'
+                    if "`old_`s''" != "" scalar _cinterpolate_`s' = scalar(`old_`s'')
+                }
+            }
+            if `rc' exit `rc'
         }
     }
     label variable `result' "Interpolation of `y' on `x'"
@@ -251,7 +271,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -320,19 +340,24 @@ end
 * quotes in its string literals survive.
 program define _ctools_mark
     version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
     gettoken touse 0 : 0
     local _ctm_ok
     if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
         capture plugin call ctools_plugin, "mark scan"
-        if _rc {
-            * the plugin's first use; the command reports a load that fails
-            capture _ctools_load
-            if !_rc {
-                capture program ctools_plugin, plugin using("`__ctools_plugin'")
-                capture plugin call ctools_plugin, "mark scan"
-            }
-            if _rc local _ctm_ok
-        }
+        if _rc local _ctm_ok
     }
     local names
     local __ctools_strw
@@ -391,7 +416,9 @@ program define _ctools_mark
             }
         }
     }
-    if "`_ctm_done'" == "" mark `touse' `macval(0)'
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
 end
 
 * _ctools_strlkey — numeric stand-ins for strL keys the plugin cannot read
@@ -494,7 +521,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -504,23 +531,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

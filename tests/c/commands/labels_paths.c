@@ -156,7 +156,7 @@ static int encode_case(int rows,int stream,int existing,int filter,int af,int rf
     wire="4 -7 5 alpha 3 5 alpha 9 2 é 1000 1 b |";
     const char *text[]={"b","alpha","é","","zz"};
     const double fresh[]={2,1,4,0,3},mapped[]={1000,-7,9,0,1001};
-    for(int i=0;i<rows;i++) { text_cell(0,i,text[i%5]);numbers[1][i]=mock.missval;
+    for(int i=0;i<rows;i++) { text_cell(0,i,text[i%5]);numbers[1][i]=stream&&!filter?-999:mock.missval;
         selected[i]=filter==3?0:!filter||i%3!=1;
         numbers[2][i]=selected[i]?(i%2?-7:mock.missval):0; }
     fail_alloc=af;fail_read=rf;fail_store=sf;fail_scalar=vf;fail_labels=lf;
@@ -164,10 +164,13 @@ static int encode_case(int rows,int stream,int existing,int filter,int af,int rf
         existing?strlen(wire):0,filter==2?"ifcond touse":filter?"ifcond":"fillall");
     int rc=cencode_main(args);
     if(!rc) {
+        int expected_stores=0;
         for(int i=0;i<rows;i++) {
             double expected=selected[i]&&i%5!=3?(existing?mapped:fresh)[i%5]:mock.missval;
             assert(numbers[1][i]==expected);
+            if(!filter||(selected[i]&&i%5!=3))expected_stores++;
         }
+        if(stream)assert(stores==expected_stores);
         if(filter==3)assert(unique==0&&label_count==0);
         if(rows>=5&&filter!=3) {
             if(unique!=4||label_count!=(existing?1:4))
@@ -178,7 +181,10 @@ static int encode_case(int rows,int stream,int existing,int filter,int af,int rf
                 for(int i=0;i<4;i++)assert(label_codes[i]==i+1&&!strcmp(label_text[i],sorted[i])); }
         }
 #ifdef _OPENMP
-        if(stream&&threads>1&&rows>=2*MIN_OBS_PER_THREAD)assert(worker_store);
+        /* Dynamic scheduling may assign both chunks to the primary thread.
+         * Check the team running the stores separately from row coverage. */
+        if(stream&&threads>1&&rows>=2*MIN_OBS_PER_THREAD)
+            assert(team_stores>0&&team_stores==stores);
 #endif
     }
     done();return rc;

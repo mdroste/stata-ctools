@@ -351,6 +351,20 @@ if "`e(sfirsteq)'" == "my_sfirst_y" & "`e(model)'" == "iv" {
 }
 else test_fail "IV-05 savesfprefix() implies savesfirst" "`e(sfirsteq)'"
 capture estimates drop my_sfirst_y
+* A display must neither replace an earlier fit under the default name
+* nor leave a new equation when that name was previously unused.
+capture noisily {
+    quietly regress y w
+    matrix saved_before_display = e(b)
+    estimates store _ivreg2_sfirst_y
+    quietly civreghdfe y w (x = z1 z2 z3), absorb(id) sfirst
+    assert "`e(sfirsteq)'" == ""
+    quietly estimates restore _ivreg2_sfirst_y
+    assert mreldif(e(b), saved_before_display) == 0
+}
+if _rc test_fail "IV-05 sfirst preserves a stored equation" "r(`=_rc')"
+else test_pass "IV-05 sfirst preserves a stored equation"
+capture estimates drop _ivreg2_sfirst_y
 quietly civreghdfe y w (x = z1 z2 z3), absorb(id) sfirst
 capture estimates describe _ivreg2_sfirst_y
 if _rc & "`e(sfirsteq)'" == "" test_pass "IV-05 sfirst alone leaves no stored system"

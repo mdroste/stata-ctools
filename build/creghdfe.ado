@@ -1,8 +1,19 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: reghdfe 6.13.1 (January 10, 2026) by Sergio Correia and Noah Constantine
 *! original: see help creghdfe for details
 
 program define creghdfe, eclass
+    version 14.1
+    _ctools_protect creghdfe
+    nobreak {
+        capture noisily break version `=_caller()': _creghdfe_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    exit `__ct_rc'
+end
+
+program define _creghdfe_run, eclass
     version 14.1
     * Replay never enters the estimation transaction or clears existing e().
     if replay() {
@@ -381,6 +392,10 @@ program define _creghdfe_impl, eclass
         tempvar touse
         quietly mata: (void) st_addvar("byte", st_local("touse"), 1)
     }
+    else if `__native_screen' == 1 & !_by() & "`weight'" == "" & `"`macval(if)'"' != "" {
+        tempvar touse
+        _ctools_mark `touse' `macval(if)' `in'
+    }
     else if `__native_screen' marksample touse, novarlist
     else marksample touse
     local __touse_opt
@@ -527,7 +542,13 @@ program define _creghdfe_impl, eclass
     * nothing is saved).
     if `any_target' local savefe = 1
     if `savefe' {
+        * The IV caller owns one temporary variable per factor. In particular,
+        * slope suffixes are never appended to the caller's temporary names.
+        local __ivtemps $CTOOLS_creghdfe_keephdfe
+        gettoken __owner __ivtemps : __ivtemps
+        if "`__owner'" == "ivtemps" & `: word count `__ivtemps'' != `next' error 198
         forvalues g = 1/`next' {
+            if "`__owner'" == "ivtemps" local ext_out_`g' : word `g' of `__ivtemps'
             if "`ext_out_`g''" == "" {
                 tempvar ext_tmp_`g'
                 local ext_out_`g' `ext_tmp_`g''
@@ -1106,6 +1127,10 @@ program define _creghdfe_impl, eclass
         * duplicates and names that must be new, then what is replaced
         local __checked
         foreach __v of local output_names {
+            * Replacement targets still have to be legal variable names,
+            * including any generated Slope# or bootstrap suffix.
+            capture confirm name `__v'
+            if _rc exit 198
             if !`: list __v in __replaced' & substr("`__v'", 1, 6) != "__hdfe" local __checked `__checked' `__v'
         }
         local __dups : list dups output_names
@@ -1418,8 +1443,8 @@ program define _creghdfe_impl, eclass
     if `__lap' _ctools_lap __time_plugin_call __ct_lap98 `__ct_lap98'
 
     * Retrieve results from scalars set by C plugin
-    local N_final = __creghdfe_N
-    local num_singletons = __creghdfe_num_singletons
+    local N_final = scalar(__creghdfe_N)
+    local num_singletons = scalar(__creghdfe_num_singletons)
 
     * Factor variables were expanded on the sample before singleton removal.
     * As reghdfe (which expands after its singleton pass), refit on the final
@@ -1504,9 +1529,9 @@ program define _creghdfe_impl, eclass
     }
     if "`__refit_singletons'" != "" local num_singletons = `__refit_singletons'
 
-    local K_keep = __creghdfe_K_keep
-    local df_a = __creghdfe_df_a
-    capture local num_iters = __creghdfe_iterations
+    local K_keep = scalar(__creghdfe_K_keep)
+    local df_a = scalar(__creghdfe_df_a)
+    capture local num_iters = scalar(__creghdfe_iterations)
     if _rc != 0 local num_iters = 1
     * abort(0) after iterate() iterations without convergence: as reghdfe,
     * e(converged) is 0, and its MAP solver then reports no iterations
@@ -1517,11 +1542,11 @@ program define _creghdfe_impl, eclass
     * Get number of levels and nested status for each FE (computed by C plugin)
     local df_a_nested = 0
     forval g = 1/`next' {
-        capture local fe_levels_`g' = __creghdfe_num_levels_`g'
+        capture local fe_levels_`g' = scalar(__creghdfe_num_levels_`g')
         if _rc != 0 local fe_levels_`g' = .
 
         * Get nested status from C plugin (replaces slow egen-based check)
-        capture local fe_nested_`g' = __creghdfe_fe_nested_`g'
+        capture local fe_nested_`g' = scalar(__creghdfe_fe_nested_`g')
         if _rc != 0 local fe_nested_`g' = 0
 
         * Accumulate df_a_nested
@@ -1557,7 +1582,7 @@ program define _creghdfe_impl, eclass
         * Cluster VCE: df_r = min(num_clusters - 1, df_r_ols), with the
         * fewest clusters of any dimension (the time periods for dkraay)
         * reghdfe uses the minimum to ensure internal consistency
-        local num_clusters = __creghdfe_N_clust
+        local num_clusters = scalar(__creghdfe_N_clust)
         local nclust_list
         forvalues d = 1/`ncl' {
             local nclust_list `nclust_list' `=scalar(__creghdfe_N_clust_`d')'
@@ -2000,36 +2025,36 @@ program define _creghdfe_impl, eclass
         di as text "creghdfe timing breakdown:"
         di as text "{hline 55}"
         di as text "  C plugin internals:"
-        di as text "    Data load (SPI):        " as result %8.4f _creghdfe_time_load " sec"
-        if `__native_screen' == 1 di as text "    Missing screening:      " as result %8.4f _creghdfe_time_screen " sec"
-        di as text "    Data copy + sums:       " as result %8.4f _creghdfe_time_copy " sec"
-        di as text "    FE remap + counts:      " as result %8.4f _creghdfe_time_remap " sec"
-        di as text "    Singleton removal:      " as result %8.4f _creghdfe_time_singleton " sec"
-        di as text "    DOF computation:        " as result %8.4f _creghdfe_time_dof " sec"
-        di as text "    HDFE partial out:       " as result %8.4f _creghdfe_time_partial " sec"
-        di as text "    OLS estimation:         " as result %8.4f _creghdfe_time_ols " sec"
-        di as text "    VCE computation:        " as result %8.4f _creghdfe_time_vce " sec"
+        di as text "    Data load (SPI):        " as result %8.4f scalar(_creghdfe_time_load) " sec"
+        if `__native_screen' == 1 di as text "    Missing screening:      " as result %8.4f scalar(_creghdfe_time_screen) " sec"
+        di as text "    Data copy + sums:       " as result %8.4f scalar(_creghdfe_time_copy) " sec"
+        di as text "    FE remap + counts:      " as result %8.4f scalar(_creghdfe_time_remap) " sec"
+        di as text "    Singleton removal:      " as result %8.4f scalar(_creghdfe_time_singleton) " sec"
+        di as text "    DOF computation:        " as result %8.4f scalar(_creghdfe_time_dof) " sec"
+        di as text "    HDFE partial out:       " as result %8.4f scalar(_creghdfe_time_partial) " sec"
+        di as text "    OLS estimation:         " as result %8.4f scalar(_creghdfe_time_ols) " sec"
+        di as text "    VCE computation:        " as result %8.4f scalar(_creghdfe_time_vce) " sec"
         di as text "  {hline 53}"
-        di as text "    C plugin total:         " as result %8.4f _creghdfe_time_total " sec"
+        di as text "    C plugin total:         " as result %8.4f scalar(_creghdfe_time_total) " sec"
         di as text ""
         di as text "  Stata overhead:"
         di as text "    Setup (parsing, etc):   " as result %8.4f `__time_setup' " sec"
-        di as text "    Plugin call overhead:   " as result %8.4f (`__time_plugin_call' - _creghdfe_time_total) " sec"
+        di as text "    Plugin call overhead:   " as result %8.4f (`__time_plugin_call' - scalar(_creghdfe_time_total)) " sec"
         di as text "    Post-processing:        " as result %8.4f `__time_postproc' " sec"
         di as text "    Results building:       " as result %8.4f `__time_build' " sec"
         di as text "    ereturn posting:        " as result %8.4f `__time_ereturn' " sec"
         di as text "    Display output:         " as result %8.4f `__time_display' " sec"
         di as text "  {hline 53}"
-        local __stata_overhead = `__time_setup' + (`__time_plugin_call' - _creghdfe_time_total) + `__time_postproc' + `__time_build' + `__time_ereturn' + `__time_display'
+        local __stata_overhead = `__time_setup' + (`__time_plugin_call' - scalar(_creghdfe_time_total)) + `__time_postproc' + `__time_build' + `__time_ereturn' + `__time_display'
         di as text "    Stata overhead total:   " as result %8.4f `__stata_overhead' " sec"
         di as text "{hline 55}"
         di as text "    Wall clock total:       " as result %8.4f `__time_total' " sec"
         di as text "{hline 55}"
 
         * Display thread diagnostics
-        capture local __threads_max = _creghdfe_threads_max
+        capture local __threads_max = scalar(_creghdfe_threads_max)
         if _rc == 0 {
-            capture local __openmp_enabled = _creghdfe_openmp_enabled
+            capture local __openmp_enabled = scalar(_creghdfe_openmp_enabled)
             if _rc != 0 local __openmp_enabled = 0
             di as text ""
             di as text "  Thread diagnostics:"
@@ -2050,9 +2075,10 @@ program define _creghdfe_impl, eclass
     if "$CTOOLS_creghdfe_fault" == "post" error 1
     * Publication is an indivisible rename of already allocated variables.
     nobreak {
-        * As reghdfe, a successful run drops earlier __hdfe* variables. The
-        * internal calls of civreghdfe and cppmlhdfe keep the user's.
-        if "$CTOOLS_creghdfe_keephdfe" == "" capture drop __hdfe*
+        * Move replaced columns to temporary names in the same group rename.
+        * Stata checks the full mapping before it changes any variable.
+        local __from
+        local __to
         local __j = 0
         foreach __v of local __publish_names {
             local ++__j
@@ -2060,16 +2086,32 @@ program define _creghdfe_impl, eclass
             capture confirm variable `__tmp', exact
             if _rc continue
             capture confirm variable `__v', exact
-            if !_rc drop `__v'
-            rename `__tmp' `__v'
-            * Saved result macros must refer to public names, not tempvars.
-            local __macros : e(macros)
-            foreach __m of local __macros {
-                local __text `"`e(`__m')'"'
-                local __text : subinstr local __text "`__tmp'" "`__v'", all
-                ereturn local `__m' `"`macval(__text)'"'
+            if !_rc {
+                tempvar __old
+                local __from `__from' `__v'
+                local __to `__to' `__old'
+            }
+            local __from `__from' `__tmp'
+            local __to `__to' `__v'
+            * Only the macros naming output variables change. In particular,
+            * leave the command line and weight expression as typed.
+            foreach __m in resid fe_se fe_nrep fe_lb fe_ub fe_dse {
+                local __text `e(`__m')'
+                if `: list __tmp in __text' {
+                    local __text : subinstr local __text "`__tmp'" "`__v'", word
+                    ereturn local `__m' "`__text'"
+                }
             }
         }
+        * As reghdfe, remove earlier __hdfe* variables only on success.
+        * Internal calls from IV and PPML keep the user's variables.
+        local __discard
+        if "$CTOOLS_creghdfe_keephdfe" == "" {
+            capture unab __discard : __hdfe*
+            local __discard : list __discard - __publish_names
+        }
+        if "`__from'" != "" rename (`__from') (`__to')
+        if "`__discard'" != "" drop `__discard'
     }
 end
 
@@ -5666,7 +5708,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -5724,6 +5766,98 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc local _ctm_ok
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
+end
+
 * Failure-handling mode in a ctools wrapper's options.
 * Sets local mode in the caller to snapshot, fast or empty (the default: an
 * exact undo without a snapshot of the dataset). Options are parsed after the
@@ -5758,6 +5892,84 @@ program define _ctools_newvars
         confirm new variable `name'
         local seen `seen' `name'
     }
+end
+
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
 end
 
 * Narrow delegation of unsupported reference options; no work on native paths
@@ -5795,7 +6007,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -5805,23 +6017,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 
@@ -5923,30 +6140,49 @@ program define _ctools_undo_rollback
         * The observations are back in their order: a stable sort only sets
         * the marker again
         if "`sortedby'" != "" sort `sortedby', stable
-        else _ctools_undo_unsort
+        else _ctools_unsort
     }
     mata: st_updata(${`p'changed})
     macro drop `p'*
 end
 
-* Drop the sort marker without moving data: change one value of the first sort
-* variable with replace, which Stata notices, then put it back through Mata.
-program define _ctools_undo_unsort
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
     local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
+    if "`marked'" == "" exit
+    local changed = c(changed)
     local v : word 1 of `marked'
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_undo_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_undo_hold)
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
     }
-    else {
-        mata: __ctools_undo_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_undo_hold)
-    }
-    mata: mata drop __ctools_undo_hold
 end
 
 * ctools: classify a vce() specification

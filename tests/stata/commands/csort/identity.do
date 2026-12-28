@@ -382,6 +382,10 @@ quietly {
         }
     }
 }
+* Raw plugin calls above bypass the ado's cleanup. Release their private
+* results here so subsequent calls start with the same session as a user.
+_ctools_cleanup csort
+
 * When set obs cannot grow the emptied dataset back, the sorted observations
 * are lost: csort says so (with set obs's error) and frees the plugin's copy,
 * so that nothing is held after it

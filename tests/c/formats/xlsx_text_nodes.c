@@ -34,6 +34,20 @@ int main(void) {
     text_case("<worksheet><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t><![CDATA[customer &amp; name]]></t></is></c></row></sheetData></worksheet>","customer &amp; name");
     text_case("<worksheet><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>before<!-- > < -->after</t></is></c></row></sheetData></worksheet>","beforeafter");
     text_case("<worksheet><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>a_x000D_b_x005F_x0041_</t></is></c></row></sheetData></worksheet>","a_x000D_b_x005F_x0041_");
+    const char *clocks = "<worksheet><sheetData><row r='1'><c r='A1' t='d'><v>12:30:27.123</v></c>"
+                         "<c r='B1' t='d'><v>16:58:00</v></c><c r='C1' t='d'><v>24:01:00</v></c>"
+                         "<c r='D1' t='d'><v>10:00</v></c></row></sheetData></worksheet>";
+    for (int system = 0; system <= 1; system++) {
+        xlsx_context_init(&ctx);
+        ctx.date1904 = system;
+        assert(xlsx_scan_buffer(&ctx, clocks, strlen(clocks)) == 0);
+        assert(ctx.cm_types[0][0] == XLSX_CELL_DATETIME && cio_excel_time_only(ctx.cm_formats[0][0]));
+        assert(llround(ctx.cm_numeric[0][0] * 86400000) == 45027123);
+        assert(llround(ctx.cm_numeric[1][0] * 86400000) == 61080000);
+        assert(ctx.cm_types[2][0] == XLSX_CELL_EMPTY);
+        assert(llround(ctx.cm_numeric[3][0] * 86400000) == 36000000);
+        xlsx_context_free(&ctx);
+    }
     const char *sst2="<sst><si><t><![CDATA[customer &amp; name]]></t></si></sst>";
     xlsx_context_init(&ctx);assert(xlsx_parse_shared_strings_buf(&ctx,sst2,strlen(sst2))==0);
     assert(!strcmp(ctx.shared_strings[0],"customer &amp; name"));xlsx_context_free(&ctx);

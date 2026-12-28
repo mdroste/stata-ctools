@@ -58,6 +58,11 @@ results. After `absorb()`, `predict` is `areg`'s and the diagnostic `estat` subc
 (`hettest`, `vif`, ...) are not available, as after `areg`. `margins`, `test`, `lincom`,
 `nlcom`, `estimates` and `estat ic`, `summarize` and `vce` work as after `regress`.
 
+For diagnostics that refit the model, generate a weight variable before estimation
+if weights depend on random draws or stored results. The fit evaluates a weight
+expression once. A diagnostic refit that would redraw the weights or read new
+stored results exits with error 198.
+
 ## Differences from regress
 
 - `suest` does not accept `cregress` results.

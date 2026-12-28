@@ -128,7 +128,7 @@ static void xlsx_column_type(XLSXContext *x, cio_column *c, int col, int r0, int
 
 /* Column col's values, rows start to r1: 0, or 109 or 909 */
 static int xlsx_column_values(XLSXContext *x, cio_column *c, int col, int start, int r1,
-                              cio_arena **arena)
+                              cio_arena **arena, int defer)
 {
     for (int r = start; r <= r1; r++)
     {
@@ -142,8 +142,8 @@ static int xlsx_column_values(XLSXContext *x, cio_column *c, int col, int start,
             char number[100];
             if (cio_xlsx_numeric(type))
             {
-                if (c->format_numbers && !date)
-                    c->numbers[i] = value;
+                if (!date && cio_excel_number_text(c, i, value, defer))
+                    continue;
                 if (date)
                 {
                     /* Text keeps each cell's own display format */
@@ -166,7 +166,6 @@ static int xlsx_column_values(XLSXContext *x, cio_column *c, int col, int start,
             if (!c->strings[i])
                 return 909;
             memcpy(c->strings[i], text, n + 1);
-            c->lengths[i] = n;
             if ((int)n > c->width)
                 c->width = (int)n;
         }
@@ -325,8 +324,7 @@ int cio_scan_xlsx(cio_dataset *dataset, const char *path)
         if (c->is_string) {
             c->arena = 1;
             c->strings = calloc(rows, sizeof(*c->strings));
-            c->lengths = calloc(rows, sizeof(*c->lengths));
-            if (!c->strings || !c->lengths) { col_rc[j] = 909; continue; }
+            if (!c->strings) { col_rc[j] = 909; continue; }
         }
         if (reuse)
             c->numbers = x.cm_numeric[col];
@@ -339,7 +337,7 @@ int cio_scan_xlsx(cio_dataset *dataset, const char *path)
         /* Moving each number towards the start of its own column leaves
          * all unread cells intact, including when firstrow/cellrange skip
          * a prefix. The dataset becomes the sole owner of this buffer. */
-        col_rc[j] = xlsx_column_values(&x, c, col, start, r1, &arenas[j]);
+        col_rc[j] = xlsx_column_values(&x, c, col, start, r1, &arenas[j], dataset->defer_excel_text);
         if (reuse) x.cm_numeric[col] = NULL;
     }
     for (int j = 0; j < ncol; j++) cio_arena_join(dataset, arenas[j]);

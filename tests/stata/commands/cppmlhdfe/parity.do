@@ -970,6 +970,7 @@ foreach design in "2 1000 100 .01" "3 2000 200 .01" "77 400 40 .02" {
     matrix mobility_ref_b = e(b)
     matrix mobility_ref_V = e(V)
     local mobility_ref_r2_p = e(r2_p)
+    local mobility_ref_ll = e(ll)
     assert_matrix_equal mobility_default_b mobility_ref_b $DEFAULT_SIGFIGS "low-mobility panel `design': e(b) at the default tolerance"
     assert_matrix_equal mobility_b mobility_ref_b $DEFAULT_SIGFIGS "low-mobility panel `design': e(b)"
     assert_matrix_equal mobility_V mobility_ref_V $DEFAULT_SIGFIGS "low-mobility panel `design': e(V)"
@@ -980,18 +981,19 @@ foreach design in "2 1000 100 .01" "3 2000 200 .01" "77 400 40 .02" {
     else {
         matrix mobility_mu_V = e(V)
         matrix mobility_mu_b = e(b)
+        assert_scalar_equal `=e(ll)' `mobility_ref_ll' $DEFAULT_SIGFIGS "low-mobility panel `design', separation(mu): e(ll)"
         assert_matrix_equal mobility_mu_b mobility_ref_b $DEFAULT_SIGFIGS "low-mobility panel `design', separation(mu): e(b)"
         assert_matrix_equal mobility_mu_V mobility_ref_V $DEFAULT_SIGFIGS "low-mobility panel `design', separation(mu): e(V)"
         if e(N) == `mobility_ref_N' - `mobility_limit' test_pass "low-mobility panel `design', separation(mu): e(N)"
         else test_fail "low-mobility panel `design', separation(mu): e(N)" "`=e(N)'"
     }
-    assert_scalar_equal `mobility_ll' `=e(ll)' $DEFAULT_SIGFIGS "low-mobility panel `design': e(ll)"
+    assert_scalar_equal `mobility_ll' `mobility_ref_ll' $DEFAULT_SIGFIGS "low-mobility panel `design': e(ll)"
     assert_scalar_equal `mobility_r2_p' `mobility_ref_r2_p' $DEFAULT_SIGFIGS "low-mobility panel `design': e(r2_p)"
     if `mobility_N' == `mobility_ref_N' - `mobility_limit' test_pass "low-mobility panel `design': e(N)"
     else test_fail "low-mobility panel `design': e(N)" "`mobility_N' vs `=`mobility_ref_N' - `mobility_limit''"
     assert_matrix_equal mobility_kept_b mobility_ref_b $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(b)"
-    assert_scalar_equal `mobility_kept_ll' `=e(ll)' $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(ll)"
-    assert_scalar_equal `mobility_kept_r2_p' `=1 - e(ll)/`mobility_ll_0'' $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(r2_p)"
+    assert_scalar_equal `mobility_kept_ll' `mobility_ref_ll' $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(ll)"
+    assert_scalar_equal `mobility_kept_r2_p' `=1 - `mobility_ref_ll'/`mobility_ll_0'' $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(r2_p)"
     if `mobility_kept_N' == `mobility_ref_N' test_pass "low-mobility panel `design', separation(fe simplex): e(N)"
     else test_fail "low-mobility panel `design', separation(fe simplex): e(N)" "`mobility_kept_N' vs `mobility_ref_N'"
     drop mobility_d mobility_mu
@@ -1018,11 +1020,18 @@ foreach design in "1 1000 100 .02" "2 1000 100 .01" {
     quietly predict double saved_mu, mu
     quietly generate double saved_error = saved_mu * (fe1 + fe2 - saved_sum)^2 if e(sample)
     quietly generate double saved_norm = saved_mu * saved_sum^2 if e(sample)
+    quietly count if e(sample)
+    local expected = r(N)
+    quietly count if e(sample) & (missing(saved_mu,fe1,fe2,saved_sum) | saved_mu<=0)
+    local complete = (`expected'>0 & r(N)==0)
     quietly summarize saved_error, meanonly
+    local complete = (`complete' & r(N)==`expected' & r(sum)<.)
     local saved_error = r(sum)
     quietly summarize saved_norm, meanonly
+    local complete = (`complete' & r(N)==`expected' & r(sum)<.)
     local saved_sf = -log10(sqrt(`saved_error' / r(sum)))
-    if `saved_sf' >= $DEFAULT_SIGFIGS test_pass "saved effects reconstruct d(), panel `design'"
+    if `complete' & (`saved_error'==0 | (r(sum)>0 & `saved_sf'<. & `saved_sf'>=$DEFAULT_SIGFIGS)) ///
+        test_pass "saved effects reconstruct d(), panel `design'"
     else test_fail "saved effects reconstruct d(), panel `design'" "weighted sigfigs=`saved_sf'"
 }
 

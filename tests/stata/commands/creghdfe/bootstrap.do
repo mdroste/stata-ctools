@@ -4,6 +4,7 @@
 * replicates, and the random-number state it leaves.
 
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/bootstrap_reference.do"
 
 capture program drop _bs_compare
 program define _bs_compare
@@ -93,7 +94,8 @@ matrix A = e(V)
 creghdfe price mpg weight, absorb(foreign) vce(bootstrap, reps(40) seed(10) draws(fast) nodots)
 matrix B = e(V)
 creghdfe price mpg weight, absorb(foreign) vce(bootstrap, reps(40) seed(11) draws(fast) nodots)
-if mreldif(A, B) == 0 & mreldif(A, e(V)) > 0 test_pass "draws(fast): reproducible from the seed"
+capture bsref_seed_check A B e(V)
+if !_rc test_pass "draws(fast): reproducible from the seed"
 else test_fail "draws(fast) seed" "same-seed reldif `=mreldif(A, B)'"
 
 * what vce(bootstrap) posts, and the fit's own covariance as e(V_modelbased)

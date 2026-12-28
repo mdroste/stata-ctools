@@ -154,11 +154,11 @@ typedef struct csql_ctx
 
     /* The data in memory: plugin variables 1..k, observations 1..N. The
      * table stata has stata_nobs rows: observation stata_obs[r] (1-based)
-     * for row r when if/in selected some (else r + 1), and the columns of
+     * for row r with if, else stata_offset + r + 1, and the columns of
      * the variables stata_cols[] (0-based plugin variables; all when
      * NULL). stata_N is _N. */
     csql_source *stata;
-    int64_t stata_nobs, stata_N;
+    int64_t stata_nobs, stata_N, stata_offset;
     int32_t *stata_obs;
     int *stata_cols;
     size_t stata_ncols;

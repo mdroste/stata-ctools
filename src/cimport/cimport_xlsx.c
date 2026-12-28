@@ -1040,8 +1040,8 @@ static bool xlsx_number(const char *s, size_t n, double *out)
     return true;
 }
 
-/* A t="d" cell, YYYY-MM-DD[Thh:mm[:ss[.fff]]][Z], as the serial of the
- * workbook's date system. False for any other text, whose leading year must
+/* A t="d" cell, YYYY-MM-DD[Thh:mm[:ss[.fff]]][Z] or an ISO time of day,
+ * as the serial of the workbook's date system. False for any other text, whose leading year must
  * not be read as a number. */
 static bool xlsx_iso_date(const char *s, size_t n, bool date1904, double *serial, bool *time)
 {
@@ -1051,10 +1051,15 @@ static bool xlsx_iso_date(const char *s, size_t n, bool date1904, double *serial
     double fraction = 0;
     size_t i = 0;
     if (n && s[n - 1] == 'Z') n--;
-    if (n != 10 && n != 16 && n < 19) return false;
-    for (; i < n && i < sizeof(shape) - 1; i++) {
-        if (shape[i] != 'd') {
-            if (s[i] != shape[i]) return false;
+    bool clock_only = n >= 5 && s[2] == ':';
+    size_t start = clock_only ? 11 : 0;
+    if (clock_only) {
+        if (n != 5 && n < 8) return false;
+        k = 3;
+    } else if (n != 10 && n != 16 && n < 19) return false;
+    for (; i < n && i + start < sizeof(shape) - 1; i++) {
+        if (shape[i + start] != 'd') {
+            if (s[i] != shape[i + start]) return false;
             k++;
         } else {
             if (s[i] < '0' || s[i] > '9') return false;
@@ -1068,10 +1073,16 @@ static bool xlsx_iso_date(const char *s, size_t n, bool date1904, double *serial
             fraction += unit * (s[i] - '0');
         }
     }
+    if (part[3] > 23 || part[4] > 59 || part[5] > 59) return false;
+    double day_fraction = ((part[3] * 60.0 + part[4]) * 60 + part[5] + fraction) / 86400.0;
+    if (clock_only) {
+        *serial = day_fraction;
+        *time = true;
+        return true;
+    }
     int y = part[0], m = part[1], d = part[2];
     bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    if (y < 1900 || m < 1 || m > 12 || d < 1 || d > month_days[m - 1] || (m == 2 && d == 29 && !leap) ||
-        part[3] > 23 || part[4] > 59 || part[5] > 59)
+    if (y < 1900 || m < 1 || m > 12 || d < 1 || d > month_days[m - 1] || (m == 2 && d == 29 && !leap))
         return false;
     /* Days since 30dec1899; before March 1900 Excel's serials are one less */
     int before = y - 1;
@@ -1079,7 +1090,7 @@ static bool xlsx_iso_date(const char *s, size_t n, bool date1904, double *serial
     for (int j = 1; j < m; j++) days += month_days[j - 1] - (j == 2 && !leap);
     if (date1904) days -= 1462;
     else if (days < 61) days--;
-    *serial = days + ((part[3] * 60.0 + part[4]) * 60 + part[5] + fraction) / 86400.0;
+    *serial = days + day_fraction;
     *time = n > 10;
     return true;
 }
@@ -1468,6 +1479,7 @@ cell_value:
             xlsx_store_cell(ctx, loc, row, col, XLSX_CELL_EMPTY, 0, NULL, format);
             return loc->failed ? NULL : p;
         }
+        if (v[2] == ':' && !cio_excel_time_only(format)) format = CIO_EXCEL_TIME;
         uint8_t kind = cio_excel_date_kind(format);
         if (!kind) {  /* no date format of its own: m/d/yy, with h:mm for a time */
             format = time ? 22 : 14;

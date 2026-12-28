@@ -79,6 +79,7 @@ program define civreghdfe, eclass
         }
     }
     if "$ECMUT" == "j" ereturn scalar j = 2 * e(j)
+    if inlist("$ECMUT","rankxx","rankzz","rankV","rankS") ereturn scalar $ECMUT = e($ECMUT) + 1
     _ecmut_mutate
     ereturn local cmd "civreghdfe"
 end
@@ -124,10 +125,17 @@ foreach m in correct pr2 first {
     _ecmut_verdict "assert_same_ivreghdfe ffirst: `m'" `=("`m'" != "correct")' : ///
         assert_same_ivreghdfe y (x_endog x_endog2 = z1 z2 z3) x_exog, absorb(firm) ffirst testname("mutation `m'")
 }
-foreach m in correct j swap {
+foreach m in correct j swap rankxx rankzz rankV rankS {
     global ECMUT `m'
     _ecmut_verdict "assert_same_ivreghdfe robust: `m'" `=("`m'" != "correct")' : ///
         assert_same_ivreghdfe y (x_endog x_endog2 = z1 z2 z3) x_exog, absorb(firm) vce(robust) testname("mutation `m'")
+}
+gen double collinear = 2*x_exog
+foreach m in correct rankxx rankzz rankV rankS {
+    global ECMUT `m'
+    _ecmut_verdict "assert_same_ivreghdfe collinear: `m'" `=("`m'" != "correct")' : ///
+        assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog collinear, ///
+        absorb(firm) vce(cluster firm) testname("mutation `m'")
 }
 foreach p in creghdfe cqreg civreghdfe {
     capture program drop `p'
@@ -159,5 +167,18 @@ forvalues i = 1/$ECMUT_N {
     if ${ECMUT_OK_`i'} test_pass `"${ECMUT_NAME_`i'}"'
     else test_fail `"${ECMUT_NAME_`i'}"' "the comparator's verdict was not the expected one"
 }
+do tests/stata/lib/bootstrap_reference.do
+capture noisily {
+    matrix A = I(2)
+    matrix B = 2*I(2)
+    bsref_seed_check A A B
+    capture bsref_seed_check A A A
+    assert _rc
+    matrix B[1,1] = .
+    capture bsref_seed_check A A B
+    assert _rc
+}
+if _rc test_fail "Bootstrap comparator requires finite different covariance" "r(`=_rc')"
+else test_pass "Bootstrap comparator requires finite different covariance"
 print_summary "estimate_comparisons"
 global CTOOLS_TEST_COMPLETE "checks"

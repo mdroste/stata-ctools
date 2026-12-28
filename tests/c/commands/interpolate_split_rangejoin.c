@@ -60,7 +60,7 @@ stata_retcode ctools_data_load(ctools_filtered_data *fd,int *vars,size_t n,size_
  }
  return STATA_OK;
 }
-stata_retcode ctools_store_filtered(double *v,size_t n,int col,perm_idx_t *map){for(size_t i=0;i<n;i++)if(putnum(col,map[i],v[i]))return STATA_ERR_STATA_WRITE;return STATA_OK;}
+stata_retcode ctools_store_filtered_rowpar(double *v,size_t n,int col,perm_idx_t *map){for(size_t i=0;i<n;i++)if(putnum(col,map[i],v[i]))return STATA_ERR_STATA_WRITE;return STATA_OK;}
 #include "ctools_order.c"
 #include "cinterpolate/cinterpolate_impl.c"
 #define state split_state

@@ -31,6 +31,7 @@ capture noisily {
 if _rc test_fail "HDFE-01 nonsymmetric projection cannot falsely converge" "r(`=_rc')"
 else test_pass "HDFE-01 nonsymmetric projection cannot falsely converge"
 
+preserve
 gen double x_keep=123
 gen double y_old=456
 capture noisily {
@@ -39,6 +40,9 @@ capture noisily {
 }
 if _rc test_fail "HDFE-02 exact destination drops" "r(`=_rc')"
 else test_pass "HDFE-02 exact destination drops"
+
+restore
+confirm variable id firm
 
 * keepids creates __ID#__ and __CL#__: not over a requested variable
 gen double __ID1__=rnormal()

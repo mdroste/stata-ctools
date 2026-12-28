@@ -67,10 +67,21 @@ real scalar _cr_beta_differs(string scalar a, string scalar b)
     x = st_matrix(a)
     y = st_matrix(b)
     if (cols(x) != cols(y)) return(1)
-    if (any(missing(x) :!= missing(y))) return(1)
-    return(any(abs(x - y) :> 1e-7 * (abs(x) :+ 1e-300) :& !missing(x)))
+    if (any((x :>= .) :!= (y :>= .))) return(1)
+    return(any((abs(x - y) :> 1e-7 * (abs(x) :+ 1e-300)) :& (x :< .)))
 }
 end
+capture noisily {
+    matrix a = (1,.,3)
+    matrix b = (1,.,3)
+    mata: assert(!_cr_beta_differs("a","b"))
+    matrix b = (99,.,-150)
+    mata: assert(_cr_beta_differs("a","b"))
+    matrix b = (.,2,3)
+    mata: assert(_cr_beta_differs("a","b"))
+}
+if _rc test_fail "beta comparator checks each missing and finite entry" "r(`=_rc')"
+else test_pass "beta comparator checks each missing and finite entry"
 
 * -------------------------------------------------------------------------
 * Weights by covariance type (auto)
@@ -164,12 +175,26 @@ quietly regress price i.rep78 i.rep78#c.mpg
 matrix ref_b = e(b)
 matrix ref_V = e(V)
 quietly cregress price i.rep78 i.rep78#c.mpg
+capture mata: mata drop _cr_same_cov()
+mata:
+real scalar _cr_same_cov(real matrix V, real matrix R)
+{
+    real matrix scale
+    if (rows(V)!=rows(R) | cols(V)!=cols(R) | missing(V) | missing(R)) return(0)
+    scale = sqrt(diagonal(R)) * sqrt(diagonal(R))'
+    // An omitted coefficient has a zero row and column, exactly.
+    return(!any((scale :== 0) :& (V :!= 0)) & max(abs(V-R) :/ (scale :+ 1e-300)) < 1e-11)
+}
+end
 mata: st_local("ok", strofreal(mreldif(st_matrix("e(b)"), st_matrix("ref_b")) < 1e-9 & ///
-    max(abs(st_matrix("e(V)") - st_matrix("ref_V")) :/ ///
-    (sqrt(diagonal(st_matrix("ref_V"))) * sqrt(diagonal(st_matrix("ref_V")))' :+ 1e-300) ///
-    :* (st_matrix("ref_V") :!= 0)) < 1e-11))
+    _cr_same_cov(st_matrix("e(V)"), st_matrix("ref_V"))))
 if `ok' test_pass "exactly fitted subgroup: coefficients and covariance"
 else test_fail "exactly fitted subgroup: coefficients and covariance" "differ beyond rounding"
+matrix bad_V = ref_V
+matrix bad_V[1,1] = 12345
+capture mata: assert(!_cr_same_cov(st_matrix("bad_V"), st_matrix("ref_V")))
+if _rc test_fail "OLS comparison rejects a changed omitted variance" "accepted altered e(V)"
+else test_pass "OLS comparison rejects a changed omitted variance"
 * indicators built by the plugin (i.f) and by fvrevar (ts operators) together
 generate t = _n
 tsset t

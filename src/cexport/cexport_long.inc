@@ -66,7 +66,7 @@ static ST_retcode export_long_stream(size_t nobs, char *header, size_t header_le
             if (g_ctx.is_string[j] != 2) continue;
             for (size_t r = 0; r < prepared; r++) {
                 if ((r & 1023) == 0 && SF_poll()) { rc = 1; goto read_error; }
-                ST_int obs = (ST_int)g_ctx.filtered.obs_map[tile + r];
+                ST_int obs = stream_observation(tile + r);
                 int len = SF_sdatalen((ST_int)j + 1, obs);
                 if (len < 0 || len == INT_MAX || SF_var_is_binary((ST_int)j + 1, obs)) { rc = 109; goto read_error; }
                 g_ctx.long_values[j][r].length = (size_t)len;
@@ -89,7 +89,7 @@ static ST_retcode export_long_stream(size_t nobs, char *header, size_t header_le
                 if (g_ctx.is_string[j] != 2) continue;
                 for (size_t r = first - tile; r < first - tile + rows; r++) {
                     if ((r & 1023) == 0 && SF_poll()) { rc = 1; goto read_error; }
-                    ST_int obs = (ST_int)g_ctx.filtered.obs_map[tile + r];
+                    ST_int obs = stream_observation(tile + r);
                     int length = (int)g_ctx.long_values[j][r].length;
                     char *value = ctools_arena_alloc(&text, (size_t)length + 1);
                     if (!value) { rc = 920; goto read_error; }

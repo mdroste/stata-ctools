@@ -1080,7 +1080,7 @@ ST_retcode cfj_match_columns(const char *args)
             }
             out[i] = score_of(o.score, num, norm2(a, i, w, NULL), norm2(b, i, w, NULL));
         }
-        rc = ctools_store_filtered(out, n, 3, fd.obs_map);
+        rc = ctools_store_filtered_rowpar(out, n, 3, fd.obs_map);
     }
     const double t2 = ctools_timer_seconds();
     free(freq);

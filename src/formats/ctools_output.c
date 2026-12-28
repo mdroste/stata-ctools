@@ -305,7 +305,13 @@ ST_retcode ctools_output_commit_group(ctools_output **outputs, size_t count)
                 { rc = 603; goto rollback; }
             }
         }
-        /* Metadata was applied before moving the original away. */
+    }
+    /* Reserve all backups before the first publication. On case-insensitive
+     * filesystems two absent names can alias even after the stat checks above.
+     * The exclusive move then detects the collision instead of backing up a
+     * file just published by this group. */
+    for (size_t i = 0; i < count; i++) {
+        ctools_output *out = outputs[i];
         if (output_move(out->temporary, out->destination, false)) {
             rc = errno == EEXIST ? 602 : 603; goto rollback;
         }

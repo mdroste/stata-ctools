@@ -16,6 +16,9 @@ int main(void)
     char escaped[128];
     assert(xlsx_escape_xml("a\001b\r_x0041_",escaped,sizeof(escaped))>0);
     assert(!strcmp(escaped,"a_x0001_b\r_x005F_x0041_"));
+    char *book = xlsx_gen_workbook_xml("A&_x0041_");
+    assert(book && strstr(book, "name=\"A&amp;_x0041_\""));
+    free(book);
     XLSXExportContext ctx;
     xlsx_context_init(&ctx);
     assert(xlsx_collect_string(&ctx,"ordinary & text")==0);

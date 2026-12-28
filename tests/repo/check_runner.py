@@ -28,6 +28,40 @@ from tests.options import CASES, source, validate_cases
 
 
 class performance_ProfileEvidence(unittest.TestCase):
+    def test_every_public_command_has_a_readme_benchmark(self):
+        root = bench_profiles.ROOT
+        commands = {path.stem for path in (root / "build").glob("*.sthlp")} - {"ctools"}
+        self.assertEqual(bench_profiles.profile_select(["all"]), list(bench_profiles.profile_PAIRS))
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        guide = (root / "docs/performance/README.md").read_text(encoding="utf-8")
+        chart = {name: refs for _, group in bench_profiles.profile_CHART for name, refs in group}
+        self.assertEqual(commands, set(chart))
+        results = (bench_profiles.profile_PUBLISHED / "results.md").read_text(encoding="utf-8")
+        speedups = bench_profiles.profile_speedups(bench_profiles.profile_PUBLISHED / "timings.csv")
+        self.assertEqual(
+            bench_profiles.profile_CHART_FILE.read_text(encoding="utf-8"),
+            bench_profiles.profile_chart_svg(speedups),
+        )
+        with bench_profiles.profile_OTHER.open(encoding="utf-8", newline="") as source:
+            workloads = {(row["ctools"], row["reference"]) for row in csv.DictReader(source)}
+        workloads.update(
+            (bench_profiles.profile_CTOOLS[pair].split(",")[0], ref)
+            for pair, ref in bench_profiles.profile_COMMANDS.items()
+        )
+        for name, refs in chart.items():
+            self.assertIn(f"[`{name}`](docs/commands/{name}.md)", readme)
+            self.assertIn(f"| `{name}`", guide)
+            self.assertRegex(results, rf"\| `{name}(?:`|,| )")
+            self.assertTrue(set(refs).intersection(speedups), name)
+            for ref in refs:
+                self.assertIn((name, ref), workloads)
+        for name, aliases in bench_profiles.profile_ALIASES.items():
+            for alias in aliases:
+                self.assertIn(f"`{alias}`", readme)
+                self.assertEqual(
+                    bench_profiles.profile_select([alias]), bench_profiles.profile_select([name])
+                )
+
     def test_selected_pair_and_incomplete_results(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "timings.csv"
@@ -511,6 +545,7 @@ def test_runner():
         root = Path(tmp)
         folder = root / "tests/c/host"
         folder.mkdir(parents=True)
+        (folder / "._encoding_program.c").write_bytes(b"\x00\x05\x16\x07\xff")
         # one file found by its name, one holding a selected program
         (folder / "encoding_program.c").write_text(
             f'// UTF-8 closing quote: \u201d\n/* {native_harness.OWN_INCLUDES} */\n',
@@ -543,6 +578,22 @@ def test_runner():
             ), contextlib.redirect_stdout(io.StringIO()):
                 native_harness.run_test(Path(tmp), "sanitizer_recipe", "int main(void) { return 0; }")
             assert "-fsanitize=" + sanitizers in compile_call.call_args.args[0]
+            assert "-fsanitize-undefined-trap-on-error" not in compile_call.call_args.args[0]
+    # Exercise the actual MinGW recipe even on hosts without a Windows compiler.
+    from tests.c.commands.test_commands import test_destring_paths_native
+    for parallel in (False, True):
+        with patch.dict(os.environ, {"CTOOLS_SANITIZERS": "undefined"}), patch.object(
+            native_harness.platform, "system", return_value="Windows"
+        ), patch.object(native_harness, "compile_native") as compile_call, patch.object(
+            native_harness, "run"
+        ), contextlib.redirect_stdout(io.StringIO()):
+            test_destring_paths_native(parallel)
+        args = compile_call.call_args.args[0]
+        assert "-DSYSTEM=STWIN32" in args and "-DSYSTEM=STUNIX" not in args
+        assert "-fsanitize=undefined" in args and "-fsanitize-undefined-trap-on-error" in args
+        assert ("-fopenmp" in args) == parallel
+        sources = {Path(arg).name for arg in args if arg.endswith(".c")}
+        assert {"ctools_parse.c", "ctools_arena.c", "ctools_sort_merge.c"} <= sources
     assert "shared/strl_across_commands" in available
     for marker in (
         "",

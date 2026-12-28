@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cinterpolate##syntax"}{...}
 {viewerjumpto "Description" "cinterpolate##description"}{...}
 {viewerjumpto "Options" "cinterpolate##options"}{...}
@@ -61,8 +61,8 @@ choice of points and intermediate rounding. It requires {opt cubic}, without
 {opt epolate} (error 198). {opt threads()} and {opt verbose} have no effect.
 Repeated x values can leave interpolated values missing in {cmd:cipolate};
 the compiled method averages them and can return a result. The new variable
-has Stata's default numeric type. Extended missing values of {it:yvar} are
-kept, and {cmd:r(N)} counts only system missing values. With {opt by(g)},
+has Stata's default numeric type. In {cmd:cipolate} 1.0.0 extended missing outcomes can
+be interpolated or become system missing. {cmd:r(N)} counts system missing values. With {opt by(g)},
 selections by position such as {cmd:if _n <= 20} and {cmd:in 1/15} refer to
 the original order, which is restored after interpolation. A {cmd:by g:}
 prefix keeps its usual restrictions on {cmd:in}.

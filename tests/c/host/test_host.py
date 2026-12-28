@@ -16,8 +16,9 @@ from tests.harness.native import (SRC, build, build_and_run, compiler, darwin, h
                                   memory_run, replace_once, run_cleanup, run_test, sanitizer, system)
 
 
-def test_harness_guards_native():
+def test_harness_guards_native(monkeypatch):
     """C assertions and recoverable UBSan findings must make tests fail."""
+    monkeypatch.setenv("CTOOLS_SANITIZERS", "undefined")
     with tempfile.TemporaryDirectory(prefix="ctools-harness-guards-") as tmp:
         folder = Path(tmp)
         source = (
@@ -30,7 +31,7 @@ def test_harness_guards_native():
             '  }\n  puts("REACHED_END"); return 0;\n}\n'
         )
         binary = build(folder, "guard.exe" if os.name == "nt" else "guard", source,
-                       flags=["-std=c11", "-O1", "-DNDEBUG", "-fsanitize=undefined"], libs=())
+                       flags=["-std=c11", "-O1", "-DNDEBUG", *sanitizer()], libs=["-pthread"])
         env = dict(os.environ, UBSAN_OPTIONS="halt_on_error=0")
         good = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=30)
         assert good.returncode == 0 and "REACHED_END" in good.stdout, good

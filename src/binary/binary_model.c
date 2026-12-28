@@ -1347,6 +1347,20 @@ ST_retcode bin_screen(const bin_terms *t, const unsigned char *skip, const ST_do
         }
         if (hit < 0)
             break;
+        /* Stata's prediction rules can treat two distinct doubles as the
+         * same level. Let Stata do both selection and prediction when a
+         * candidate would split that level. No sample marker has been
+         * published yet. */
+        for (ST_int i = 0; i < N; i++) {
+            if (!active[i]) continue;
+            const ST_double x = bin_term_value(t, hit, i);
+            if (x != rule.value && (fabs(x) > FLT_MAX || fabs(rule.value) > FLT_MAX ||
+                                    (float)x == (float)rule.value)) {
+                *abort = 2;
+                break;
+            }
+        }
+        if (*abort) break;
         rule.term = hit;
         cand[hit] = 0;
         omitted[hit] = 1;

@@ -6,10 +6,9 @@
  *
  * Algorithm (fixed-width string sources):
  * 1. Each worker reads its own run of observations straight from Stata and
- *    records, per observation, its string's code in a worker-local hash table
- * 2. Merge the workers' unique strings, sort them bytewise, and number them
- *    1, 2, 3, ...
- * 3. Each worker writes the final codes for its observations
+ *    records the slot of each string in a shared, insert-only dictionary.
+ * 2. Sort the unique strings bytewise and number them 1, 2, 3, ...
+ * 3. Each worker writes the final codes for its observations.
  * With an existing value label, strings it already labels keep their (smallest)
  * value and the others are numbered after its largest value, as encode does.
  * strL sources stream too under protocol 3, read on the calling thread (the
@@ -37,6 +36,7 @@
  */
 
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -55,6 +55,8 @@
  * ============================================================================ */
 
 #define CENCODE_HASH_INIT_SIZE  1024
+/* Match the row granularity used for string expressions in cgenerate. */
+#define CENCODE_MIN_ROWS 8192
 
 /* ============================================================================
  * Sorted String List
@@ -81,11 +83,78 @@ static int cencode_string_compare(const void *a, const void *b)
 #define CENCODE_STR_BYTES 2046
 
 typedef struct {
-    ctools_str_hash_table table; /* this chunk's unique strings -> local codes 1.. */
-    int *final;                  /* owned [table.count + 1]: local code -> final code */
+    ctools_arena keys;           /* owns strings published by this chunk */
     size_t start, end;           /* zero-based rows of the range */
     int status;                  /* 0, or a Stata return code */
 } cencode_chunk;
+
+/* Stata's limit on the number of labels lets the table stay at one address
+ * throughout the read. With two slots per possible key, there is always an
+ * empty slot, even if all workers encounter overflow at the same time. */
+typedef struct {
+    _Atomic(char *) *slots;
+    uint32_t mask;
+    uint32_t *occupied;          /* slot numbers of the distinct strings */
+    atomic_uint count;
+} cencode_dictionary;
+
+/* A short value including its terminator fits in a word. Clear any bytes
+ * left after it by the previous read. On little-endian machines the lowest
+ * set bit of zero marks the first NUL. Any higher bits left in zero - 1 were
+ * also set in zero and hence clear in word. A zero result here requests
+ * the general string path (empty values were skipped by the caller). */
+static inline uint64_t cencode_short_key(const char *value)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    (void)value;
+    return 0;
+#else
+    uint64_t word;
+    memcpy(&word, value, sizeof(word));
+    uint64_t zero = (word - UINT64_C(0x0101010101010101)) & ~word & UINT64_C(0x8080808080808080);
+    return zero ? word & (zero - 1) : 0;
+#endif
+}
+
+/* Return a one-based slot (zero is missing), or a negative Stata error.
+ * Publish only immutable, arena-owned strings. If another worker wins the
+ * slot we compare its key too, so racing inserts agree on one slot. */
+static inline int cencode_intern(cencode_dictionary *dict, ctools_arena *arena, const char *value)
+{
+    uint64_t word = cencode_short_key(value);
+    uint32_t hash;
+    if (word) {
+        /* Fold trailing bytes into the low bits, even on a common prefix. */
+        uint64_t h = (word ^ (word >> 29)) * UINT64_C(0x9E3779B97F4A7C15);
+        hash = (uint32_t)(h ^ (h >> 32));
+    }
+    else hash = ctools_str_hash_compute(value);
+    uint32_t slot = hash & dict->mask;
+    char *copy = NULL;
+    for (;;) {
+        char *key = atomic_load_explicit(&dict->slots[slot], memory_order_acquire);
+        if (!key) {
+            if (!copy && word) {
+                copy = ctools_arena_alloc(arena, sizeof(word));
+                if (copy) memcpy(copy, &word, sizeof(word));
+            }
+            else if (!copy) copy = ctools_arena_strdup(arena, value);
+            if (!copy) return -920;
+            if (atomic_compare_exchange_strong_explicit(&dict->slots[slot], &key, copy,
+                                                        memory_order_acq_rel, memory_order_acquire)) {
+                unsigned k = atomic_fetch_add_explicit(&dict->count, 1, memory_order_relaxed);
+                if (k >= CTOOLS_MAX_LABELS) return -134;
+                dict->occupied[k] = slot;
+                return (int)slot + 1;
+            }
+        }
+        /* All keys hold at least a word. A longer key has no zero in
+         * its first word, so cannot compare equal to a short key. */
+        if (word ? !memcmp(key, &word, sizeof(word)) : !strcmp(key, value))
+            return (int)slot + 1;
+        slot = (slot + 1) & dict->mask;
+    }
+}
 
 /* Largest code a long variable can hold. */
 #define CENCODE_MAX_CODE 2147483620.0
@@ -347,17 +416,25 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
     const char *labelfile = o->labelfile;
     int rc = 0, unsupported = 0;
 
-    size_t nchunks = 1;
-    int workers = ctools_get_max_threads();
-    if (workers > 1 && nobs >= (size_t)MIN_OBS_PER_THREAD * 2) {
-        nchunks = nobs / MIN_OBS_PER_THREAD;
-        if (nchunks > (size_t)workers) nchunks = (size_t)workers;
-    }
+    size_t nchunks = nobs / CENCODE_MIN_ROWS;
+    size_t workers = (size_t)ctools_get_openmp_threads();
+    if (nchunks > workers) nchunks = workers;
+    if (!nchunks) nchunks = 1;
 
     uint8_t *selected = NULL;
     uint32_t *codes = nobs ? (uint32_t *)ctools_safe_malloc2(nobs, sizeof(uint32_t)) : NULL;
     cencode_chunk *chunks = (cencode_chunk *)calloc(nchunks, sizeof(cencode_chunk));
-    if ((nobs && !codes) || !chunks) rc = 920;
+    size_t max_keys = nobs < CTOOLS_MAX_LABELS ? nobs : CTOOLS_MAX_LABELS;
+    uint32_t capacity = 1;
+    while (capacity < 2 * max_keys) capacity <<= 1;
+    cencode_dictionary dict;
+    dict.mask = capacity - 1;
+    dict.slots = ctools_safe_malloc2(capacity, sizeof(*dict.slots));
+    dict.occupied = ctools_safe_malloc2(max_keys + 1, sizeof(*dict.occupied));
+    atomic_init(&dict.count, 0);
+    if ((nobs && !codes) || !chunks || !dict.slots || !dict.occupied) rc = 920;
+    if (!rc)
+        for (uint32_t i = 0; i < capacity; i++) atomic_init(&dict.slots[i], NULL);
     const ST_int marker = has_if && touse ? SF_nvars() : 0;
     if (marker && SF_var_is_string(marker)) rc = 198;
     if (!rc && has_if && !touse && nobs) {
@@ -369,19 +446,20 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
         size_t base = nobs / nchunks, extra = nobs % nchunks;
         chunks[c].start = c * base + (c < extra ? c : extra);
         chunks[c].end = chunks[c].start + base + (c < extra);
-        if (ctools_str_hash_init(&chunks[c].table, CENCODE_HASH_INIT_SIZE) != 0) rc = 920;
+        ctools_arena_init(&chunks[c].keys, CTOOLS_IO_BUFFER_SIZE);
     }
 
-    /* Pass 1: every worker reads its observations and codes them locally.
+    /* Pass 1: every worker reads its observations and records dictionary slots.
      * strL values can be read only on the calling thread, which then codes
      * the chunks one after another; the rest is the same. */
     if (!rc) {
         const ST_IIIS read_fn = (_stata_)->sdata;
         const ST_IIIDp marker_fn = (_stata_)->vdata;
-        #pragma omp parallel for schedule(dynamic, 1) if (nchunks > 1 && !strl)
+        #pragma omp parallel for schedule(static) if (nchunks > 1 && !strl) num_threads(nchunks)
         for (size_t c = 0; c < nchunks; c++) {
             cencode_chunk *chunk = &chunks[c];
             char value[CENCODE_STR_BYTES + 2];
+            memset(value, 0, sizeof(uint64_t)); /* first word readable even for a short first row */
             /* Serial: a failed chunk ends the pass. */
             if (strl && c > 0 && chunks[c - 1].status) {
                 chunk->status = chunks[c - 1].status;
@@ -408,14 +486,9 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
                     break;
                 }
                 if (value[0] == '\0') continue;
-                int code = ctools_str_hash_insert(&chunk->table, value,
-                                                  ctools_str_hash_compute(value));
+                int code = cencode_intern(&dict, &chunk->keys, value);
                 if (code < 0) {
-                    chunk->status = 920;
-                    break;
-                }
-                if (chunk->table.count > CTOOLS_MAX_LABELS) {
-                    chunk->status = 134;
+                    chunk->status = -code;
                     break;
                 }
                 codes[i] = (uint32_t)code;
@@ -429,18 +502,14 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
     }
     double t_load = ctools_timer_seconds();
 
-    /* Merge the chunks' strings: chunk local code -> merged code. */
-    ctools_str_hash_table all, existing;
-    int all_ready = 0, existing_ready = 0, fallback = 0, route = 1;
+    /* Read the label that any new mappings will extend. */
+    ctools_str_hash_table existing;
+    int existing_ready = 0, fallback = 0, route = 1;
     cencode_label label;
     memset(&label, 0, sizeof(label));
     size_t n_unique = 0, max_len = 0, n_existing = 0, n_new = 0;
     int64_t max_existing = 0;
     double new_bytes = 0;
-    if (!rc && !unsupported) {
-        if (ctools_str_hash_init(&all, CENCODE_HASH_INIT_SIZE) != 0) rc = 920;
-        else all_ready = 1;
-    }
     if (!rc && !unsupported && label_len > 0) {
         if (ctools_str_hash_init(&existing, CENCODE_HASH_INIT_SIZE) != 0) rc = 920;
         else {
@@ -451,56 +520,36 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
             if (rc == 198) SF_error("cencode: malformed value-label mapping\n");
         }
     }
-    for (size_t c = 0; !rc && !unsupported && c < nchunks; c++) {
-        ctools_str_hash_table *t = &chunks[c].table;
-        chunks[c].final = (int *)calloc(t->count + 1, sizeof(int));
-        if (!chunks[c].final) {
-            rc = 920;
-            break;
-        }
-        for (size_t e = 0; e < t->capacity; e++) {
-            if (!t->entries[e].key) continue;
-            int merged = ctools_str_hash_insert(&all, t->entries[e].key, t->entries[e].hash);
-            if (merged < 0) {
-                rc = 920;
-                break;
-            }
-            chunks[c].final[t->entries[e].value] = merged;
-        }
-        if (!rc && all.count > CTOOLS_MAX_LABELS) rc = 134;
-    }
-    double t_collect = ctools_timer_seconds();
-
-    /* Number the merged strings in bytewise order: strings the existing label
+    /* Number the distinct strings in bytewise order: strings the existing label
      * already holds keep its value; the others follow its largest value. The
      * first n_new entries of sorted are the new label mappings. */
     cencode_string_entry *sorted = NULL;
-    int *merged_final = NULL;
+    int *final = NULL; /* one-based dictionary slot -> signed Stata code */
     if (!rc && !unsupported) {
-        n_unique = all.count;
+        n_unique = atomic_load_explicit(&dict.count, memory_order_relaxed);
         sorted = (cencode_string_entry *)malloc((n_unique + 1) * sizeof(*sorted));
-        merged_final = (int *)calloc(n_unique + 1, sizeof(int));
-        if (!sorted || !merged_final) rc = 920;
+        final = ctools_safe_malloc2(capacity + 1, sizeof(*final));
+        if (!sorted || !final) rc = 920;
     }
     if (!rc && !unsupported) {
-        size_t k = 0, kept = n_unique;
-        for (size_t e = 0; e < all.capacity && k + (n_unique - kept) < n_unique; e++) {
-            if (!all.entries[e].key) continue;
-            const char *key = all.entries[e].key;
+        for (size_t e = 0; e < n_unique; e++) {
+            uint32_t slot = dict.occupied[e];
+            char *key = atomic_load_explicit(&dict.slots[slot], memory_order_relaxed);
             size_t len = strlen(key);
             if (len > max_len) max_len = len;
             int value;
             if (existing_ready && ctools_str_hash_lookup(&existing, key, &value)) {
-                merged_final[all.entries[e].value] = value;
-                kept--;
+                final[slot + 1] = value;
                 continue;
             }
-            sorted[k].str = all.entries[e].key;
-            sorted[k].original_code = all.entries[e].value;
+            sorted[n_new].str = key;
+            sorted[n_new].original_code = (int)slot + 1;
             new_bytes += (double)len + 9.0;
-            k++;
+            n_new++;
         }
-        n_new = k;
+    }
+    double t_collect = ctools_timer_seconds();
+    if (!rc && !unsupported) {
         qsort(sorted, n_new, sizeof(*sorted), cencode_string_compare);
         if (existing_ready && n_new > 0 &&
             (noextend || (double)max_existing + (double)n_new > CENCODE_MAX_CODE ||
@@ -508,11 +557,8 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
             fallback = 1;
         for (size_t k2 = 0; !fallback && k2 < n_new; k2++) {
             sorted[k2].final_code = (int)(max_existing + (int64_t)k2 + 1);
-            merged_final[sorted[k2].original_code] = sorted[k2].final_code;
+            final[sorted[k2].original_code] = sorted[k2].final_code;
         }
-        for (size_t c = 0; !fallback && c < nchunks; c++)
-            for (size_t l = 1; l <= chunks[c].table.count; l++)
-                chunks[c].final[l] = merged_final[chunks[c].final[l]];
         /* The label dataset when installing the mappings one by one would
          * take longer (the dataset carries the whole label). */
         if (!fallback && n_new > 0 && o->dta) {
@@ -526,13 +572,13 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
     /* Pass 2: each chunk writes its observations' final codes. */
     if (!rc && !unsupported && !fallback) {
         const ST_IIID store_fn = (_stata_)->safestore;
-        #pragma omp parallel for schedule(dynamic, 1) if (nchunks > 1)
+        #pragma omp parallel for schedule(static) if (nchunks > 1) num_threads(nchunks)
         for (size_t c = 0; c < nchunks; c++) {
             cencode_chunk *chunk = &chunks[c];
             for (size_t i = chunk->start; i < chunk->end; i++) {
-                uint32_t local = codes[i];
-                if (!local && !fill_all) continue;
-                double value = local ? (double)chunk->final[local] : SV_missval;
+                uint32_t code = codes[i];
+                if (!code && !fill_all) continue;
+                double value = code ? (double)final[code] : SV_missval;
                 int io_rc = store_fn(gen_idx, obs1 + (ST_int)i, value);
                 if (io_rc) {
                     chunk->status = io_rc == 1 ? 1 : 459;
@@ -575,14 +621,13 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
     double t_labels = ctools_timer_seconds();
 
     free(sorted);
-    free(merged_final);
-    if (all_ready) ctools_str_hash_free(&all);
+    free(final);
     if (existing_ready) ctools_str_hash_free(&existing);
     cencode_label_free(&label);
-    for (size_t c = 0; chunks && c < nchunks; c++) {
-        free(chunks[c].final);
-        ctools_str_hash_free(&chunks[c].table);
-    }
+    free(dict.slots);
+    free(dict.occupied);
+    for (size_t c = 0; chunks && c < nchunks; c++)
+        ctools_arena_free(&chunks[c].keys);
     free(chunks);
     free(codes);
     free(selected);

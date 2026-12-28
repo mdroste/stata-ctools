@@ -628,7 +628,7 @@ ST_retcode cfj_group(const char *args)
     }
     const double t2 = ctools_timer_seconds();
     if (!rc)
-        rc = ctools_store_filtered(out, n, nby + 2, fd.obs_map);
+        rc = ctools_store_filtered_rowpar(out, n, nby + 2, fd.obs_map);
     const double t3 = ctools_timer_seconds();
 
     free(str);

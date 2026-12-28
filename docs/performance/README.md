@@ -1,6 +1,7 @@
 # Run timing comparisons
 
-Complete the [test setup](../../tests/README.md#before-you-start) first.
+See the [full speedup table](../benchmarks/readme_profile/results.md) for the published
+times. To reproduce them, complete the [test setup](../../tests/README.md#before-you-start).
 
 ## Run from Stata
 
@@ -32,17 +33,26 @@ speedup over all its cases and sizes (two for `summarize`: with and without
 |---|---|
 | `cimport` | `import` (delimited), `import_excel`, `import_spss`, `import_sas`, `import_sasxport8`, `import_dbase`, `import_parquet` (Stata 19's `import parquet`), `import_pq` (`pq use`) |
 | `cexport` | `export` (delimited), `export_excel`, `export_spss`, `export_sasxport8`, `export_dbase`, `export_pq` (`pq save`) |
+| `csql` | `sql_count` (SQL grouped count against `collapse (count)`) |
 | `csort` | `sort`, `sort_str` |
 | `cmerge` | `merge` (m:1), `merge_11`, `join` (ftools) |
+| `cjoinby` | `joinby` |
 | `cappend` | `append` (the same 20 variables), `append_many` (four files of a quarter of the observations), `append_wide` (50 more variables), `append_str` (two strings widened, eight more) |
 | `creshape` | `reshape_wide`, `reshape_long`, and the same for `greshape` and `fastreshape` |
 | `ccollapse` | `collapse_mean`, `collapse_stats`, `collapse_str`, `collapse_w`, and the same for `gcollapse` and `fcollapse` |
 | `cstatsby` | `statsby` (`regress` by 100 groups), `statsby_sum` (`summarize`), `statsby_many` (`regress` by firm), `statsby_generic` (`ci means`, run in Stata for each group) |
 | `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, and the same for `gegen` |
-| `csummarize` | `summarize` (five variables, one of each numeric storage type) and `summarize_detail` (the same with `detail`); ten and three identical calls |
+| `csummarize` (`csu`, `csum`, `csumm`) | `summarize` (ten calls on five variables, one of each numeric storage type), `summarize_detail` (three calls with `detail`) |
 | `cdistinct` | `distinct`, `gdistinct` |
 | `creplace` | `replace`, `replace_if`, `replace_float`, `replace_int`, `replace_str` (ten identical statements each) |
-| `cgenerate` | `generate`, `generate_if`, `generate_float`, `generate_fn`, `generate_lag`, `generate_str`, `generate_random` (ten statements each) |
+| `cgenerate` (`cgen`) | `generate`, `generate_if`, `generate_float`, `generate_fn`, `generate_lag`, `generate_str`, `generate_random` (ten statements each) |
+| `cencode` | `encode` |
+| `cdecode` | `decode` |
+| `cdestring` | `destring` |
+| `csplit` | `split` |
+| `cinterpolate` | `ipolate`, `cipolate` |
+| `csample` | `sample` |
+| `cbsample` | `bsample` |
 | `ctsfill` | `tsfill`, `tsfill_full`, `tsfill_ts` (one time series) |
 | `crangejoin` | `rangejoin`, `rangejoin_wide` (about five matches per row) |
 | `crangestat` | `rangestat`, `rangestat_stats`, `rangestat_x` (window on a continuous key) |
@@ -54,20 +64,28 @@ speedup over all its cases and sizes (two for `summarize`: with and without
 | `chdfe` | `hdfe`, `hdfe_1fe`, `hdfe_3fe`, `hdfe_many` (six variables) |
 | `cpsmatch` | `psmatch2`, `psmatch2_nn5`, `psmatch2_probit`, `psmatch2_ate` |
 | `cineq` | `ineqdeco`, `ineqdec0` (`cineq, nonpositive`) |
-| `cregress` | `regress`, `regress_robust`, `regress_cluster` (clusters of 200 rows), `regress_fe` (`i.category i.group`, 104 levels), and with `absorb(firm)` `areg` and `areg_cluster` |
+| `cqreg` | `qreg` |
+| `cregress` (`creg`) | `regress`, `regress_robust`, `regress_cluster` (clusters of 200 rows), `regress_fe` (`i.category i.group`, 104 levels), and with `absorb(firm)` `areg` and `areg_cluster` |
 | `clogistic` | `logit`, `logit_robust`, `logit_cluster` (clusters of 200 rows), `logit_fe` (`i.category i.group`, 104 levels) |
 | `cprobit` | `probit`, `probit_cluster` |
+| `cgeonear` | `geonear`, `geodist` |
+| `cfuzzyjoin` | `reclink`, `matchit`, `strgroup` on [smaller datasets](#compare-fuzzy-joins) |
 
-The commands not listed have one comparison for each command they replace, named
-by it: `ipolate` and `cipolate` for `cinterpolate`, `geonear` and `geodist` for
-`cgeonear`, `encode` for `cencode`.
+Short names select the same cases as their full names. For example,
+`do benchmarks/readme_benchmarks.do quick pairs(csu creg)` runs both summary
+statistics cases and all six linear regressions. The table reports each case once.
 
-The commands of every comparison are in the `profile_readme` block of
+Apart from fuzzy joins, the commands of every comparison are in the `profile_readme` block of
 `benchmarks/profiles.do`, which also writes `pairs.csv` (each
 comparison's Stata and ctools command) to the output folder. Stata has no
 Parquet writer and only ctools writes SAS7BDAT, so the input files of the
 import comparisons are written by ctools (Parquet by `pq` when it is
 installed) before timing.
+
+The `sql_count` comparison requires DuckDB (`csql, install`). Both commands
+start from the 20 variables in memory and return one row per firm, sorted by
+firm, with the number of nonmissing `yi` values. The SQL query includes
+`ORDER BY firm`. The profile compares every firm identifier and count after timing.
 
 The fixed-effect comparisons absorb `firm` (one effect), `firm group` (the
 base case, `_cluster`, `_aw` and `_absorb`), `firm group year` (`_3fe`), and
@@ -78,7 +96,8 @@ absorbs one variable only, so it has no absorbed cases.
 
 `binsreg` chooses its number of bins from the data unless told, so its
 comparisons ask for the 20 quantile bins the others use (`nbins(20)`).
-`binsreg`, [`binscatter2`](https://github.com/mdroste/stata-binscatter2) and
+`binsreg`, [`binscatter2`](https://github.com/mdroste/stata-binscatter2),
+[`xhdfe`](https://github.com/reisportela/xhdfe-xfe) and
 [`fereg`](https://github.com/johannes-schmieder/fereg) (which includes
 `feppml`) are not on SSC. `binscatter2` needs `gtools`.
 
@@ -91,7 +110,7 @@ on the whole dataset for each of 5,000 firms per million observations: 1M), or
 because an Excel sheet holds at most 1,048,576 rows (`export_excel`,
 `import_excel`: 1M). The limits are in
 `profiles.do`, `readme_benchmarks.do` and `profile_LIMITS` in
-`benchmarks/bench_profiles.py`. A full run takes well over an hour.
+`benchmarks/bench_profiles.py`. A full run takes several hours.
 
 Each comparison times only the command. Making the test data, reloading it
 before each command and checking each result are not timed but still take
@@ -135,6 +154,11 @@ python3 benchmarks/bench.py summarize-profile temp/timings-full
 
 Open `temp/timings-full/results.md` to read the results.
 
+To update the published table, chart and manifest with one pass in a fresh
+Stata session per size, run `python3 benchmarks/bench.py refresh-profile all --passes 1`.
+This requires every reference package and DuckDB. It includes the comparisons
+omitted from the chart. Run the [fuzzy joins](#compare-fuzzy-joins) separately.
+
 ## Refresh some commands
 
 To time only some comparisons again and update their entries in the published
@@ -142,7 +166,7 @@ results and chart, keeping every other entry as it is, build the plugin and name
 `CTOOLS_STATA_EXECUTABLE` first):
 
 ```sh
-python3 benchmarks/bench.py refresh-profile creghdfe csort distinct
+python3 benchmarks/bench.py refresh-profile creg csummarize csql
 ```
 
 A name is a ctools command (all its charted comparisons), a Stata command (all
@@ -153,6 +177,14 @@ updates `timings.csv`, `results.md`, `manifest.json` and `speedups.svg` in
 after. Add `--dry-run` to see what would run, `--sizes 10000` for a quick test
 that publishes nothing, or `--passes 1` to save time. The fuzzy-join
 comparisons are not covered (see `other_workloads.csv` below).
+
+## Run the single-size speed benchmarks
+
+`python3 benchmarks/bench.py do speed --output temp/speed` runs the 10M-observation
+comparisons in `benchmarks/speed.do` with smaller samples for selected commands.
+It then runs the README cases for additional commands at 1M observations,
+including `csummarize`, `cregress`, `clogistic`, `cprobit` and `csql`.
+The [fuzzy joins](#compare-fuzzy-joins) use separate data.
 
 ## Compare distinct counts
 
@@ -289,7 +321,9 @@ size. Pass a final argument of `1` to time each command once.
 python3 benchmarks/bench.py do cfuzzyjoin_performance --output temp/timings-fuzzy "1000 2000 5000" "50000" 1
 ```
 
-The results are on the [cfuzzyjoin page](../commands/cfuzzyjoin.md#performance).
+The [speedup table](../benchmarks/readme_profile/results.md#fuzzy-joins) uses the
+individual timings in `fuzzy_join` in the manifest. The [cfuzzyjoin page](../commands/cfuzzyjoin.md#performance)
+also reports the larger run without a reference command.
 
 ## Compare fixed-effects regressions
 

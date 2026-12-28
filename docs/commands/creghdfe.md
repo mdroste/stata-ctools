@@ -310,7 +310,7 @@ or time-series terms, `residuals()`, `groupvar()`, saved fixed effects,
 clustered standard errors, and not to `individual()` or `nosample`.
 
 The [README benchmark profile](../benchmarks/readme_profile/results.md) times one
-to five absorbed effects, clusters and weights against `reghdfe`; see
+to five absorbed effects, clusters and weights against `reghdfe`, `fereg` and `xhdfe`. See
 [how it is run](../performance/README.md#run-from-stata).
 
 With two to eight absorbed categorical effects, `creghdfe` solves for the

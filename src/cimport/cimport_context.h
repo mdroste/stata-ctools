@@ -135,6 +135,7 @@ typedef struct CImportContext {
     char delimiter;
     char quote_char;
     bool has_header;
+    size_t first_line, last_line; /* rowrange(): physical file lines, 0 for an open bound */
     size_t pre_range_rows;  /* rows between an explicit header and rowrange(): in native's mean width */
     int header_row;         /* 1-based row number for header (1 = first row, 0 = no header) */
     int skip_rows;          /* Number of rows to skip at start of file */

@@ -52,7 +52,7 @@ typedef struct
     ST_int *collin_x, *collin_z;
     ST_int endo_in_z;
     ST_int K_b;
-    ST_double *b_hat;
+    ST_double *b_hat, *shifts;
     ST_int est_method;
     ST_double kclass_user, fuller_alpha;
     ST_int center, dofminus, maxiter, keep_singletons;
@@ -133,6 +133,7 @@ static void civb_model_free(civ_boot_model *m)
     free(m->collin_x);
     free(m->collin_z);
     free(m->b_hat);
+    free(m->shifts);
     free(m->cluster_ids);
     free(m->obs_of_row);
     free(m->unit_of_row);
@@ -183,55 +184,64 @@ static int civb_unit_key_cmp(const void *a, const void *b)
 static ST_retcode civb_build_frame(civ_boot_model *m, ST_int unit_var, ST_int strata_var)
 {
     const ST_int N = m->N;
-    civb_unit_key *keys = malloc((size_t)N * sizeof(*keys));
     m->unit_of_row = malloc((size_t)N * sizeof(ST_int));
-    if (!keys || !m->unit_of_row)
-    {
-        free(keys);
+    if (!m->unit_of_row)
         return 920;
-    }
-    for (ST_int i = 0; i < N; i++)
+    ST_int U = N, S = 1;
+    if (N > 0 && unit_var <= 0 && strata_var <= 0)
     {
-        double s = 0.0, c = 0.0;
-        ST_retcode rc = 0;
-        if (strata_var > 0)
-            rc = SF_vdata(strata_var, m->obs_of_row[i], &s);
-        if (!rc && unit_var > 0)
-            rc = SF_vdata(unit_var, m->obs_of_row[i], &c);
-        if (rc)
+        m->cluster_mode = 0;
+        m->stratum_start = NULL;
+        hdfe_boot_row_units(m->unit_of_row, N);
+    }
+    else
+    {
+        civb_unit_key *keys = malloc((size_t)N * sizeof(*keys));
+        if (!keys)
+            return 920;
+        for (ST_int i = 0; i < N; i++)
+        {
+            double s = 0.0, c = 0.0;
+            ST_retcode rc = 0;
+            if (strata_var > 0)
+                rc = SF_vdata(strata_var, m->obs_of_row[i], &s);
+            if (!rc && unit_var > 0)
+                rc = SF_vdata(unit_var, m->obs_of_row[i], &c);
+            if (rc)
+            {
+                free(keys);
+                return rc;
+            }
+            keys[i].stratum = s;
+            keys[i].cluster = c;
+            keys[i].row = i;
+        }
+        m->cluster_mode = unit_var > 0;
+        qsort(keys, (size_t)N, sizeof(*keys), civb_unit_key_cmp);
+        U = S = 0;
+        for (ST_int i = 0; i < N; i++)
+        {
+            int new_stratum = i == 0 || keys[i].stratum != keys[i - 1].stratum;
+            int new_unit = !m->cluster_mode || new_stratum || keys[i].cluster != keys[i - 1].cluster;
+            S += new_stratum;
+            U += new_unit;
+            m->unit_of_row[keys[i].row] = U - 1;
+        }
+        m->stratum_start = malloc((size_t)(S + 1) * sizeof(ST_int));
+        if (!m->stratum_start)
         {
             free(keys);
-            return rc;
+            return 920;
         }
-        keys[i].stratum = s;
-        keys[i].cluster = c;
-        keys[i].row = i;
-    }
-    m->cluster_mode = unit_var > 0;
-    qsort(keys, (size_t)N, sizeof(*keys), civb_unit_key_cmp);
-    ST_int U = 0, S = 0;
-    for (ST_int i = 0; i < N; i++)
-    {
-        int new_stratum = i == 0 || keys[i].stratum != keys[i - 1].stratum;
-        int new_unit = !m->cluster_mode || new_stratum || keys[i].cluster != keys[i - 1].cluster;
-        S += new_stratum;
-        U += new_unit;
-        m->unit_of_row[keys[i].row] = U - 1;
-    }
-    m->stratum_start = malloc((size_t)(S + 1) * sizeof(ST_int));
-    if (!m->stratum_start)
-    {
+        S = 0;
+        for (ST_int i = 0; i < N; i++)
+        {
+            if (i == 0 || keys[i].stratum != keys[i - 1].stratum)
+                m->stratum_start[S++] = m->unit_of_row[keys[i].row];
+        }
+        m->stratum_start[S] = U;
         free(keys);
-        return 920;
     }
-    S = 0;
-    for (ST_int i = 0; i < N; i++)
-    {
-        if (i == 0 || keys[i].stratum != keys[i - 1].stratum)
-            m->stratum_start[S++] = m->unit_of_row[keys[i].row];
-    }
-    m->stratum_start[S] = U;
-    free(keys);
     m->fw_rows = m->weights && m->weight_type == 2 && !m->cluster_mode;
     if (m->fw_rows)
     {
@@ -445,6 +455,10 @@ ST_retcode civreghdfe_boot_retain(const civreghdfe_boot_source *src)
     m->partial = src->partial ? civb_copy_ints(src->partial, (size_t)src->K_exog) : NULL;
     m->collin_x = civb_copy_ints(src->collin_x, (size_t)K_coll);
     m->collin_z = civb_copy_ints(src->collin_z, (size_t)src->K_excl);
+    if (src->shifts) {
+        m->shifts = civb_copy_doubles(src->shifts, (size_t)m->ncols);
+        if (!m->shifts) rc = 920;
+    }
     m->b_hat = civb_copy_doubles(src->b_hat, (size_t)src->K_b);
     if (m->s_kind == CIV_OMEGA_CLUSTER && !m->s_units)
         m->cluster_ids = src->cluster_ids ? civb_copy_ints(src->cluster_ids, (size_t)N) : NULL;
@@ -495,6 +509,9 @@ ST_retcode civreghdfe_boot_retain(const civreghdfe_boot_source *src)
 static const ST_double *civb_raw(const civ_boot_model *m, ST_int c)
 {
     const size_t N = (size_t)m->N;
+    /* With translation and no absorbed terms, the centered input is
+     * already in tilde. Use its scale for the same rank test as the fit. */
+    if (m->shifts) return m->tilde + (size_t)c * N;
     if (c < m->Kz)
         return m->Z_excl + (size_t)c * N;
     c -= m->Kz;
@@ -1321,6 +1338,12 @@ static ST_retcode civb_fit_replicate(const void *mv, void *ws, const ST_int *uni
             out->b[Ke + i] = b.coll_x[i] ? 0.0 : b.beta[cx++];
         else
             out->b[i - K_x] = b.coll_x[i] ? 0.0 : b.beta[K_xk + ce++];
+    }
+    if (m->shifts) {
+        /* Each draw must return its own original-coordinate intercept. */
+        out->b[K_total - 1] += m->shifts[Kz];
+        for (ST_int k = 0; k < K_total - 1; k++)
+            out->b[K_total - 1] -= m->shifts[Kz + 1 + k] * out->b[k];
     }
     out->status = HDFE_BOOT_OK;
     if (out->fe && G > 0)

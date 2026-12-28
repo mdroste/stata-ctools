@@ -237,6 +237,13 @@ matrices need a fit line.
 | `e(y#_coefs)` | Fit coefficients of the #th y variable, as in binscatter: x terms from the highest power down, then `_cons`; one row per `by#:rd#` |
 | `e(byvalues)` | With a numeric `by()`, its values (rows `by1`, `by2`, ...), as in binscatter |
 
+`reportreg` fits the centered, scaled polynomial behind the plotted line and
+reports coefficients and standard errors in powers of x. In `e(reportreg_b)`
+each indicator level has a common column across groups and `rd()` intervals.
+A reference level has coefficient zero. An absent level has a missing
+coefficient. Absorbed variables that cannot serve as Stata factor variables
+use ascending ranks from 1 over the estimation sample.
+
 ### Functions
 
 | Result | Description |

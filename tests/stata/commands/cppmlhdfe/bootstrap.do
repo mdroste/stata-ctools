@@ -88,7 +88,8 @@ matrix Va = e(V)
 cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(42) draws(fast) nodots) threads(1)
 matrix Vb = e(V)
 cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(142) draws(fast) nodots)
-if mreldif(Va, Vb) == 0 & mreldif(Va, e(V)) > 0 test_pass "draws(fast): same seed, same e(V), with any thread count"
+capture bsref_seed_check Va Vb e(V)
+if !_rc test_pass "draws(fast): same seed, same e(V), with any thread count"
 else test_fail "draws(fast): same seed, same e(V), with any thread count" "same seed mreldif `=mreldif(Va, Vb)'; another seed `=mreldif(Va, e(V))'"
 
 * e(): what vce(bootstrap) posts; e(b) is the fit's. The summaries estat

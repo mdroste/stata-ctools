@@ -106,8 +106,8 @@ within firms against `ipolate`, and `cubic` against `cipolate`, on its
 anchor selection and intermediate rounding, including missing results from
 duplicate anchors. The default compiled mode continues to use distinct
 anchors. The explicit mode uses `cipolate`'s speed and Stata's default
-numeric type. It retains extended missing outcomes and counts only
-system missing values in `r(N)`. With `by(g)`, `cipolate` evaluates positional conditions such
+numeric type. With `cipolate` 1.0.0 an extended missing outcome may be
+interpolated or become system missing. `r(N)` counts system missing values. With `by(g)`, `cipolate` evaluates positional conditions such
 as `if _n <= 20` or `in 1/15` in the original observation order and restores
 that order after interpolation. An explicit `by g:` prefix retains the usual
 Stata restrictions on `in`.

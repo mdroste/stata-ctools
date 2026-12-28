@@ -1,10 +1,17 @@
 #include "cio_internal.h"
+#include "cimport/cimport_blob.h"
 #include "ctools_cancel.h"
 #include <stdatomic.h>
 
+/* The ado stores strL and binary columns. cio_load stores the others. */
+static int cio_external(const cio_column *c)
+{
+    return c->binary || (c->is_string && c->width > 2045);
+}
+
 const char *cio_storage(cio_dataset *dataset, cio_column *c, char *out, size_t len)
 {
-    if (c->binary || (c->is_string && c->width > 2045))
+    if (cio_external(c))
         return "strL";
     if (c->is_string)
     {
@@ -16,27 +23,24 @@ const char *cio_storage(cio_dataset *dataset, cio_column *c, char *out, size_t l
     if (!strcmp(dataset->kind, "sasxport5"))
         return "double";
     /* As native, non-integers are double, even when float holds them. */
-    int integral = 1;
     double low = 0, high = 0;
     for (size_t i = 0; i < dataset->nobs; i++)
     {
         double x = c->numbers[i];
         if (SF_is_missing(x))
             continue;
-        if (floor(x) != x)
-            integral = 0;
+        if (floor(x) != x || x < -2147483647.0 || x > 2147483620.0)
+            return "double";
         if (x < low)
             low = x;
         if (x > high)
             high = x;
     }
-    if (integral && low >= -127 && high <= 100)
+    if (low >= -127 && high <= 100)
         return "byte";
-    if (integral && low >= -32767 && high <= 32740)
+    if (low >= -32767 && high <= 32740)
         return "int";
-    if (integral && low >= -2147483647.0 && high <= 2147483620.0)
-        return "long";
-    return "double";
+    return "long";
 }
 
 /* Every column's storage type, side by side, the first time one is asked
@@ -66,7 +70,7 @@ int cio_column_info(cio_dataset *dataset, int index)
         cio_storage_all(dataset);
     if ((rc = cio_save_number("__cio_numerictext", c->format_numbers)))
         return rc;
-    if ((rc = cio_save_number("__cio_external", c->binary || (c->is_string && c->width > 2045))))
+    if ((rc = cio_save_number("__cio_external", cio_external(c))))
         return rc;
     if ((rc = cio_save("__cio_excel_column", c->excel_column)))
         return rc;
@@ -111,11 +115,130 @@ int cio_label_info(cio_dataset *dataset, int index)
     return cio_save("__cio_labelset", l->set);
 }
 
-/* Whether cio_load() stores column c (strL and binary columns are stored
- * by the ado) */
-static int cio_load_column(const cio_column *c)
+/* One column of an _cimport_read_blobs block. The destination starts empty.
+ * Sparse columns, particularly shape headers, need only their nonempty rows.
+ * length is scratch and can be compacted in place. */
+static int cio_blob_column(FILE *out, const cio_column *c, size_t start, uint32_t n,
+                           uint32_t *length, uint32_t *rows)
 {
-    return !(c->binary || (c->is_string && c->width > 2045));
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (length[i])
+            rows[m++] = i + 1;
+    uint32_t mode = !m ? 2 : m <= n / 2 ? 4 : 0;
+    if (fwrite(&mode, sizeof(mode), 1, out) != 1)
+        return 693;
+    if (!m)
+        return 0;
+    if (mode == 4)
+    {
+        if (fwrite(&m, sizeof(m), 1, out) != 1 || fwrite(rows, sizeof(*rows), m, out) != m)
+            return 693;
+        for (uint32_t i = 0; i < m; i++)
+            length[i] = length[rows[i] - 1];
+        n = m;
+    }
+    if (fwrite(length, sizeof(*length), n, out) != n)
+        return 693;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if (!length[i])
+            continue;
+        size_t row = start + (mode == 4 ? rows[i] - 1 : i);
+        if (fwrite(c->strings[row], 1, length[i], out) != length[i])
+            return 693;
+    }
+    return 0;
+}
+
+/* Keep only a block of lengths and sparse row numbers. The values themselves
+ * go straight from the scanner's buffers to the file, including binary NULs.
+ * A single oversized row forms a block of its own. */
+static int cio_blob_blocks(FILE *out, const cio_dataset *dataset, const cio_column **cols,
+                           size_t k, size_t stride, uint32_t *length, uint32_t *rows)
+{
+    int rc = cimport_blob_header(out, (uint32_t)k, NULL, 0);
+    const double region[2] = {0, 0};
+    for (size_t start = 0; !rc && start < dataset->nobs;)
+    {
+        if (ctools_cancel_requested())
+            return 1;
+        uint64_t bytes = 0;
+        uint32_t n = 0;
+        while (n < stride && start + n < dataset->nobs)
+        {
+            for (size_t j = 0; j < k; j++)
+            {
+                size_t len = cio_blob_size(cols[j], start + n);
+                if (len > INT_MAX)
+                    return 109;
+                length[j * stride + n] = (uint32_t)len;
+                bytes += len;
+            }
+            if (n && bytes > CIMPORT_BLOB_BLOCK_BYTES)
+                break;
+            n++;
+            if (bytes >= CIMPORT_BLOB_BLOCK_BYTES)
+                break;
+        }
+        if (fwrite(&n, sizeof(n), 1, out) != 1 || fwrite(region, sizeof(region), 1, out) != 1)
+            return 693;
+        for (size_t j = 0; j < k && !rc; j++)
+            rc = cio_blob_column(out, cols[j], start, n, length + j * stride, rows);
+        start += n;
+    }
+    return rc;
+}
+
+/* A failed temporary file or scratch allocation leaves the cache intact for
+ * the per-cell transfer. Break and data errors must reach the caller. */
+int cio_blob_file(const cio_dataset *dataset)
+{
+    size_t k = 0;
+    for (int j = 0; j < dataset->nvar; j++)
+        k += cio_external(&dataset->cols[j]);
+    if (!k || !dataset->nobs)
+        return 198;
+    char path[4096];
+    if (cio_local_text("__cio_blobpath", path, sizeof(path)) || !*path ||
+        strlen(path) == sizeof(path) - 1)
+        return cio_local_number("__cio_batched", 0);
+
+    /* Limit the length matrix to 1 MiB even for wide datasets. */
+    size_t stride = (1u << 20) / sizeof(uint32_t) / k;
+    if (stride < 1)
+        stride = 1;
+    if (stride > CIMPORT_BLOB_BLOCK_ROWS)
+        stride = CIMPORT_BLOB_BLOCK_ROWS;
+    if (stride > dataset->nobs)
+        stride = dataset->nobs;
+    const cio_column **cols = cio_realloc(NULL, k, sizeof(*cols));
+    uint32_t *length = cio_realloc(NULL, k * stride, sizeof(*length));
+    uint32_t *rows = cio_realloc(NULL, stride, sizeof(*rows));
+    int rc = 909;
+    if (cols && length && rows)
+    {
+        size_t col = 0;
+        for (int j = 0; j < dataset->nvar; j++)
+            if (cio_external(&dataset->cols[j]))
+                cols[col++] = &dataset->cols[j];
+        FILE *out = cimport_open_temporary(path);
+        if (out)
+        {
+            setvbuf(out, NULL, _IOFBF, 1u << 20);
+            rc = cio_blob_blocks(out, dataset, cols, k, stride, length, rows);
+            if (fclose(out) && !rc)
+                rc = 693;
+            if (rc)
+                ctools_remove(path);
+        }
+    }
+    free(rows);
+    free(length);
+    free(cols);
+    if (rc && rc != 909 && rc != 693)
+        return rc;
+    return cio_local_number("__cio_batched", !rc);
 }
 
 /* Rows per unit of the parallel store. A unit stores its rows of every
@@ -130,7 +253,7 @@ int cio_load(cio_dataset *dataset)
     for (int j = 0; j < dataset->nvar; j++)
     {
         const cio_column *c = &dataset->cols[j];
-        if (cio_load_column(c) &&
+        if (!cio_external(c) &&
             (!!SF_var_is_string(j + 1) != c->is_string || SF_var_is_strl(j + 1)))
             return 109;
     }
@@ -149,12 +272,19 @@ int cio_load(cio_dataset *dataset)
             for (int j = 0; j < dataset->nvar; j++)
             {
                 const cio_column *c = &dataset->cols[j];
-                if (!cio_load_column(c))
+                if (cio_external(c))
                     continue;
                 int rc = 0;
                 if (c->is_string)
+                {
                     for (size_t i = i0; i < i1 && !rc; i++)
+                    {
+                        /* Deferred Excel slots are already empty after set obs. */
+                        if (!c->strings[i] && dataset->defer_excel_text)
+                            continue;
                         rc = SF_sstore(j + 1, (int)i + 1, c->strings[i] ? c->strings[i] : "");
+                    }
+                }
                 else
                     for (size_t i = i0; i < i1 && !rc; i++)
                         rc = (_stata_)->safestore(j + 1, (int)i + 1, c->numbers[i]);

@@ -70,9 +70,14 @@ capture noisily {
     cppmlhdfe y x z separated, absorb(g h) separation(relu) ///
         tagsep(is_separated) zvarname(certificate) relu_accelerate(1) tol(1e-12)
     assert is_separated==separated
+    assert !missing(certificate)
     assert abs(certificate)<1e-10 if y>0
     assert certificate>0 if separated
     assert certificate>=0 if y==0
+    tempvar broken
+    quietly gen double `broken' = certificate if !separated
+    capture assert !missing(`broken')
+    assert _rc == 9
 }
 if _rc test_fail "native ReLU tags and certificate" "r(`=_rc')"
 else test_pass "native ReLU tags and certificate"

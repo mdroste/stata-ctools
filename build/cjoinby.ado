@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated joinby: all pairwise combinations within groups (ctools)
 *! original: Stata's joinby (joinby.ado 2.1.0, December 22, 2022)
 *! original: see help cjoinby for details
@@ -384,7 +384,8 @@ void _cjoinby_undo_record(string rowvector vars)
 {
     transmorphic A
     string matrix V, C
-    string colvector names
+    string colvector names, text
+    real colvector values
     real scalar j, i
     pointer() scalar p
 
@@ -404,6 +405,14 @@ void _cjoinby_undo_record(string rowvector vars)
     A = asarray_create()
     asarray(A, "vars", V)
     asarray(A, "chars", C)
+    /* A prior join's label may be replaced before the join commits. */
+    if (st_vlexists("__MERGE")) {
+        if (st_vlmap("__MERGE", 9999) == "signature") {
+            st_vlload("__MERGE", values, text)
+            asarray(A, "merge_values", values)
+            asarray(A, "merge_text", text)
+        }
+    }
     rmexternal("__cjoinby_undo")
     p = crexternal("__cjoinby_undo")
     *p = A
@@ -424,6 +433,10 @@ void _cjoinby_undo_restore()
     A = *p
     V = asarray(A, "vars")
     C = asarray(A, "chars")
+    if (asarray_contains(A, "merge_values")) {
+        if (st_vlexists("__MERGE")) st_vldrop("__MERGE")
+        st_vlmodify("__MERGE", asarray(A, "merge_values"), asarray(A, "merge_text"))
+    }
     for (j = 1; j <= rows(V); j++) {
         if (_st_varindex(V[j, 1]) >= .) continue
         if (st_vartype(V[j, 1]) != V[j, 2]) {
@@ -536,6 +549,18 @@ end
 
 program define cjoinby, rclass
     version 14.1
+    _ctools_protect cjoinby
+    nobreak {
+        capture noisily break version `=_caller()': _cjoinby_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    return add
+    exit `__ct_rc'
+end
+
+program define _cjoinby_run, rclass
+    version 14.1
     syntax [varlist(default=none)] using/ [, UNMatched(string) noLabel UPDATE REPLACE ///
         _merge(string) Verbose THReads(integer 0) SNAPshot FAST COMPAT(string)]
     if "`compat'" != "" {
@@ -550,14 +575,15 @@ program define cjoinby, rclass
         di as error "options snapshot and fast may not be combined"
         exit 198
     }
-    * A failed or interrupted join leaves the master as it was without a
-    * snapshot of the dataset (Stata 16 or later): the using data are read in
+    * On Stata 16 or later the default is to undo each change after a
+    * failed or interrupted join. The using data are read in
     * a frame of their own; the master only gains variables, value labels,
     * notes and characteristics and observations at the end; _cjoinby_impl
     * records what else it changes (storage types, labels and
     * characteristics of the key and shared variables); and the plugin keeps
     * the master observations it moves, writing them back after a failure.
-    * Option snapshot preserves the whole dataset instead (on disk above
+    * A final sort or destructive strL rewrite also needs a preserve
+    * around the commit. Option snapshot preserves the whole dataset (on disk above
     * c(max_preservemem)), as does every join before Stata 16, where the
     * using data can only be read in place of the master. Option fast keeps
     * no copy and undoes nothing.
@@ -1073,10 +1099,21 @@ program define _cjoinby_impl, rclass
     if "$CTOOLS_cjoinby_fault" == "strl" exit 1
 
     * =========================================================================
-    * The result stands from here on
+    * Resolve labels while all original rows and strL columns are still
+    * available to rollback. A label can contain arbitrary user text.
     * =========================================================================
+    if `nout' > 0 {
+        if "$CTOOLS_cjoinby_fault" == "label" error 1
+        _cjoinby_mergelabel "`mergevar'" "`update'"
+        if "$CTOOLS_cjoinby_fault" == "labeled" error 1
+    }
     nobreak {
-        global CTOOLS_cjoinby_done 1
+        * A final sort can move unstaged rows. Dropping a strL column or
+        * truncating its tail would also remove the only copy of its data.
+        * Guard these cases until the replacement columns and order stand.
+        local guard = `undo' & (`needsort' | ("`mstrl'" != "" & ///
+            (_N > `nout' | ("`mcopy'" != "" & `nout' > 0))))
+        if `guard' preserve
         if _N > `nout' {
             if `nout' == 0 quietly drop in 1/l
             else quietly drop in `=`nout' + 1'/l
@@ -1112,13 +1149,17 @@ program define _cjoinby_impl, rclass
         if "`mcopy'" != "" & `nout' > 0 order `mastervars' `mergevar' `newvars'
 
         if `nout' == 0 di as text "(joinby on `keys' is empty)"
-        else _cjoinby_mergelabel "`mergevar'" "`update'"
 
         * A sort of data already in order only sets the marker again
         * (recast and the strL copies drop it).
         if "`sortedby'" != "" & `nout' > 0 {
             if `needsort' | "`: sortedby'" != "`sortedby'" sort `sortedby', stable
         }
+        if `guard' {
+            if "$CTOOLS_cjoinby_fault" == "finalize" error 1
+            restore, not
+        }
+        global CTOOLS_cjoinby_done 1
         * joinby marks the data changed; plugin stores do not
         mata: st_updata(1)
         * As after joinby, the result has no file name: save without one would
@@ -1211,8 +1252,8 @@ program define _cjoinby_mergelabel
     args mergevar update
     capture label list __MERGE
     if !_rc {
-        local signature : label __MERGE 9999
-        if "`signature'" == "signature" label drop __MERGE
+        mata: st_local("ours", strofreal(st_vlmap("__MERGE", 9999) == "signature"))
+        if `ours' label drop __MERGE
         else {
             if "`mergevar'" != "" di as text "value label __MERGE for `mergevar' already exists"
             exit
@@ -1337,7 +1378,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1395,12 +1436,90 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
+end
+
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
 * 
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -1410,23 +1529,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 
@@ -1638,29 +1762,48 @@ program define _ctools_undo_rollback
         * The observations are back in their order: a stable sort only sets
         * the marker again
         if "`sortedby'" != "" sort `sortedby', stable
-        else _ctools_undo_unsort
+        else _ctools_unsort
     }
     mata: st_updata(${`p'changed})
     macro drop `p'*
 end
 
-* Drop the sort marker without moving data: change one value of the first sort
-* variable with replace, which Stata notices, then put it back through Mata.
-program define _ctools_undo_unsort
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
     local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
+    if "`marked'" == "" exit
+    local changed = c(changed)
     local v : word 1 of `marked'
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_undo_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_undo_hold)
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
     }
-    else {
-        mata: __ctools_undo_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_undo_hold)
-    }
-    mata: mata drop __ctools_undo_hold
 end
 * ctools-helpers:end

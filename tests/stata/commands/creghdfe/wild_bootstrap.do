@@ -14,7 +14,7 @@ noi di as text "Running creghdfe wildbootstrap() checks..."
 * The data: 60 women of nlswork, no singleton panels
 capture program drop _wb_data
 program define _wb_data
-    webuse nlswork, clear
+    ctools_fixture nlswork, clear
     keep if inrange(idcode, 1, 60) & !missing(ln_wage, tenure, ttl_exp, year)
     bysort idcode: keep if _N >= 2
     sort idcode year

@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! ctools: the weighted base levels of ib(freq). terms
 * _ctools_fvfreq <varlist> [weight], touse(): regress, areg and qreg take the
 * most frequent level by the sum of the weights as the base of ib(freq).f;

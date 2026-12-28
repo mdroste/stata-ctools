@@ -87,6 +87,22 @@ quietly cqreg y x if x > r(mean), vce(robust, hsheather)
 if e(N) == `n_value' & mreldif(e(b), b_value) == 0 test_pass "if reads the caller's r()"
 else test_fail "if reads the caller's r()" "e(N) `=e(N)' against `n_value'"
 
+capture noisily {
+    quietly cqreg y x [pw=cond(x<scalar(xmean),1,3)], vce(robust, hsheather)
+    matrix b_value = e(b)
+    matrix V_value = e(V)
+    local total = e(sum_w)
+    gen byte sample = e(sample)
+    quietly summarize x
+    quietly cqreg y x [pw=cond(x<r(mean),1,3)], vce(robust, hsheather)
+    assert e(sum_w) == `total' & `total' > _N & `total' < .
+    assert sample == e(sample)
+    assert mreldif(e(b),b_value) == 0 & mreldif(e(V),V_value) == 0
+    assert strpos("`e(wexp)'", "r(mean)")
+}
+if _rc test_fail "cqreg weight reads the caller's r()" "r(`=_rc')"
+else test_pass "cqreg weight reads the caller's r()"
+
 * a fit after a fit: the new results, all of them
 quietly regress y x
 quietly cqreg y x

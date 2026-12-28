@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cegen##syntax"}{...}
 {viewerjumpto "Description" "cegen##description"}{...}
 {viewerjumpto "Functions" "cegen##functions"}{...}
@@ -114,7 +114,8 @@ group (additions in ctools){p_end}
 
 {pstd}
 {opt autotype} stores the result in the smallest numeric type that holds it
-exactly, which can be {cmd:float}; {cmd:egen} then uses {cmd:double}.
+exactly. This can be {cmd:float} where {cmd:egen} uses {cmd:double}.
+An entirely missing result uses {cmd:byte}.
 
 {pstd}
 These give each observation its own value:

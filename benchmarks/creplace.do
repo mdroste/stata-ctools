@@ -3,6 +3,7 @@
 * Timings include ado dispatch, selection, computation and writes. Resets,
 * setup and exact comparisons are outside the timed region. AB/BA alternates.
 * Both commands write the same physical column with identical row layout.
+* Request lag, sum and sum_if in cases to time subscripts and running sums.
 args output sizes reps workers builddir cases
 if `"`output'"' == "" local output "temp/creplace/timings.csv"
 if `"`sizes'"' == "" local sizes "1000 100000 500000 1000000 5000000 10000000"
@@ -40,6 +41,9 @@ foreach n of local sizes {
         if "`case'" == "constant" local expression "42"
         if "`case'" == "copy" local expression "y"
         if "`case'" == "self" local expression "@ + y / 2"
+        if "`case'" == "lag" local expression "y - y[_n-1]"
+        if inlist("`case'", "sum", "sum_if") local expression "sum(y)"
+        if "`case'" == "sum_if" local qualifier "if flag"
         if "`case'" == "arithmetic_if" local qualifier "if flag == 1"
         if "`case'" == "sparse_if" local qualifier "if y < 100"
         if "`case'" == "general_if" local qualifier "if mod(_n, 7) == 0"

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cineq##syntax"}{...}
 {viewerjumpto "Description" "cineq##description"}{...}
 {viewerjumpto "Options" "cineq##options"}{...}
@@ -503,7 +503,9 @@ by(), with {opt bygroup()}: decomposition terms (and {cmd:r(overlap_gini)}){p_en
 statistic in subgroup {it:k}, and {cmd:r(mean_}{it:k}{cmd:)},
 {cmd:r(lgmean_}{it:k}{cmd:)}, {cmd:r(theta_}{it:k}{cmd:)},
 {cmd:r(lambda_}{it:k}{cmd:)}, {cmd:r(v_}{it:k}{cmd:)},
-{cmd:r(sumw_}{it:k}{cmd:)}, {cmd:r(N_}{it:k}{cmd:)}{p_end}
+{cmd:r(sumw_}{it:k}{cmd:)}, {cmd:r(N_}{it:k}{cmd:)}. If a name also identifies
+a pooled statistic the subgroup uses the prefix {cmd:sg_}, for example
+{cmd:r(sg_p99_9)}. Scalar names over 32 characters are omitted.{p_end}
 {synopt:{cmd:r(se_}{it:stat}{cmd:)}}without by(), with {opt reps()}: bootstrap
 standard errors of the displayed statistics (a result whose name would be
 longer than 32 characters is only in the matrices){p_end}

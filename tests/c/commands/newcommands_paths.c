@@ -1,4 +1,8 @@
 #include "../support/newcommands_mock.h"
+stata_retcode ctools_store_filtered_rowpar(double *x, size_t n, int col, perm_idx_t *map)
+{
+    return ctools_store_filtered(x, n, col, map);
+}
 #include "ctools_order.c"
 #include "cinterpolate/cinterpolate_impl.c"
 #define state split_state
@@ -25,12 +29,27 @@ static void interpolation_thread_precision(void)
     host=(original & ~0x0300) | 0x0200;
     __asm__ volatile ("fldcw %0" : : "m" (host) : "memory");
 #ifdef _OPENMP
-    unsigned short worker_before[4],worker_after[4];
+    unsigned short worker_before[4]={0},worker_after[4]={0};
 #pragma omp parallel num_threads(4)
     {
         int id=omp_get_thread_num();
         unsigned short cw=id?original:host;
         __asm__ volatile ("fldcw %0" : : "m" (cw) : "memory");
+        /* Test each worker in the same region. LLVM OpenMP can replace
+           its x87 control word with the leader's at the next fork. */
+        unsigned short during,restored;
+        unsigned short saved=interpolation_precision_begin();
+        __asm__ volatile ("fnstcw %0" : "=m" (during));
+        assert(saved==cw && during==(cw|0x0300));
+        interpolation_precision_end(saved);
+        __asm__ volatile ("fnstcw %0" : "=m" (restored));
+        assert(restored==cw);
+    }
+    /* Record what the runtime actually supplies on entry to a new team
+       as the baseline for the full parallel interpolation calls below. */
+#pragma omp parallel num_threads(4)
+    {
+        int id=omp_get_thread_num();
         __asm__ volatile ("fnstcw %0" : "=m" (worker_before[id]));
     }
 #endif
@@ -243,8 +262,11 @@ static int join_case(int rows,int by,int string,int allocation,int publication,i
         }
     }
     assert(out==expected);
+    /* When the output grows the master columns are also rewritten. */
+    assert((size_t)stores==expected*(3+(expected==(size_t)rows?0:nm)));
 #ifdef _OPENMP
-    if(threads>1&&expected>10000)assert(worker_store);
+    /* A dynamic schedule may let one thread take all the tiles. */
+    if(threads>1&&expected>10000)assert(team_stores>0&&team_stores==stores);
 #endif
 done:
     last_allocations=allocations;last_stores=stores;

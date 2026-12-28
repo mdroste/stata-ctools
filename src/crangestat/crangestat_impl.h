@@ -14,6 +14,8 @@
 
     Usage from Stata (via plugin call):
         plugin call ctools_plugin ..., "crangestat <args>"
+        skipif is for unqualified plugin calls with a missing interval
+        key on every excluded row.
 
     Statistics supported:
         count     - number of non-missing observations

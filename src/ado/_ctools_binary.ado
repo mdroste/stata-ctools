@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! ctools: the shared implementation of clogistic and cprobit
 * _ctools_binary <logit|probit> <caller version> <by marker|.> <arguments>
 *
@@ -49,6 +49,7 @@ program define _ctools_binary, eclass
     * set by _cbinary_fit), no placeholders or partial results in e(). Break
     * is recognized only inside _cbinary_fit.
     local __cbinary_posting
+    _ctools_protect cbinary
     nobreak {
         capture noisily break _cbinary_fit `0'
         local rc = _rc
@@ -57,8 +58,9 @@ program define _ctools_binary, eclass
             local cmd = cond("`: word 1 of `0''" == "logit", "clogistic", "cprobit")
             capture plugin call ctools_plugin, "`cmd' fitdrop"
             capture _ctools_cleanup cbinary
-            exit `rc'
         }
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+        if `rc' exit `rc'
     }
 end
 
@@ -114,25 +116,23 @@ program define _cbinary_fit, eclass
         }
     }
 
-    * An if or a weight that names stored results (r(), s(), e(), _b[], _se[],
-    * [eq]name) is evaluated here, once: the helpers below replace r() and
-    * s(), and the overlapped fit replaces e() before Stata's command may have
-    * to run instead (syntax too evaluates an if again). From here on the
-    * arguments name the variables that hold the values; if_typed and
-    * exp_typed keep the text for e(cmdline) and e(wexp).
-    local stored "(^|[^A-Za-z0-9_])([rse]\(|_(b|se|coef|r_[a-z]+) *\[)|\] *[A-Za-z_\[]"
+    * Mark the qualifier once before any helper or fallback can draw a
+    * new sample or replace the caller's stored results. Keep the typed
+    * expressions for e(cmdline) and e(wexp).
     local if_typed
     local exp_typed
     if `"`if'"' != "" {
-        if ustrregexm(`"`if'"', "`stored'") {
-            tempvar ifmark
-            mark `ifmark' `if' `in'
-            local if_typed : copy local if
-            local if "if `ifmark'"
-        }
+        tempvar ifmark
+        mark `ifmark' `if' `in'
+        local if_typed : copy local if
+        local if "if `ifmark'"
     }
     if "`weight'" != "" {
-        if ustrregexm(`"`exp'"', "`stored'") {
+        * marksample, the native fit and any Stata fallback must all
+        * use the very same draws for expression weights.
+        local wexpr = strtrim(substr(strtrim(`"`macval(exp)'"'), 2, .))
+        capture confirm numeric variable `wexpr', exact
+        if _rc | `: word count `wexpr'' != 1 {
             tempvar wtvar
             quietly generate double `wtvar' `exp'
             local exp_typed : copy local exp
@@ -267,7 +267,17 @@ program define _cbinary_fit, eclass
             }
         }
     }
-    if `screen' marksample touse, novarlist
+    * Without qualifiers, let the loader initialize the marker while screening.
+    local fill_now = !_by() & `screen' == 1 & "`bymark'" == "." & `"`macval(if)'`in'`weight'"' == ""
+    if `fill_now' {
+        tempvar touse
+        quietly mata: (void)st_addvar("byte", st_local("touse"), 1)
+    }
+    else if !_by() & `screen' == 1 & "`bymark'" == "." & "`weight'" == "" & `"`macval(if)'"' != "" {
+        tempvar touse
+        _ctools_mark_loaded `touse' `macval(if)' `in'
+    }
+    else if `screen' marksample touse, novarlist
     else {
         marksample touse
         if "`offset'" != "" markout `touse' `offset'
@@ -397,7 +407,7 @@ program define _cbinary_fit, eclass
         scalar __cbinary_offset = ("`offset'" != "")
         scalar __cbinary_cluster = (`vcecode' == 3)
         scalar __cbinary_asis = ("`asis'" != "" | `rmcoll')
-        scalar __cbinary_screen = (`screen' > 0)
+        scalar __cbinary_screen = (`screen' > 0) + `fill_now'
         scalar __cbinary_levelcheck = (`screen' == 3)
         scalar __cbinary_verbose = ("`verbose'" != "")
         scalar __cbinary_iterate = `iterate'

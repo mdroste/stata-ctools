@@ -71,5 +71,31 @@ capture noisily {
 }
 if _rc test_fail "cpsmatch treatment coded 0/2: no match, missing ATT and control weights" "r(`=_rc')"
 else test_pass "cpsmatch treatment coded 0/2: no match, missing ATT and control weights"
+* Without ai(), neither an exact name nor a unique abbreviation is an
+* output. Exercise both on a sample with observations off support.
+clear
+input t x y z
+0 0 4 5
+0 5 2 5
+0 2 1 4
+1 0 2 1
+1 5 1 2
+1 9 3 5
+end
+gen _self_yesterday = _n
+gen _self_z = 100 + _n
+foreach abbrev in on off {
+    preserve
+    set varabbrev `abbrev'
+    capture noisily {
+        cpsmatch t, mahalanobis(x) outcome(y z) caliper(.0001)
+        assert _support[6] == 0 & missing(_y[6]) & missing(_z[6])
+        assert _self_yesterday == _n & _self_z == 100 + _n
+    }
+    if _rc test_fail "cpsmatch protects unrelated _self_ variables (varabbrev `abbrev')" "r(`=_rc')"
+    else test_pass "cpsmatch protects unrelated _self_ variables (varabbrev `abbrev')"
+    restore
+}
+set varabbrev on
 print_summary "cpsmatch_collisions_and_coding"
     global CTOOLS_TEST_COMPLETE "checks"

@@ -291,24 +291,61 @@ _csql_ok "csql [generate] a value label named like another in memory is renamed;
 * nothing changes when the store is refused
 sysuse auto, clear
 sort price
+tempfile before_store
+save "`before_store'"
 _csql_sig sort
 local before `"$CSQL_SIG"'
+capture program drop _csql_original
+program define _csql_original
+    args original signature
+    _csql_sig sort
+    assert `"`signature'"' == `"$CSQL_SIG"'
+    cf _all using "`original'"
+    mata: st_vlload("origin", __csql_codes=., __csql_text="")
+    mata: assert(__csql_codes==(0\1) & __csql_text==("Domestic"\"Foreign"))
+end
+* A mutation of a cell or of one label must fail the same check.
+foreach mutation in cell mapping {
+    preserve
+    if "`mutation'" == "cell" replace mpg = 77 in 1
+    else label define origin 1 "changed", modify
+    capture _csql_original "`before_store'" `"`before'"'
+    local detected = _rc != 0
+    restore
+    _csql_ok "detect a changed `mutation' in the store reference" `=!`detected''
+}
 capture csql, query("SELECT _n, 1 AS price FROM stata_n") generate
 local r1 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 1 preserves every observation and label" `=_rc'
 capture csql, query("SELECT 1 AS z") generate
 local r2 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 2 preserves every observation and label" `=_rc'
 capture csql, query("SELECT 1 AS _n, 2 AS z UNION ALL SELECT 1, 3") generate
 local r3 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 3 preserves every observation and label" `=_rc'
 capture csql, query("SELECT _n, make AS price FROM stata_n") replace
 local r4 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 4 preserves every observation and label" `=_rc'
 capture csql, query("SELECT 100 AS _n, 2 AS z") generate
 local r5 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 5 preserves every observation and label" `=_rc'
 capture csql, query("SELECT NULL::INTEGER AS _n, 2 AS z") generate
 local r6 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 6 preserves every observation and label" `=_rc'
 capture csql, query("SELECT _n, 1 AS z FROM stata_n") generate clear
 local r7 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 7 preserves every observation and label" `=_rc'
 capture csql, query("CREATE TEMP TABLE nothing AS SELECT 1") generate
 local r8 = _rc
+capture noisily _csql_original "`before_store'" `"`before'"'
+_csql_ok "store refusal 8 preserves every observation and label" `=_rc'
 _csql_sig sort
 _csql_ok "csql [generate] [replace] refusals leave the data in memory unchanged" ///
     `=!(`r1' == 110 & `r2' == 198 & `r3' == 459 & `r4' == 109 & `r5' == 459 & `r6' == 459 & `r7' == 198 & `r8' == 198 & `"`before'"' == `"$CSQL_SIG"')' ///

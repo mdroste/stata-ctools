@@ -186,7 +186,8 @@ Memory: a copy of the using data and of the master observations whose position
 changes, at 8 bytes per numeric variable and width + 1 bytes per string
 variable, plus 8 bytes per master observation. With `fast`, the copy of the
 master observations is freed right after the join instead of being kept for a
-rollback.
+rollback. The default also uses `preserve` during the final step if sorting
+can move additional rows or the join replaces or truncates `strL` columns.
 
 The [README benchmark profile](../benchmarks/readme_profile/results.md) joins its 20-variable data with a
 small using file; see

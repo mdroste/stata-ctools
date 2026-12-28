@@ -16,6 +16,20 @@
 * decides which row of a repeated draw carries its count. Every observation
 * is in the sample; strata and cluster variables may not be missing.
 
+* Same seed twice and a different seed. Reject missing cells before
+* comparing distances because Stata orders missing above every number.
+capture program drop bsref_seed_check
+program define bsref_seed_check
+    args a b c
+    foreach m in `a' `b' `c' {
+        assert rowsof(`m') == rowsof(`a') & colsof(`m') == rowsof(`a')
+        mata: assert(!missing(st_matrix("`m'")))
+    }
+    assert mreldif(`a',`b') == 0
+    local delta = mreldif(`a',`c')
+    assert 0 < `delta' & `delta' < .
+end
+
 * bsref_boottest, coef(name) [value(#) opts(string)]: boottest's p-value
 * for H0: coef = value after the current estimates, in r(p) and its
 * replications in r(reps); both missing when boottest fails.

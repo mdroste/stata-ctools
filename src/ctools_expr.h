@@ -119,7 +119,7 @@ enum
     CE_LN1M,
     CE_EXPM1,
     CE_INVCLOGLOG,
-    CE_LAG,  /* a: variable, b: index node */
+    CE_LAG,  /* a: variable, b: index node, d: earlier CE_VAR node or -1 */
     CE_SUM,  /* a: argument node, value: slot of the running-sum buffer */
     CE_RAND, /* a, b: arguments (d of them), c: CTOOLS_SRNG_* kind, value: slot
                 of the draw buffer */

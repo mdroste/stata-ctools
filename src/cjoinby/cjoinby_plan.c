@@ -293,9 +293,9 @@ int cj_plan_build(cj_plan *p, const cj_index *ix, const stata_data *mkeys, size_
     const int keep_using = (unmatched & CJ_KEEP_USING) != 0;
     int rc = 0;
 
-    unsigned char *matched = (unsigned char *)calloc(ng ? ng : 1, 1);
+    unsigned char *matched = keep_using ? (unsigned char *)calloc(ng ? ng : 1, 1) : NULL;
     p->gid = (uint32_t *)ctools_safe_malloc2(nm ? nm : 1, sizeof(uint32_t));
-    if (!matched || !p->gid)
+    if ((keep_using && !matched) || !p->gid)
     {
         free(matched);
         cj_plan_free(p);
@@ -365,15 +365,18 @@ int cj_plan_build(cj_plan *p, const cj_index *ix, const stata_data *mkeys, size_
         uint64_t n_using = 0, lone = 0;
         for (size_t t = 0; t < nt; t++)
             n_using += cj_group_count(ix, tail[t]);
-        int threads = cj_plan_threads(p->ndrv);
-        (void)threads;
-        const uint32_t *gid = p->gid;
-        const size_t ndrv = p->ndrv;
+        if (keep_master)
+        {
+            int threads = cj_plan_threads(p->ndrv);
+            (void)threads;
+            const uint32_t *gid = p->gid;
+            const size_t ndrv = p->ndrv;
 #pragma omp parallel for schedule(static) reduction(+ : lone) num_threads(threads) if (threads > 1)
-        for (size_t d = 0; d < ndrv; d++)
-            lone += gid[d] == CJ_NONE;
+            for (size_t d = 0; d < ndrv; d++)
+                lone += gid[d] == CJ_NONE;
+        }
         p->n_using = (size_t)n_using;
-        p->n_master = keep_master ? (size_t)lone : 0;
+        p->n_master = (size_t)lone;
         p->n_both = p->nout - p->n_using - p->n_master;
     }
     free(tail);

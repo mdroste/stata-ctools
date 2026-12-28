@@ -251,9 +251,13 @@ static int cc_apply_sample(stata_data *data, const cc_config *config, int thread
     size_t n = data->nobs;
     const double missval = SV_missval;
     const int weighted = config->wtype != CC_W_NONE;
-    int scan_cw = config->cw, string_source = 0;
-    for (size_t s = 0; s < config->nsources; s++)
-        string_source |= data->vars[config->nby + s].type != STATA_TYPE_DOUBLE;
+    int scan_cw = 0, string_source = 0;
+    for (size_t s = 0; config->cw && s < config->nsources; s++)
+    {
+        const stata_variable *v = &data->vars[config->nby + s];
+        string_source |= v->type != STATA_TYPE_DOUBLE;
+        scan_cw |= v->missing_state != CTOOLS_MISSING_NONE || v->type != STATA_TYPE_DOUBLE;
+    }
     if (!weighted && !scan_cw)
         return 0;
     if (!weighted && string_source)
@@ -306,7 +310,10 @@ static int cc_apply_sample(stata_data *data, const cc_config *config, int thread
     {
         for (size_t s = 0; s < config->nsources; s++)
         {
-            const double *x = data->vars[config->nby + s].data.dbl;
+            const stata_variable *v = &data->vars[config->nby + s];
+            if (v->missing_state == CTOOLS_MISSING_NONE)
+                continue;
+            const double *x = v->data.dbl;
             #pragma omp parallel for schedule(static) num_threads(team) if (team > 1) \
                 reduction(|: dropped)
             for (size_t i = 0; i < n; i++)

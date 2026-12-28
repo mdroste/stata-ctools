@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "civreghdfe##syntax"}{...}
 {viewerjumpto "Description" "civreghdfe##description"}{...}
 {viewerjumpto "Options" "civreghdfe##options"}{...}
@@ -289,8 +289,9 @@ interactions.
 As in {cmd:reghdfe}, {it:newvar}{cmd:=}{it:absvar} saves the estimated effect
 of that term in {it:newvar} (a slope in {it:newvar}{cmd:Slope}{it:#}), and
 suboption {opt savefe} saves every effect, storing those not named in
-{cmd:__hdfe}{it:#}{cmd:__}. The names must be new, and {cmd:__hdfe}{it:#}{cmd:__} must
-not exist even for an effect you name; {cmd:e(savefe)} lists the variables. To recover the effects, the command subtracts the structural
+{cmd:__hdfe}{it:#}{cmd:__}. The names must be new and distinct from all
+other outputs. Saving effects or mobility groups requires at least one
+absorbed intercept. {cmd:e(savefe)} lists the variables. To recover the effects, the command subtracts the structural
 residual and the fitted contribution of all observed regressors from y.
 It recovers the coefficients of controls in {opt partial()} for this step.
 The saved effects match those from a fit that keeps

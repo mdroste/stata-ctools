@@ -1,8 +1,20 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's encode (built in)
 *! original: see help cencode for details
 
 program define cencode, rclass
+    version 14.1
+    _ctools_protect cencode
+    nobreak {
+        capture noisily break version `=_caller()': _cencode_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    return add
+    exit `__ct_rc'
+end
+
+program define _cencode_run, rclass
     version 14.1
     * Outputs are built under temporary names and committed only after every
     * variable is encoded, so a failure leaves the variables untouched. Value
@@ -27,7 +39,7 @@ program define cencode, rclass
         return add
         exit `__backup_rc'
     }
-    capture noisily _cencode_impl `0'
+    capture noisily _cencode_impl `macval(0)'
     local rc = _rc
     if `rc' {
         capture plugin call ctools_plugin, "cencode clear"
@@ -57,7 +69,7 @@ program define _cencode_impl, rclass
         syntax varname(string) [if] [in], Generate(name) [Label(name) NOExtend Verbose THReads(integer 0)]
         if !inrange(`threads', 0, 256) error 198
         if "`label'" != "" local label label(`label')
-        encode `varlist' `if' `in', generate(`generate') `label' `noextend'
+        encode `varlist' `macval(if)' `in', generate(`generate') `label' `noextend'
         capture noisily _cencode_large_count `generate'
         if _rc {
             local rc = _rc
@@ -75,7 +87,7 @@ program define _cencode_impl, rclass
         exit 198
     }
     local n_vars : word count `varlist'
-    unab original_order : _all
+    if "`replace'" != "" unab original_order : _all
     local __stateif = 0
     if strpos(`"`macval(if)'"', "c(") & _N > 0 {
         * Freeze dataset constants once, with no extra observation pass.
@@ -87,7 +99,7 @@ program define _cencode_impl, rclass
         _ctools_load
         capture program ctools_plugin, plugin using("`__ctools_plugin'")
         if _rc != 0 & _rc != 110 exit 601
-        plugin call ctools_plugin `if' `in', "cencode sample"
+        plugin call ctools_plugin `macval(if)' `in', "cencode sample"
     }
     * The outputs are created first, without initial values (the plugin
     * writes every observation), so that the if marker made next is the last
@@ -108,7 +120,9 @@ program define _cencode_impl, rclass
             mata: (void) st_addvar("byte", st_local("__iftouse"), 1)
             plugin call ctools_plugin `__iftouse', "cencode sample_store"
         }
-        else mark `__iftouse' `if' `in'
+        else {
+            _ctools_mark `__iftouse' `macval(if)' `in'
+        }
         local if "if `__iftouse'"
     }
 
@@ -184,14 +198,14 @@ program define _cencode_impl, rclass
         quietly _ctools_clock __ct_start91
     }
 
-    * Load the platform-appropriate ctools plugin if not already loaded
-    _ctools_load
-    * Stata scopes plugin registrations to the calling ado program.
-    capture program ctools_plugin, plugin using("`__ctools_plugin'")
-    if _rc != 0 & _rc != 110 exit 601
-    capture confirm number 0
-    * Reset _rc (plugin load may leave _rc=110 for already-loaded plugin)
-    capture confirm number 0
+    * A registered plugin can identify itself without another path search.
+    local __ado_protocol "11"
+    capture plugin call ctools_plugin, "version"
+    if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
+        _ctools_load
+        capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        if _rc != 0 & _rc != 110 exit 601
+    }
     * The plugin's encoder protocol 3 (see src/cencode/cencode_impl.c); a
     * plugin that does not speak it refuses the question, and encode then
     * encodes every variable.
@@ -250,7 +264,7 @@ program define _cencode_impl, rclass
         if `__existing' & !`__native' {
             local __ce_ok = 0
             tempfile __ce_mapfile
-            mata: _cencode_pack_label(st_local("this_label"), st_local("__ce_mapfile"))
+            _ctools_labelmap __ce `this_label' 0 `"`__ce_mapfile'"'
             if `__ce_ok' local __labelmap "labelmap=`__ce_len' `__ce_mapflag' `noextend'"
             else local __native = 1
         }
@@ -432,7 +446,7 @@ program define _cencode_impl, rclass
         di as text "  C plugin internals:"
         di as text "    Argument parsing:       " as result %8.4f scalar(_cencode_time_parse) " sec"
         di as text "    Read and code strings:  " as result %8.4f scalar(_cencode_time_load) " sec"
-        di as text "    Merge unique values:    " as result %8.4f scalar(_cencode_time_collect) " sec"
+        di as text "    Collect unique values:  " as result %8.4f scalar(_cencode_time_collect) " sec"
         di as text "    Sort:                   " as result %8.4f scalar(_cencode_time_sort) " sec"
         di as text "    Encode:                 " as result %8.4f scalar(_cencode_time_encode) " sec"
         di as text "    Apply labels:           " as result %8.4f scalar(_cencode_time_labels) " sec"
@@ -476,10 +490,10 @@ program define _cencode_impl, rclass
 end
 
 * Encode one variable with encode itself into destvar; r(N_unique) counts the
-* distinct nonmissing codes (in C). No encoding phases run in C for it.
+* distinct selected strings, including strings assigned extended missing codes.
 program define _cencode_large_count, rclass sortpreserve
     tempvar first
-    quietly bysort `1': gen byte `first' = _n == 1 & !missing(`1')
+    quietly bysort `1': gen byte `first' = _n == 1 & `1' != .
     quietly count if `first'
     return scalar N_unique = r(N)
 end
@@ -487,7 +501,7 @@ end
 program define _cencode_native, rclass
     args srcvar destvar label qualifiers noextend
     quietly encode `srcvar' `qualifiers', generate(`destvar') label(`label') `noextend'
-    _ctools_group `destvar', count
+    _ctools_group `srcvar' `qualifiers', count
     return scalar N_unique = r(N_groups)
     foreach phase in parse load collect sort encode labels total {
         scalar _cencode_time_`phase' = 0
@@ -612,56 +626,6 @@ void _cencode_labels_restore()
                 __cencode_vl_saved[i].text)
         }
     }
-}
-
-/* Write text to the file path, replacing any file there; 1 on success. */
-real scalar _cencode_write_text(string scalar path, string scalar text)
-{
-    real scalar fh
-
-    if (fileexists(path)) unlink(path)
-    fh = _fopen(path, "w")
-    if (fh < 0) return(0)
-    if (_fwrite(fh, text) < 0) {
-        (void) _fclose(fh)
-        return(0)
-    }
-    return(_fclose(fh) == 0)
-}
-
-/* Hand an existing value label to the plugin as local __ce_map (format: see
-   cencode_label_read in src/cencode/cencode_impl.c) or, when that is too long
-   for a macro, in the file path, with local __ce_mapflag "mapfile". __ce_ok
-   is 0 when encode itself must handle the label: extended missing or
-   non-integer values, more than 65,536 mappings, text over 2,045 bytes. */
-void _cencode_pack_label(string scalar label, string scalar path)
-{
-    real colvector values, lengths
-    string colvector text, entries
-    string scalar packed
-
-    st_local("__ce_ok", "0")
-    st_local("__ce_mapflag", "")
-    st_vlload(label, values, text)
-    if (rows(values) > 65536) return
-    if (rows(values) == 0) {
-        packed = "0 |"
-    }
-    else {
-        if (missing(values) | any(values :!= floor(values))) return
-        lengths = strlen(text)
-        if (max(lengths) > 2045) return
-        entries = strtrim(strofreal(values, "%12.0f")) :+ " " :+ strofreal(lengths) :+ " " :+ text
-        packed = strofreal(rows(values)) + " " + invtokens(entries', " ") + " |"
-        if (strlen(packed) != strlen(strofreal(rows(values))) + sum(strlen(entries)) + rows(values) + 2) return
-    }
-    if (strlen(packed) < c("macrolen")) st_local("__ce_map", packed)
-    else {
-        if (!_cencode_write_text(path, packed)) return
-        st_local("__ce_mapflag", "mapfile")
-    }
-    st_local("__ce_len", strofreal(strlen(packed), "%21.0f"))
-    st_local("__ce_ok", "1")
 }
 
 void _cencode_apply_labels(string scalar path, string scalar name, real scalar n)
@@ -1055,6 +1019,113 @@ void _ctools_group_label(string scalar varlist, string scalar reps, string scala
 }
 end
 
+* cencode (__ce) and cdecode (__cd) share the same byte-counted label map.
+* Only decode can use extended missing codes and truncate label text.
+* Hand back literal bytes by copying the local, or use the caller's tempfile
+* when the map exceeds Stata's macro limit. A zero ok flag requests Stata.
+program define _ctools_labelmap
+    version 14.1
+    args prefix label maxlength path
+    mata: _ctools_labelmap_pack(st_local("label"), st_local("prefix") == "__ce", ///
+        `maxlength', st_local("path"))
+    c_local `prefix'_ok `ok'
+    if `ok' {
+        if "`mapflag'" == "" c_local `prefix'_map : copy local map
+        else c_local `prefix'_map ""
+        c_local `prefix'_mapflag `mapflag'
+        c_local `prefix'_len `len'
+        c_local `prefix'_width `width'
+    }
+end
+
+capture mata: mata drop _ctools_labelmap_pack()
+capture mata: mata drop _ctools_labelmap_write()
+mata:
+/* Write text to the file path, replacing any file there; 1 on success. */
+real scalar _ctools_labelmap_write(string scalar path, string scalar text)
+{
+    real scalar fh
+
+    if (fileexists(path)) unlink(path)
+    fh = _fopen(path, "w")
+    if (fh < 0) return(0)
+    if (_fwrite(fh, text) < 0) {
+        (void) _fclose(fh)
+        return(0)
+    }
+    return(_fclose(fh) == 0)
+}
+
+void _ctools_labelmap_pack(string scalar label, real scalar encode, real scalar maxlength,
+                            string scalar path)
+{
+    real colvector values, lengths
+    string colvector text, entries, separators
+    string scalar header, packed
+    real scalar i, width, pos
+
+    st_local("ok", "0")
+    st_local("mapflag", "")
+    if (!st_vlexists(label)) return
+    st_vlload(label, values, text)
+    if (!rows(values)) {
+        /* An empty existing label may be extended with strings from the data. */
+        if (encode) {
+            st_local("map", "0 |")
+            st_local("len", "3")
+            st_local("ok", "1")
+        }
+        return
+    }
+    if (encode) {
+        if (rows(values) > 65536 | missing(values) | any(values :!= floor(values))) return
+    }
+    lengths = strlen(text)
+    /* Like decode, the new variable is as wide as the longest label text. */
+    width = max((1 \ lengths))
+    if (maxlength > 0 & maxlength < width) {
+        for (i = 1; i <= rows(text); i++) {
+            if (lengths[i] > maxlength) {
+                if (max(ascii(text[i])) > 127) return
+                text[i] = substr(text[i], 1, maxlength)
+                lengths[i] = maxlength
+            }
+        }
+        width = maxlength
+    }
+    if (width > 2045) return
+
+    /* Format each possible byte length once when there are fewer lengths
+       than labels. %16.0g prints every signed 32-bit code in full. */
+    if (width < rows(values)) {
+        separators = " " :+ strofreal(0::width) :+ " "
+        separators = separators[lengths :+ 1]
+    }
+    else separators = " " :+ strofreal(lengths) :+ " "
+    entries = strofreal(values, "%16.0g") :+ separators :+ text
+
+    /* Leave a space between entries and write the bytes in place, without
+       transposing the strings or appending a separator to every copy. */
+    header = strofreal(rows(values)) + " "
+    lengths = strlen(entries) :+ 1
+    packed = header + sum(lengths)*" " + "|"
+    pos = strlen(header) + 1
+    for (i = 1; i <= rows(entries); i++) {
+        _substr(packed, entries[i], pos)
+        pos = pos + lengths[i]
+    }
+    if (pos != strlen(packed)) return
+    if (strlen(packed) < c("macrolen")) st_local("map", packed)
+    else {
+        if (!_ctools_labelmap_write(path, packed)) return
+        st_local("mapflag", "mapfile")
+    }
+    st_local("len", strofreal(strlen(packed), "%21.0f"))
+    st_local("width", strofreal(width))
+    st_local("ok", "1")
+}
+end
+
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -1106,7 +1177,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1164,6 +1235,98 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc local _ctm_ok
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
+end
+
 * ctools output-name validation
 program define _ctools_newvars
     version 14.1
@@ -1179,12 +1342,90 @@ program define _ctools_newvars
     }
 end
 
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
+end
+
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
 * 
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -1194,23 +1435,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 * ctools-helpers:end

@@ -21,7 +21,7 @@ end
 * _cds_vs_destring "name" rc "outputs" "sources" [, qualifier(if/in) options]:
 * the cdestring call that wrote outputs from sources returned rc. It must have
 * succeeded, and each output must have the storage type of destring's output
-* (same options, run on the whole variable) and its values: in every row, or
+* (same options, with excluded strings blanked) and its values: in every row, or
 * with qualifier(), in the rows it selects and system missing in the others.
 capture program drop _cds_vs_destring
 program define _cds_vs_destring
@@ -45,12 +45,17 @@ program define _cds_vs_destring
     foreach out of local outs {
         local ++k
         local src : word `k' of `srcs'
-        tempvar ref
-        capture destring `src', generate(`ref') `options'
-        if _rc {
-            local why "`why' destring of `src' r(`=_rc')"
+        tempvar ref selected
+        quietly clonevar `selected' = `src'
+        quietly replace `selected' = "" if !`sel'
+        capture destring `selected', generate(`ref') `options'
+        local native_rc = _rc
+        capture confirm numeric variable `ref'
+        if `native_rc' | _rc {
+            local why "`why' destring of `src' made no numeric result (r(`native_rc'))"
             continue
         }
+        drop `selected'
         if "`: type `out''" != "`: type `ref''" {
             local why "`why' `out' is `: type `out'', destring makes `: type `ref''"
         }
@@ -61,6 +66,13 @@ program define _cds_vs_destring
     if "`why'" == "" test_pass "`name'"
     else test_fail "`name'" "`why'"
 end
+
+* Excluded rows cannot affect percent conversion, eligibility or storage.
+foreach excluded in 5% 100000 text {
+    _cds_values str12 x "4" "`excluded'"
+    capture cdestring x in 1, gen(y) percent
+    _cds_vs_destring "excluded `excluded' has no effect" `=_rc' "y" "x", qualifier(in 1) percent
+}
 
 * _cds_same_run "name" rc : arguments: destring and cdestring with the same
 * arguments on the same input both exit with r(rc) and leave the same data

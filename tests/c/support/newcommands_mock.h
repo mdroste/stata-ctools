@@ -22,7 +22,7 @@ static double *numbers[COLS];
 static char **strings[COLS];
 static unsigned char *selected;
 static size_t capacity;
-static atomic_int allocations,live,stores,worker_store;
+static atomic_int allocations,live,stores,worker_store,team_stores;
 static int fail_alloc,fail_store,fail_macro;
 static char widths[16000],nout[64],nmissing[64];
 static const char *delimiters[]={"::",":"};
@@ -61,7 +61,7 @@ static void clear_data(void)
 }
 static void clear_fixture(void)
 {
-    clear_data();allocations=stores=worker_store=0;fail_alloc=fail_store=fail_macro=0;
+    clear_data();allocations=stores=worker_store=team_stores=0;fail_alloc=fail_store=fail_macro=0;
     widths[0]=nout[0]=nmissing[0]=0;
 }
 typedef union { max_align_t align; struct { uint64_t magic; } info; } tracked_header;
@@ -88,6 +88,7 @@ static int store_failure(void)
 {
 #ifdef _OPENMP
     if(omp_get_thread_num()>0)atomic_store(&worker_store,1);
+    if(omp_get_num_threads()>1)atomic_fetch_add(&team_stores,1);
 #endif
     return atomic_fetch_add(&stores,1)+1==fail_store;
 }

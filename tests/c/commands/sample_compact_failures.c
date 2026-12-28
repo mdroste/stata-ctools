@@ -79,6 +79,11 @@ stata_retcode ctools_data_store(stata_data *d, size_t first) {
     }
     return STATA_OK;
 }
+/* These cases exercise unmarked draws. An unexpected marker read is a failure. */
+stata_retcode ctools_data_select(ctools_filtered_data *d, size_t first, size_t last, int flags) {
+    (void)d; (void)first; (void)last; (void)flags;
+    abort();
+}
 stata_retcode ctools_sort_dispatch(stata_data *d,int *v,size_t n,sort_algorithm_t a) {
     (void)d; (void)v; (void)n; (void)a; abort();
 }

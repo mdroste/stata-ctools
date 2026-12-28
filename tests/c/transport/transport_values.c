@@ -76,6 +76,49 @@ static void maps(void) {
     fail_scratch = 0;
 }
 
+static ST_int stream_first(void) { return 17; }
+static void stream_batches(void) {
+    nrows = 6000; string_var = 2; content_width = 8;
+    mock.sdata = varied_string; mock.nobs1 = stream_first;
+    int columns[] = {1, 2};
+    for (int mapped = 0; mapped <= 1; mapped++) {
+        ctools_filtered_data sel, part;
+        size_t begin;
+        pattern = 4;
+        select_calls = 0;
+        int flags = mapped ? CTOOLS_LOAD_CHECK_IF : CTOOLS_LOAD_SKIP_IF;
+        assert(!ctools_data_select_stream(&sel, flags, &begin));
+        assert(begin == 17 && !!sel.obs_map == mapped);
+        int calls = select_calls;
+        for (size_t r = 0; r < sel.data.nobs; r += 701) {
+            size_t n = sel.data.nobs - r;
+            if (n > 701) n = 701;
+            perm_idx_t *map = mapped ? sel.obs_map + r : NULL;
+            for (size_t k = 1; k <= 2; k++) {
+                assert(!ctools_data_load_batch(&part, columns, k, map, begin + r, n));
+                assert(!part.obs_map && !part.data.sort_order && part.data.nobs == n);
+                for (size_t i = 0; i < n; i++) {
+                    int row = (int)(mapped ? sel.obs_map[r+i] : begin+r+i);
+                    assert(part.data.vars[0].data.dbl[i] == row);
+                    if (k == 2) {
+                        char text[16];
+                        assert(!varied_string(2, row, text));
+                        assert(!strcmp(part.data.vars[1].data.str[i], text));
+                    }
+                }
+                ctools_filtered_data_free(&part);
+            }
+        }
+        assert(select_calls == calls);
+        ctools_filtered_data_free(&sel);
+        perm_idx_t invalid[] = {5, 6001};
+        assert(ctools_data_load_batch(&part, columns, 1, mapped ? invalid : NULL,
+                                      6000, 2) == STATA_ERR_INVALID_INPUT);
+        ctools_filtered_data_free(&part);
+    }
+    mock.nobs1 = first;
+}
+
 static void values(void) {
     nrows = 6000; string_var = 2;
     mock.sdata = varied_string; mock.isstrl = string_type;
@@ -187,6 +230,7 @@ int main(void) {
     maps();
     for (int threads = 1; threads <= 4; threads += 3) {
         ctools_set_max_threads(threads);
+        stream_batches();
         values();
         stores();
         ctools_destroy_global_pool();

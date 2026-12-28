@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: ivreghdfe 1.1.4 (November 29, 2025) by Sergio Correia
 *! original: ivreg2 4.1.12 (August 14, 2024) by Christopher F Baum, Mark E Schaffer, and Steven Stillman
 *! original: see help civreghdfe for details
@@ -7,11 +7,43 @@
 * bootstrap data behind
 program define civreghdfe, eclass byable(onecall)
     version 14.1
+    _ctools_protect civreghdfe
+    local __ct_by
+    if _by() local __ct_by by `_byvars' `_byrc0':
+    nobreak {
+        capture noisily break version `=_caller()': `__ct_by' _civreghdfe_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    exit `__ct_rc'
+end
+
+program define _civreghdfe_run, eclass byable(onecall)
+    version 14.1
     local __by
     if _by() local __by by `_byvars' `_byrc0':
     capture noisily `__by' _civreghdfe_impl `macval(0)'
     local rc = _rc
     if `rc' {
+        if "`__publishing'" != "" ereturn clear
+        if "`__pending'" != "" {
+            nobreak {
+                * Only these exact names were reserved by this invocation.
+                * Restore any equation replaced before the failure.
+                quietly estimates dir
+                local __current `r(names)'
+                while "`__pending'" != "" {
+                    gettoken __eq __pending : __pending
+                    gettoken __old __pending : __pending
+                    if `: list __eq in __current' capture estimates drop `__eq'
+                    if "`__old'" != "." {
+                        quietly estimates restore `__old', drop
+                        quietly estimates store `__eq'
+                        ereturn clear
+                    }
+                }
+            }
+        }
         capture _civreghdfe_bs_release
         capture _ctools_cleanup civreghdfe
         exit `rc'
@@ -640,6 +672,10 @@ program define _civreghdfe_impl, eclass byable(recall)
         tempvar touse
         quietly mata: (void) st_addvar("byte", st_local("touse"), 1)
     }
+    else if `__native_screen' == 1 & !_by() & "`weight'" == "" & `"`macval(if)'"' != "" {
+        tempvar touse
+        _ctools_mark `touse' `macval(if)' `in'
+    }
     else if `__native_screen' marksample touse, novarlist
     else marksample touse
     local varlist
@@ -724,22 +760,6 @@ program define _civreghdfe_impl, eclass byable(recall)
                 }
             }
             _ctools_newvars `__fe_names'
-            * creghdfe recovers the effects into __hdfe#__ first
-            forvalues __g = 1/`__t' {
-                local __own __hdfe`__g'__
-                local __h = 0
-                foreach __cv of local absorb_cvars_`__g' {
-                    local ++__h
-                    local __own `__own' __hdfe`__g'__Slope`__h'
-                }
-                foreach __v of local __own {
-                    capture confirm variable `__v', exact
-                    if !_rc & "`fe_target_`__g''" != "__hdfe`__g'__" {
-                        di as error "civreghdfe: variable `__v' already defined; saving fixed effects needs the name"
-                        exit 110
-                    }
-                }
-            }
         }
         * One plugin factor per intercept and per slope, in order: absorb
         * holds the factors' level variables, ext_slope_# the slope
@@ -939,6 +959,23 @@ program define _civreghdfe_impl, eclass byable(recall)
             if `fe_ci' local fe_ub_names `fe_ub_names' `__ub'
         }
         _ctools_newvars `fe_se_names' `fe_nrep_names' `fe_lb_names' `fe_ub_names' `fe_dse'
+    }
+
+    * Validate the union as well as each option separately. The unnamed
+    * residual may replace an old value but not another output.
+    local __group_name
+    if `n_absorb' >= 2 local __group_name `groupvar'
+    local __outputs `__fe_names' `__group_name' `fe_se_names' `fe_nrep_names' `fe_lb_names' `fe_ub_names' `fe_dse' `residuals'
+    local __dups : list dups __outputs
+    if "`__dups'" != "" {
+        di as error "civreghdfe: duplicate output variable `: word 1 of `__dups''"
+        exit 198
+    }
+    * The auxiliary fit for a slope-only model has no regressor or
+    * intercept. Refuse before estimating or touching any output.
+    if "`noreturn'" == "" & !`any_intercept' & (`fe_any' | "`__group_name'" != "") {
+        di as error "civreghdfe: saving effects or mobility groups requires an absorbed intercept"
+        exit 198
     }
 
     * Parse VCE. Its cluster variables are marked out before the factor
@@ -2400,13 +2437,7 @@ program define _civreghdfe_impl, eclass byable(recall)
     if "`noreturn'" != "" {
         di as text "(noreturn specified - skipping result storage)"
         if `__bsrun' | `__wild' capture _civreghdfe_bs_release
-    if "`residuals'" != "" {
-        nobreak {
-            capture confirm variable `residuals', exact
-            if !_rc drop `residuals'
-            rename `stored_resid' `residuals'
-        }
-    }
+        if "`residuals'" != "" _civreghdfe_publish `stored_resid', names(`residuals') `residuals2'
         _ctools_cleanup civreghdfe
         exit 0
     }
@@ -2500,21 +2531,21 @@ program define _civreghdfe_impl, eclass byable(recall)
     }
 
     * Retrieve results
-    local N_used = __civreghdfe_N
-    local df_r = __civreghdfe_df_r
+    local N_used = scalar(__civreghdfe_N)
+    local df_r = scalar(__civreghdfe_df_r)
     * iweights: N is the integer part of their sum, as ivreg2 posts it, and
     * so are the residual dof
     if "`weight'" == "iweight" {
         local df_r = `df_r' - (`N_used' - floor(`N_used'))
         local N_used = floor(`N_used')
     }
-    local df_a = __civreghdfe_df_a
-    local df_a_for_vce = __civreghdfe_df_a_for_vce
-    local K = __civreghdfe_K
-    local rss = __civreghdfe_rss
-    local tss = __civreghdfe_tss
-    local r2 = __civreghdfe_r2
-    local rmse = __civreghdfe_rmse
+    local df_a = scalar(__civreghdfe_df_a)
+    local df_a_for_vce = scalar(__civreghdfe_df_a_for_vce)
+    local K = scalar(__civreghdfe_K)
+    local rss = scalar(__civreghdfe_rss)
+    local tss = scalar(__civreghdfe_tss)
+    local r2 = scalar(__civreghdfe_r2)
+    local rmse = scalar(__civreghdfe_rmse)
 
     * Kiefer's bandwidth is the time span T = tmax - tmin + 1 of the
     * estimation sample (ivreg2's bw for kiefer)
@@ -2543,7 +2574,7 @@ program define _civreghdfe_impl, eclass byable(recall)
     * time clusters)
     if inlist(`vce_type', 2, 3, 4) {
         forval g = 1/`G' {
-            capture local fe_nested_`g' = __civreghdfe_fe_nested_`g'
+            capture local fe_nested_`g' = scalar(__civreghdfe_fe_nested_`g')
             if _rc != 0 local fe_nested_`g' = 0
         }
     }
@@ -2555,12 +2586,12 @@ program define _civreghdfe_impl, eclass byable(recall)
     }
 
     if `vce_type' == 2 | `vce_type' == 3 | `vce_type' == 4 {
-        local N_clust = __civreghdfe_N_clust
+        local N_clust = scalar(__civreghdfe_N_clust)
     }
     if `vce_type' == 3 {
-        capture local N_clust1 = __civreghdfe_N_clust1
+        capture local N_clust1 = scalar(__civreghdfe_N_clust1)
         if _rc != 0 local N_clust1 = `N_clust'
-        capture local N_clust2 = __civreghdfe_N_clust2
+        capture local N_clust2 = scalar(__civreghdfe_N_clust2)
         if _rc != 0 local N_clust2 = 0
     }
 
@@ -2636,13 +2667,13 @@ program define _civreghdfe_impl, eclass byable(recall)
     * are in [endog, exog] order (ivreghdfe's convention)
     capture confirm scalar __civreghdfe_num_collinear
     local __any_collinear = (_rc == 0)
-    if `__any_collinear' local __any_collinear = (__civreghdfe_num_collinear > 0)
+    if `__any_collinear' local __any_collinear = (scalar(__civreghdfe_num_collinear) > 0)
     local collinear_flags ""
     forvalues __k = 1/`K_active' {
         local __is_collin = 0
         if `__any_collinear' {
             local __c = cond(`__k' <= `K_endog', `K_exog' + `__k', `__k' - `K_endog')
-            capture local __is_collin = (__civreghdfe_collinear_`__c' == 1)
+            capture local __is_collin = (scalar(__civreghdfe_collinear_`__c') == 1)
             if _rc != 0 local __is_collin = 0
             if `__is_collin' local __rank_x `__rank_x' `: word `__k' of `varnames''
         }
@@ -2781,6 +2812,9 @@ program define _civreghdfe_impl, eclass byable(recall)
         matrix `V_temp' = `V_bs'
     }
 
+    * When publishing data or stored equations, an interrupted fit must
+    * leave no e() referring to outputs that do not exist.
+    if "`__outputs'`savefirst'`saverf'`savesfirst'" != "" c_local __publishing 1
     * Post results
     ereturn clear
     local depname_use = cond("`depname'" != "", "`depname'", "`depvar'")
@@ -2884,7 +2918,7 @@ program define _civreghdfe_impl, eclass byable(recall)
         }
         local ++__fs_kept
         local __fs_index_`e' = `__fs_kept'
-        capture scalar `temp_F' = __civreghdfe_F1_`__fs_kept'
+        capture scalar `temp_F' = scalar(__civreghdfe_F1_`__fs_kept')
         if _rc == 0 {
             ereturn scalar F_first`e' = `temp_F'
         }
@@ -2933,8 +2967,8 @@ program define _civreghdfe_impl, eclass byable(recall)
         ereturn scalar lambda = .
     }
     else if inlist(`est_method', 1, 2) {
-        capture ereturn scalar lambda = __civreghdfe_lambda
-        capture ereturn scalar kclass = __civreghdfe_k
+        capture ereturn scalar lambda = scalar(__civreghdfe_lambda)
+        capture ereturn scalar kclass = scalar(__civreghdfe_k)
         if `est_method' == 2 ereturn scalar fuller = `fuller_val'
     }
     else if `est_method' == 3 ereturn scalar kclass = `kclass_val'
@@ -3129,6 +3163,11 @@ program define _civreghdfe_impl, eclass byable(recall)
     * version below 16 Stata refuses them for e() matrices, r(509))
     matrix `__Vd' = syminv(e(V))
     local __rankV = colsof(`__Vd') - diag0cnt(`__Vd')
+    * An intercept with a large translation can overwhelm the unscaled
+    * sweep. Check the covariance rank at unit marginal variance.
+    if e(cons) & `__rankV' < `K' {
+        mata: st_local("__rankV", strofreal(_civreghdfe_rank(st_matrix("e(V)"))))
+    }
     ereturn scalar rankV = `__rankV'
     ereturn scalar ll = -0.5 * (`N_used' * ln(2 * _pi) + `N_used' * ln(`rss' / `N_used') + `N_used')
     capture ereturn scalar num_singletons = scalar(__civreghdfe_num_singletons)
@@ -3233,20 +3272,26 @@ program define _civreghdfe_impl, eclass byable(recall)
         if colnumb(`__fe_b', "_cons") < . quietly replace `__fe_y' = `__fe_y' + _b[_cons] if `__fe_smp'
         local __fe_wgt
         if "`weight'" != "" local __fe_wgt [`weight'=`weight_var']
+        * Give the nested fit private destinations for all intercepts and
+        * slopes, including those used only to normalize the saved effects.
+        local __factors
+        forvalues __k = 1/`G' {
+            tempvar __factor
+            local __factors `__factors' `__factor'
+        }
         _estimates hold `__fe_hold', restore
-        global CTOOLS_creghdfe_keephdfe 1
-        capture noisily quietly creghdfe `__fe_y' `__fe_w' `__fe_wgt' if `__fe_smp', ///
-            absorb(`fe_terms', savefe) keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads') `__solver_opts'
-        local __fe_rc = _rc
-        global CTOOLS_creghdfe_keephdfe
+        nobreak {
+            local __previous : copy global CTOOLS_creghdfe_keephdfe
+            global CTOOLS_creghdfe_keephdfe ivtemps `__factors'
+            capture noisily break quietly creghdfe `__fe_y' `__fe_w' `__fe_wgt' if `__fe_smp', ///
+                absorb(`fe_terms', savefe) keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads') `__solver_opts'
+            local __fe_rc = _rc
+            global CTOOLS_creghdfe_keephdfe `macval(__previous)'
+        }
         local __fe_cons 0
         if !`__fe_rc' local __fe_cons = _b[_cons]
         _estimates unhold `__fe_hold'
         if `__fe_rc' {
-            forvalues __g = 1/`n_absorb' {
-                capture drop __hdfe`__g'__
-                capture drop __hdfe`__g'__Slope*
-            }
             di as error "civreghdfe: recovering the fixed effects failed"
             * no partial results: e() is already posted, with e(V) possibly the
             * bootstrap's but e(vce) not yet
@@ -3258,54 +3303,43 @@ program define _civreghdfe_impl, eclass byable(recall)
         * effects), the constant goes into the first effect, so that the
         * effects sum to y - Xb - e
         * (the first effect with an intercept: a slope has no constant)
-        if colnumb(`__fe_b', "_cons") == . {
-            forvalues __g = 1/`n_absorb' {
-                if `absorb_int_`__g'' {
-                    quietly replace __hdfe`__g'__ = __hdfe`__g'__ + `__fe_cons'
-                    continue, break
-                }
-            }
-        }
-        local __fe_saved
+        local __add_cons = (colnumb(`__fe_b', "_cons") == .)
+        local __k = 0
         forvalues __g = 1/`n_absorb' {
             local __lab : word `__g' of `absorb_names'
-            local __tg `fe_target_`__g''
-            if `absorb_int_`__g'' {
-                if "`__tg'" == "" drop __hdfe`__g'__
-                else {
-                    if "`__tg'" != "__hdfe`__g'__" rename __hdfe`__g'__ `__tg'
-                    label variable `__tg' "FE for `__lab'"
-                    local __fe_saved `__fe_saved' `__tg'
+            local __nf = `absorb_int_`__g'' + `: word count `absorb_cvars_`__g'''
+            forvalues __j = 1/`__nf' {
+                local ++__k
+                local __v : word `__k' of `__factors'
+                if `__add_cons' & `absorb_int_`__g'' {
+                    quietly replace `__v' = `__v' + `__fe_cons'
+                    local __add_cons = 0
                 }
-            }
-            local __h = 0
-            foreach __cv of local absorb_cvars_`__g' {
-                local ++__h
-                if "`__tg'" == "" drop __hdfe`__g'__Slope`__h'
-                else {
-                    if "`__tg'" != "__hdfe`__g'__" rename __hdfe`__g'__Slope`__h' `__tg'Slope`__h'
-                    label variable `__tg'Slope`__h' "FE for `__lab'"
-                    local __fe_saved `__fe_saved' `__tg'Slope`__h'
+                if "`fe_target_`__g''" != "" {
+                    label variable `__v' "FE for `__lab'"
+                    local __fe_temps `__fe_temps' `__v'
                 }
             }
         }
-        ereturn local savefe "`__fe_saved'"
+        ereturn local savefe "`__fe_names'"
     }
     * groupvar(): reghdfe's mobility group of the first two absorbed
     * effects on e(sample) (none with one effect), from creghdfe
     if "`groupvar'" != "" & `n_absorb' >= 2 {
         tempname __gv_hold
-        tempvar __gv_smp
+        tempvar __gv_smp __gv_temp
         quietly gen byte `__gv_smp' = e(sample)
         _estimates hold `__gv_hold', restore
-        global CTOOLS_creghdfe_keephdfe 1
-        capture noisily quietly creghdfe `depvar_var' if `__gv_smp', absorb(`fe_terms') ///
-            groupvar(`groupvar') keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads') `__solver_opts'
-        local __gv_rc = _rc
-        global CTOOLS_creghdfe_keephdfe
+        nobreak {
+            local __previous : copy global CTOOLS_creghdfe_keephdfe
+            global CTOOLS_creghdfe_keephdfe 1
+            capture noisily break quietly creghdfe `depvar_var' if `__gv_smp', absorb(`fe_terms') ///
+                groupvar(`__gv_temp') keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads') `__solver_opts'
+            local __gv_rc = _rc
+            global CTOOLS_creghdfe_keephdfe `macval(__previous)'
+        }
         _estimates unhold `__gv_hold'
         if `__gv_rc' {
-            capture drop `groupvar'
             di as error "civreghdfe: groupvar() failed"
             ereturn clear
             _ctools_cleanup civreghdfe
@@ -3317,26 +3351,21 @@ program define _civreghdfe_impl, eclass byable(recall)
         forvalues __g = 1/`: word count `fe_terms'' {
             if "`fe_target_`__g''" == "" continue
             local ++__j
-            local __n : word `__j' of `fe_se_names'
-            rename `: word `__j' of `fe_se_tmp'' `__n'
+            local __n : word `__j' of `fe_se_tmp'
             label variable `__n' "Bootstrap SE of FE for `: word `__g' of `absorb_names''"
             if `fe_nreps' {
-                local __n : word `__j' of `fe_nrep_names'
-                rename `: word `__j' of `fe_nrep_tmp'' `__n'
+                local __n : word `__j' of `fe_nrep_tmp'
                 label variable `__n' "Bootstrap replicates estimating FE for `: word `__g' of `absorb_names''"
             }
             if `fe_ci' {
-                local __n : word `__j' of `fe_lb_names'
-                rename `: word `__j' of `fe_lb_tmp'' `__n'
+                local __n : word `__j' of `fe_lb_tmp'
                 label variable `__n' "Bootstrap lower bound of FE for `: word `__g' of `absorb_names''"
-                local __n : word `__j' of `fe_ub_names'
-                rename `: word `__j' of `fe_ub_tmp'' `__n'
+                local __n : word `__j' of `fe_ub_tmp'
                 label variable `__n' "Bootstrap upper bound of FE for `: word `__g' of `absorb_names''"
             }
         }
         if "`fe_dse'" != "" {
-            rename `fe_dse_tmp' `fe_dse'
-            label variable `fe_dse' "Bootstrap SE of the sum of fixed effects"
+            label variable `fe_dse_tmp' "Bootstrap SE of the sum of fixed effects"
         }
         local __fe_abs
         forvalues __g = 1/`: word count `fe_terms'' {
@@ -3372,10 +3401,6 @@ program define _civreghdfe_impl, eclass byable(recall)
         if _rc {
             local __src = _rc
             ereturn clear
-            * nor the outputs of the failed run
-            foreach __v in `__fe_saved' `fe_se_names' `fe_nrep_names' `fe_lb_names' `fe_ub_names' `fe_dse' {
-                capture drop `__v'
-            }
             _ctools_cleanup civreghdfe
             exit `__src'
         }
@@ -3461,20 +3486,20 @@ program define _civreghdfe_impl, eclass byable(recall)
     * Diagnostic statistics, stored in e() (displayed by _civreghdfe_disp)
     * Underidentification test: without endogenous regressors there are no
     * identification statistics, as in ivreg2, nor with noid
-    capture scalar `temp_underid' = __civreghdfe_underid
-    capture scalar `temp_underid_df' = __civreghdfe_underid_df
+    capture scalar `temp_underid' = scalar(__civreghdfe_underid)
+    capture scalar `temp_underid_df' = scalar(__civreghdfe_underid_df)
     if _rc == 0 & `K_endog' > 0 & "`id'" == "" {
         ereturn scalar idstat = `temp_underid'
         ereturn scalar iddf = `temp_underid_df'
         ereturn scalar idp = chi2tail(`temp_underid_df', `temp_underid')
     }
 
-    capture scalar `temp_sargan' = __civreghdfe_sargan
-    capture scalar `temp_sargan_df' = __civreghdfe_sargan_df
-    capture scalar `temp_cd_f' = __civreghdfe_cd_f
-    capture scalar `temp_endog_chi2' = __civreghdfe_endog_chi2
-    capture scalar `temp_endog_f' = __civreghdfe_endog_f
-    capture scalar `temp_endog_df' = __civreghdfe_endog_df
+    capture scalar `temp_sargan' = scalar(__civreghdfe_sargan)
+    capture scalar `temp_sargan_df' = scalar(__civreghdfe_sargan_df)
+    capture scalar `temp_cd_f' = scalar(__civreghdfe_cd_f)
+    capture scalar `temp_endog_chi2' = scalar(__civreghdfe_endog_chi2)
+    capture scalar `temp_endog_f' = scalar(__civreghdfe_endog_f)
+    capture scalar `temp_endog_df' = scalar(__civreghdfe_endog_df)
     if _rc == 0 {
         local sargan_val = `temp_sargan'
         local sargan_df = `temp_sargan_df'
@@ -3499,7 +3524,7 @@ program define _civreghdfe_impl, eclass byable(recall)
         if `K_endog' > 0 & "`id'" == "" ereturn scalar cdf = `cd_f_val'
 
         * widstat = Kleibergen-Paap F if robust, else Cragg-Donald F
-        capture scalar `temp_kp_f2' = __civreghdfe_kp_f
+        capture scalar `temp_kp_f2' = scalar(__civreghdfe_kp_f)
         if `K_endog' == 0 | "`id'" != "" {
         }
         else if _rc == 0 & (`vce_type' != 0 | `kernel_type' > 0) {
@@ -3526,8 +3551,8 @@ program define _civreghdfe_impl, eclass byable(recall)
 
     * C statistic of orthog() (excluded and included instruments)
     if `n_orthog' + `n_orthogx' > 0 {
-        capture scalar `temp_cstat' = __civreghdfe_cstat
-        capture scalar `temp_cstat_df' = __civreghdfe_cstat_df
+        capture scalar `temp_cstat' = scalar(__civreghdfe_cstat)
+        capture scalar `temp_cstat_df' = scalar(__civreghdfe_cstat_df)
         if _rc == 0 {
             ereturn scalar cstat = `temp_cstat'
             ereturn scalar cstat_df = `temp_cstat_df'
@@ -3535,8 +3560,8 @@ program define _civreghdfe_impl, eclass byable(recall)
         }
     }
     if `n_endogtest' > 0 {
-        capture scalar `temp_endogtest_stat' = __civreghdfe_endogtest_stat
-        capture scalar `temp_endogtest_df' = __civreghdfe_endogtest_df
+        capture scalar `temp_endogtest_stat' = scalar(__civreghdfe_endogtest_stat)
+        capture scalar `temp_endogtest_df' = scalar(__civreghdfe_endogtest_df)
         if _rc == 0 {
             ereturn scalar endogtest = `temp_endogtest_stat'
             ereturn scalar endogtest_df = `temp_endogtest_df'
@@ -3544,8 +3569,8 @@ program define _civreghdfe_impl, eclass byable(recall)
         }
     }
     if `n_redundant' > 0 {
-        capture scalar `temp_redund_stat' = __civreghdfe_redund_stat
-        capture scalar `temp_redund_df' = __civreghdfe_redund_df
+        capture scalar `temp_redund_stat' = scalar(__civreghdfe_redund_stat)
+        capture scalar `temp_redund_df' = scalar(__civreghdfe_redund_df)
         if _rc == 0 {
             ereturn scalar redund = `temp_redund_stat'
             ereturn scalar redund_df = `temp_redund_df'
@@ -3648,7 +3673,7 @@ program define _civreghdfe_impl, eclass byable(recall)
                 ereturn scalar partial_r2_`e' = .
                 continue
             }
-            capture scalar `temp_r2' = __civreghdfe_partial_r2_`__fs_index_`e''
+            capture scalar `temp_r2' = scalar(__civreghdfe_partial_r2_`__fs_index_`e'')
             if _rc == 0 ereturn scalar partial_r2_`e' = `temp_r2'
         }
     }
@@ -3875,6 +3900,58 @@ program define _civreghdfe_impl, eclass byable(recall)
     local __rfeq
     local __sfirsteq
     if "`save_eqs'" != "" | (`__ff_ok' & "`savesfirst'`sfirst'" != "") {
+        * estimates store replaces an existing equation and its _est_*
+        * column. Keep a private copy until the last publication succeeds.
+        local __plan
+        local __pairs `save_eqs'
+        while "`__pairs'" != "" {
+            gettoken __stage __pairs : __pairs
+            gettoken __dep __pairs : __pairs
+            local __prefix = cond("`__stage'" == "first", "`save_prefix'", "`save_rfprefix'")
+            local __eq = strtoname("`__prefix'`__dep'")
+            * A display-only equation never needs the public name. Preserve
+            * ivreg2's refusal when that name is too long to store.
+            capture confirm name _est_`__eq'
+            if !_rc & "`save`__stage''" == "" tempname __eq
+            local __plan `__plan' `__eq'
+            local __fit_names `__fit_names' `__eq'
+        }
+        if `__ff_ok' & "`savesfirst'`sfirst'" != "" {
+            local __sfname = strtoname("`save_sfprefix'sfirst_`depvar'")
+            capture confirm name _est_`__sfname'
+            if !_rc & "`savesfirst'" == "" tempname __sfname
+            local __plan `__plan' `__sfname'
+        }
+        local __plan : list uniq __plan
+        quietly estimates dir
+        local __prior `r(names)'
+        local __undo
+        foreach __eq of local __plan {
+            capture confirm name _est_`__eq'
+            if _rc continue
+            local __marker _est_`__eq'
+            if `: list __marker in __outputs' error 198
+            if `: list __eq in __prior' {
+                tempname __hold __unique
+                local __old __civ`__unique'
+                confirm new variable _est_`__old'
+                if `: list __old in __prior' error 110
+                nobreak {
+                    _estimates hold `__hold', restore
+                    quietly estimates restore `__eq'
+                    quietly estimates store `__old'
+                    _estimates unhold `__hold'
+                    local __backups `__backups' `__old'
+                    local __undo `__undo' `__eq' `__old'
+                    c_local __pending `__undo'
+                }
+            }
+            else {
+                confirm new variable _est_`__eq'
+                local __undo `__undo' `__eq' .
+                c_local __pending `__undo'
+            }
+        }
         tempvar save_sample
         quietly gen byte `save_sample' = e(sample)
         * the system of first-stage and reduced-form equations, from the
@@ -3885,7 +3962,6 @@ program define _civreghdfe_impl, eclass byable(recall)
             if inlist(`vce_type', 2, 4) local __sfnc = e(N_clust)
             if `vce_type' == 3 local __sfnc = min(e(N_clust1), e(N_clust2))
             local __sfsdof = e(sdofminus)
-            local __sfname = strtoname("`save_sfprefix'sfirst_`depvar'")
             _civreghdfe_sfirst, k1(`__k1') l(`__ffL') endo1(`__endo1') ///
                 znames(`__znames') zxct(`__zx_ct') depvar(`depvar') sample(`save_sample') ///
                 cluster(`__sfcl') nclust(`__sfnc') dofminus(`__user_dofminus') ///
@@ -3898,6 +3974,7 @@ program define _civreghdfe_impl, eclass byable(recall)
         while "`save_eqs'" != "" {
             gettoken save_stage save_eqs : save_eqs
             gettoken save_dep save_eqs : save_eqs
+            gettoken save_name __fit_names : __fit_names
             quietly fvrevar `save_dep'
             local save_y `r(varlist)'
             * an equation stored only for the display is refitted without
@@ -3958,11 +4035,9 @@ program define _civreghdfe_impl, eclass byable(recall)
             }
             if "`save_stage'" == "first" {
                 ereturn local estimates_title "First-stage regression: `save_dep'"
-                local save_name = strtoname("`save_prefix'`save_dep'")
             }
             else {
                 ereturn local estimates_title "Reduced-form regression: `save_dep'"
-                local save_name = strtoname("`save_rfprefix'`save_dep'")
             }
             * a name too long for estimates store, or no room for more
             * results: the equation is left out, as in ivreg2
@@ -4050,15 +4125,16 @@ program define _civreghdfe_impl, eclass byable(recall)
             dispopt(`dispopt') stored(`__stored') `nowildtable' consume(`__consume')
     }
 
-    * Equations stored only for the display are dropped, as in ivreg2
+    * A synthetic system equation has no estimates store entry. Never
+    * drop a user's stored fit whose name matches this display token.
     if "`savefirst'" == "" {
         foreach __eq of local __firsteqs {
-            capture estimates drop `__eq'
+            if `"`e(_civ_sys_`__eq')'"' == "" capture estimates drop `__eq'
         }
         ereturn local firsteqs
     }
     if "`saverf'" == "" {
-        if "`__rfeq'" != "" capture estimates drop `__rfeq'
+        if "`__rfeq'" != "" & `"`e(_civ_sys_`__rfeq')'"' == "" capture estimates drop `__rfeq'
         ereturn local rfeq
     }
     if "`savesfirst'" == "" {
@@ -4099,15 +4175,50 @@ program define _civreghdfe_impl, eclass byable(recall)
             threads(`__threads') openmp(`__openmp')
     }
 
-    if "$CTOOLS_civreghdfe_fault" == "publish" error 459
-    if "`residuals'" != "" {
-        nobreak {
-            capture confirm variable `residuals', exact
-            if !_rc drop `residuals'
-            rename `stored_resid' `residuals'
-        }
-    }
     _ctools_cleanup civreghdfe
+    if "$CTOOLS_civreghdfe_fault" == "publish" error 459
+    nobreak {
+        if "`__outputs'" != "" {
+            local __temps `__fe_temps' `__gv_temp' `fe_se_tmp' `fe_nrep_tmp' `fe_lb_tmp' `fe_ub_tmp' `fe_dse_tmp'
+            if "`residuals'" != "" local __temps `__temps' `stored_resid'
+            _civreghdfe_publish `__temps', names(`__outputs') `residuals2'
+        }
+        foreach __old of local __backups {
+            capture estimates drop `__old'
+        }
+        c_local __publishing
+        c_local __pending
+    }
+end
+
+* Stata checks all source and destination names before applying the group
+* rename. The old default residual leaves scope only after the rename.
+program define _civreghdfe_publish
+    version 14.1
+    syntax namelist, NAMES(namelist) [RESIDuals2]
+    local varlist `namelist'
+    confirm variable `varlist', exact
+    nobreak {
+        if "`residuals2'" != "" {
+            capture confirm variable _reghdfe_resid, exact
+            if !_rc {
+                tempvar old
+                local varlist `varlist' _reghdfe_resid
+                local names `names' `old'
+            }
+        }
+        rename (`varlist') (`names')
+    }
+end
+
+capture mata: mata drop _civreghdfe_rank()
+mata:
+real scalar _civreghdfe_rank(real matrix V)
+{
+    real colvector sd
+    sd = editvalue(sqrt(abs(diagonal(V))), 0, 1)
+    return(rank(V :/ (sd * sd')))
+}
 end
 
 * Version of the loaded implementation, and the two distinct IV targets.
@@ -8498,7 +8609,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -8556,6 +8667,98 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc local _ctm_ok
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
+end
+
 * ctools output-name validation
 program define _ctools_newvars
     version 14.1
@@ -8569,6 +8772,84 @@ program define _ctools_newvars
         confirm new variable `name'
         local seen `seen' `name'
     }
+end
+
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
 end
 
 * Narrow delegation of unsupported reference options; no work on native paths
@@ -8606,7 +8887,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -8616,23 +8897,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

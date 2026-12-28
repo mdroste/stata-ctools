@@ -1176,17 +1176,9 @@ double crangestat_compute_stat_with_prefix(stat_type type, const prefix_arrays *
         double total = sum + (double)n * pa->origin;
         double scale = fabs(pa->prefix_sum[win_end-g_start]) +
                        fabs(pa->prefix_sum[win_start-g_start]) + fabs((double)n*pa->origin);
-        if (type == STAT_MEAN) {
-            /* A prefix can itself cancel even when its final total is small.
-             * Cauchy-Schwarz bounds its absolute sum from the squared sum. */
-            size_t a = win_start-g_start, b = win_end-g_start;
-            scale += sqrt(pa->prefix_sum2[b]) * sqrt((double)pa->prefix_count[b]) +
-                     sqrt(pa->prefix_sum2[a]) * sqrt((double)pa->prefix_count[a]);
-            /* Squared deviations may underflow on very small scales. */
-            if (pa->prefix_sum2[b] == 0.0 && fabs(total) < sqrt(DBL_MIN))
-                return stable_window_mean(data, win_start, win_end, self_idx, exclude_self);
-        }
-        if (!isfinite(total) || fabs(total) <= sqrt(DBL_EPSILON)*scale) {
+        const size_t a = win_start - g_start, b = win_end - g_start;
+        if (crangestat_unstable_total(total, scale, pa->prefix_sum2[a], pa->prefix_sum2[b],
+                                     (double)pa->prefix_count[a], (double)pa->prefix_count[b])) {
             if (type == STAT_MEAN)
                 return stable_window_mean(data, win_start, win_end, self_idx, exclude_self);
             /* Local Neumaier sum avoids both prefix subtraction and the

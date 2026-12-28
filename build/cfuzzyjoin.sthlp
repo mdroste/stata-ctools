@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cfuzzyjoin##syntax"}{...}
 {viewerjumpto "Description" "cfuzzyjoin##description"}{...}
 {viewerjumpto "Options for link" "cfuzzyjoin##options_link"}{...}
@@ -242,7 +242,9 @@ count in the score.
 
 {phang}
 {opt exactstr(varlist)} names string variables that agree only when equal; the
-bigram comparator is not used for them.
+bigram comparator is not used for them. The compiled command expands
+abbreviations and wildcards in the master data. Each name must resolve to
+a string variable in the matching list or the command stops with an error.
 
 {phang}
 {opt exclude(filename)} names a dataset of earlier matches, with the

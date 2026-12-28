@@ -45,6 +45,7 @@
 
 /* Helper modules (cimport_context.h includes arena, parse, and mmap headers) */
 #include "cimport_context.h"
+#include "cimport_blob.h"
 #include "cimport_mmap.h"
 #include "ctools_threads.h"
 #include "ctools_file.h"
@@ -259,8 +260,10 @@ static void cimport_row_range(size_t *first, size_t *last) {
     *last = (size_t)strtoull(text, NULL, 10);
 }
 
-/* Native reads a row within rowrange() when the row ends on or after the first
- * line and the row read before it (or the header) ended before the last line. */
+static bool cimport_has_rowrange(const CImportContext *ctx) {
+    return ctx->first_line || ctx->last_line;
+}
+
 /* colrange() as file columns [col_first, cimport_col_stop) */
 static int cimport_col_stop(const CImportContext *ctx) {
     return ctx->col_last > 0 && ctx->col_last < ctx->num_columns ? ctx->col_last : ctx->num_columns;
@@ -270,6 +273,8 @@ static bool cimport_col_selected(const CImportContext *ctx, int col) {
     return col >= ctx->col_first && col < cimport_col_stop(ctx);
 }
 
+/* Native reads a row within rowrange() when the row ends on or after the first
+ * line and the row read before it (or the header) ended before the last line. */
 static bool cimport_line_in_range(size_t first, size_t last, size_t prev, size_t line) {
     return (!last || prev < last) && (!first || line >= first);
 }
@@ -559,8 +564,7 @@ static int cimport_parse_header(CImportContext *ctx) {
                 candidates[i] = cimport_header_names_variable(name_buf);
             }
         }
-        size_t first, last, prev = 0;
-        cimport_row_range(&first, &last);
+        size_t first = ctx->first_line, last = ctx->last_line, prev = 0;
         CImportLineCursor cursor = {ctx->file_data, 0, ctx->quoted_cr};
         if (first || last) prev = cimport_row_last_line(&cursor, header_start, next);
         for (int r = 0; r < 100 && next < end && !(last && prev >= last); ) {
@@ -581,7 +585,7 @@ static int cimport_parse_header(CImportContext *ctx) {
             if (first || last) prev = cimport_row_last_line(&cursor, row, next);
             r++;
             for (int i = 0; i < ctx->num_columns && i < count; i++) {
-                if (!cimport_context_numeric(ctx,&next_fields[i])) candidates[i] = false;
+                if (candidates[i] && !cimport_context_numeric(ctx,&next_fields[i])) candidates[i] = false;
             }
         }
         for (int i = 0; i < ctx->num_columns; i++) {
@@ -731,6 +735,24 @@ static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColu
     return cimport_accumulate_known(ctx, stats, field, force, NULL);
 }
 
+/* Retained rows keep all field lengths for offsets and ragged row expansion.
+ * Only the requested columns need values. With rowrange(), cimport_select_rows
+ * computes them once it knows the physical lines and header seed. */
+static inline void cimport_type_retained_row(CImportContext *ctx, CImportParsedChunk *chunk,
+                                            CImportParsedRow *row, const CImportFieldRef *fields,
+                                            const double *known, bool header) {
+    uint64_t *values = cimport_row_values(row);
+    int stop = header || cimport_has_rowrange(ctx) ? 0 : cimport_col_stop(ctx);
+    if (stop > chunk->num_col_stats) stop = chunk->num_col_stats;
+    if (stop > row->num_fields) stop = row->num_fields;
+    int first = ctx->col_first < stop ? ctx->col_first : stop;
+    for (int f = 0; f < first; f++) values[f] = CIMPORT_NO_VALUE;
+    for (int f = first; f < stop; f++)
+        values[f] = cimport_accumulate_known(ctx, &chunk->col_stats[f], &fields[f],
+                                             ctx->col_force[f], known ? known + f : NULL);
+    for (int f = stop; f < row->num_fields; f++) values[f] = CIMPORT_NO_VALUE;
+}
+
 static void cimport_infer_column_types(CImportContext *ctx) {
     size_t total_data_rows = 0;
     ctx->strl_bytes = 0;
@@ -747,10 +769,8 @@ static void cimport_infer_column_types(CImportContext *ctx) {
     int line_one = 0;
     if (!ctx->has_header && ctx->num_chunks && ctx->chunks[0].num_rows) {
         char autoheader[8] = "";
-        size_t first_line, last_line;
         SF_macro_use("___cimport_autoheader", autoheader, sizeof(autoheader) - 1);
-        cimport_row_range(&first_line, &last_line);
-        if (first_line <= 1) line_one = strcmp(autoheader, "1") != 0 ? 1 : -1;
+        if (ctx->first_line <= 1) line_one = strcmp(autoheader, "1") != 0 ? 1 : -1;
     }
 
     /* Merge the per-chunk statistics gathered by the parse workers. Every data
@@ -1023,15 +1043,20 @@ static void *cimport_expand_task(void *arg) {
     if (!new_stats) { task->rc = 920; return NULL; }
     cimport_init_col_stats(new_stats + chunk->num_col_stats, new_num - chunk->num_col_stats);
     chunk->col_stats = new_stats;
+    int stop = cimport_col_stop(ctx);
+    if (cimport_has_rowrange(ctx) || stop <= chunk->num_col_stats || stop <= ctx->col_first) {
+        chunk->num_col_stats = new_num;
+        return NULL;
+    }
     size_t start_row = (task->chunk == 0 && ctx->has_header) ? 1 : 0;
     for (size_t r = start_row; r < chunk->num_rows; r++) {
         CImportParsedRow *row = chunk->rows[r];
         if (row->num_fields <= chunk->num_col_stats) continue;
         uint64_t *values = cimport_row_values(row);
         CImportFieldRef field = {row->offset, 0};
-        for (int f = 0; f < row->num_fields && f < new_num; f++) {
+        for (int f = 0; f < row->num_fields && f < stop; f++) {
             field.length = row->lengths[f];
-            if (f >= chunk->num_col_stats)
+            if (f >= chunk->num_col_stats && f >= ctx->col_first)
                 values[f] = cimport_accumulate_field(ctx, &new_stats[f], &field, ctx->col_force[f]);
             field.offset += CIMPORT_FIELD_LENGTH(field) + 1;
         }
@@ -1112,10 +1137,7 @@ static uint64_t cimport_cache_limit(void)
 
 static bool cimport_cache_eligible(CImportContext *ctx)
 {
-    if (ctx->file_size < CIMPORT_STREAM_THRESHOLD) return false;
-    size_t first, last;
-    cimport_row_range(&first, &last);
-    return !first && !last;
+    return ctx->file_size >= CIMPORT_STREAM_THRESHOLD && !cimport_has_rowrange(ctx);
 }
 
 static bool cimport_should_stream(CImportContext *ctx)
@@ -1126,7 +1148,7 @@ static bool cimport_should_stream(CImportContext *ctx)
 static bool cimport_flush_cache(CImportContext *ctx, CImportParsedChunk *chunk,
                                 CImportCacheBuilder *builder)
 {
-    for (int col = 0; col < ctx->num_columns; col++)
+    for (int col = builder->first; col < builder->stop; col++)
         builder->numeric[col] = ctx->col_force[col] == CIMPORT_FORCE_NUMERIC ||
             (ctx->col_force[col] != CIMPORT_FORCE_STRING && !chunk->col_stats[col].seen_string);
     CImportCachedBlock *block = cimport_cache_pack(builder, &ctx->cache_budget, SV_missval,
@@ -1270,11 +1292,18 @@ static void *cimport_parse_chunk_parallel(void *arg) {
     CImportCacheBuilder builder = {0};
     double *row_values = NULL;
     bool caching = ctx->compact_rows && !cimport_cache_init(&builder, ctx->num_columns);
+    const int stop = cimport_col_stop(ctx);
+    const int first = ctx->col_first < stop ? ctx->col_first : stop;
+    if (caching) {
+        builder.first = first;
+        builder.stop = stop;
+    }
     row_values = ctools_safe_malloc2((size_t)ctx->num_columns, sizeof(double));
     if (!row_values && caching) { cimport_cache_destroy(&builder); caching = false; }
     /* The fused scalar decoder wins for one chunk; parallel chunks retain
      * SIMD structure scanning, which measured faster at higher thread counts. */
-    bool try_numeric = row_values && ctx->plain_numbers && ctx->num_chunks == 1;
+    bool try_numeric = row_values && ctx->plain_numbers && ctx->num_chunks == 1 &&
+        !cimport_has_rowrange(ctx) && !ctx->col_first && !ctx->col_last;
     const char *ptr = task->start;
     const char *end = task->end;
     bool trailing_empty = task->chunk_id == ctx->num_chunks - 1 && cimport_trailing_empty_line(ctx, end);
@@ -1340,7 +1369,10 @@ static void *cimport_parse_chunk_parallel(void *arg) {
         }
 
         if ((ctx->stream_rows || ctx->compact_rows) && !is_header_row) {
-            for (int f = 0; f < num_fields && f < chunk->num_col_stats; f++) {
+            /* Even when a full cache forces a second pass, only these
+             * columns contribute to inference. Ragged expansion reparses. */
+            int f = first;
+            for (; f < num_fields && f < stop; f++) {
                 uint64_t bits = cimport_accumulate_known(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f], fused ? row_values + f : NULL);
                 if (caching) {
                     double value = SV_missval;
@@ -1352,7 +1384,7 @@ static void *cimport_parse_chunk_parallel(void *arg) {
                 }
             }
             if (caching) {
-                for (int f = num_fields; f < ctx->num_columns; f++) row_values[f] = SV_missval;
+                for (; f < stop; f++) row_values[f] = SV_missval;
                 cimport_cache_append(&builder, field_buf, num_fields, row_values,
                     (uint64_t)(ptr - ctx->file_data), (uint64_t)(next_row - ctx->file_data));
                 if (builder.rows == builder.capacity) caching = cimport_flush_cache(ctx, chunk, &builder);
@@ -1375,12 +1407,7 @@ static void *cimport_parse_chunk_parallel(void *arg) {
                 atomic_store(&ctx->error_code, 920);
                 break;
             }
-            uint64_t *values = cimport_row_values(row);
-            for (int f = 0; f < num_fields; f++) {
-                values[f] = !is_header_row && f < chunk->num_col_stats
-                    ? cimport_accumulate_known(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f], fused ? row_values + f : NULL)
-                    : CIMPORT_NO_VALUE;
-            }
+            cimport_type_retained_row(ctx, chunk, row, field_buf, fused ? row_values : NULL, is_header_row);
             chunk->rows[chunk->num_rows] = row;
         }
         chunk->num_rows++;
@@ -1709,6 +1736,7 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
       return cimport_fail(ctx, normalize_rc);
     }
 
+    cimport_row_range(&ctx->first_line, &ctx->last_line);
     /* Auto-detect delimiter if not specified (delimiter == '\0') */
     if (ctx->delimiter == '\0') {
         /* Native scans from the varnames(#) row, or over the rowrange() lines
@@ -1717,8 +1745,8 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
         char autoheader[8] = "";
         SF_macro_use("___cimport_autoheader", autoheader, sizeof(autoheader) - 1);
         if (!ctx->has_header || strcmp(autoheader, "1") != 0) {
-            cimport_row_range(&first, &last);
-            if (ctx->has_header) first = (size_t)ctx->skip_rows + 1;
+            first = ctx->has_header ? (size_t)ctx->skip_rows + 1 : ctx->first_line;
+            last = ctx->last_line;
         }
         ctx->delimiter = cimport_auto_detect_delimiter(
             ctx->file_data, ctx->file_size, ctx->bindquotes, first, last);
@@ -1792,7 +1820,8 @@ parse_rows:
             return cimport_fail(ctx, 920);
         }
         double *row_values = ctools_safe_malloc2((size_t)ctx->num_columns, sizeof(double));
-        bool try_numeric = row_values && ctx->plain_numbers;
+        bool try_numeric = row_values && ctx->plain_numbers &&
+            !cimport_has_rowrange(ctx) && !ctx->col_first && !ctx->col_last;
         bool failed = false;
         const char *ptr = ctx->file_data;
         const char *end = ctx->file_data + ctx->file_size;
@@ -1860,12 +1889,7 @@ parse_rows:
                 failed = true;
                 break;
             }
-            uint64_t *values = cimport_row_values(row);
-            for (int f = 0; f < num_fields; f++) {
-                values[f] = !is_header_row && f < chunk->num_col_stats
-                    ? cimport_accumulate_known(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f], fused ? row_values + f : NULL)
-                    : CIMPORT_NO_VALUE;
-            }
+            cimport_type_retained_row(ctx, chunk, row, field_buf, fused ? row_values : NULL, is_header_row);
             chunk->rows[chunk->num_rows++] = row;
 
             if (num_fields > chunk->max_fields_in_chunk) {
@@ -3200,17 +3224,6 @@ static ST_retcode cimport_blob(int col, int row, size_t offset) {
  *             [uint32 patches p][p uint32 indices into the n rows]
  *             [p uint32 lengths][their bytes]; a patched row has length 0 in
  *             the first list. */
-#define CIMPORT_BLOB_VERSION 3
-/* Both limits can be set at build time, as CIMPORT_STREAM_THRESHOLD and
- * CIMPORT_CACHE_BUDGET can, so that a small file exercises the cuts. */
-#ifndef CIMPORT_BLOB_BLOCK_ROWS
-#define CIMPORT_BLOB_BLOCK_ROWS 65536
-#endif
-/* A block ends early once its rows span this many source bytes, which also
- * bounds its region and its byte payload (decoding never lengthens text). */
-#ifndef CIMPORT_BLOB_BLOCK_BYTES
-#define CIMPORT_BLOB_BLOCK_BYTES ((uint64_t)64 << 20)
-#endif
 
 enum { CIMPORT_BLOB_EMPTY = 0, CIMPORT_BLOB_DIRECT, CIMPORT_BLOB_BYTES };
 
@@ -3804,24 +3817,6 @@ done:
 }
 
 
-/* A short-lived file. On Windows it is marked temporary, which asks the cache
- * manager to keep it in memory rather than write it out; the ado erases it
- * once read. */
-static FILE *cimport_open_temporary(const char *path) {
-#ifdef _WIN32
-    HANDLE h = ctools_create_file(path, GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS,
-                                  FILE_ATTRIBUTE_TEMPORARY);
-    if (h == INVALID_HANDLE_VALUE) return NULL;
-    int fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY);
-    if (fd < 0) { CloseHandle(h); return NULL; }
-    FILE *f = _fdopen(fd, "wb");
-    if (!f) _close(fd);
-    return f;
-#else
-    return ctools_fopen(path, "wb");
-#endif
-}
-
 /* The in-memory strL transfer, for Stata 16 and later (cimport.ado,
  * _cimport_read_blobmem). cimport blobmem builds every block of the strL
  * columns named in local __cimport_longcolumns as CImportBlobMem, held in the
@@ -4000,14 +3995,7 @@ static ST_retcode cimport_blobs(void) {
 
     FILE *out = NULL;
     if (!rc && !(out = cimport_open_temporary(path))) rc = 603;
-    if (!rc) {
-        uint32_t head[3] = {CIMPORT_BLOB_VERSION, (uint32_t)ncols, direct ? 1u : 0u};
-        double source = direct ? (double)ctx->mmap_size : 0;
-        uint32_t plen = direct ? (uint32_t)strlen(ctx->filename) : 0;
-        if (fwrite(head, sizeof(head), 1, out) != 1 || fwrite(&source, sizeof(source), 1, out) != 1 ||
-            fwrite(&plen, sizeof(plen), 1, out) != 1 ||
-            (plen && fwrite(ctx->filename, 1, plen, out) != plen)) rc = 693;
-    }
+    if (!rc) rc = cimport_blob_header(out, (uint32_t)ncols, direct ? ctx->filename : NULL, ctx->mmap_size);
 
     /* Blocks are built in parallel a wave at a time and written in order, so
      * at most one wave of serialized blocks is held at once. */

@@ -38,7 +38,7 @@ This page lists the main options and stored results. `help civreghdfe` lists all
 | Option | Description |
 |--------|-------------|
 | `absorb(varlist)` | Categorical fixed effects to absorb (optional). Heterogeneous slopes are specified as in reghdfe (`id#c.x`, `id##c.x`, `id##c.(x z)`, up to ten intercepts and slopes in the compiled fit) and are not allowed with `vce(bootstrap)`, `fevce()` or `wildbootstrap()` |
-| `absorb(newvar=absvar ...)`, `absorb(..., savefe)` | Save named effects in `newvar` and unnamed effects in `__hdfe#__` with `savefe`. The names must be new, and `__hdfe#__` must not exist even for an effect you name. The first effect with an intercept includes the constant. The command recovers the coefficients of partialled controls before computing the effects. See [Prediction](#prediction) for the distinction between a saved effect and `predict, d` |
+| `absorb(newvar=absvar ...)`, `absorb(..., savefe)` | Save named effects in `newvar` and unnamed effects in `__hdfe#__` with `savefe`. The names must be new and distinct from all other outputs. Saving effects or mobility groups requires an absorbed intercept. The first effect with an intercept includes the constant. The command recovers the coefficients of partialled controls before computing the effects. See [Prediction](#prediction) for the distinction between a saved effect and `predict, d` |
 
 ### Variance and standard error options
 

@@ -20,7 +20,10 @@ from tests.repo import check_build as deps
 
 
 def dependencies_output(*args):
-    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
+    # readelf and objdump translate the field labels parsed below.
+    return subprocess.check_output(
+        args, text=True, stderr=subprocess.STDOUT, env={**os.environ, "LC_ALL": "C"}
+    )
 
 
 def dependencies_version(value):
@@ -38,6 +41,14 @@ def dependencies_check_macos(path, arch=None, archive=False):
             f"{path}: deployment target must be macOS 11.0 or earlier; found {sorted(set(mins))}"
         )
     if not archive:
+        # A relocatable object or executable can have the right architecture
+        # and deployment target without being a loadable Stata plugin.
+        select = ("-arch", arch) if arch else ()
+        if not re.search(r"\bBUNDLE\b", dependencies_output("otool", "-hv", *select, str(path))):
+            raise ValueError(f"{path}: expected a Mach-O bundle")
+        exports = dependencies_output("nm", "-gUj", *select, str(path)).split()
+        if set(exports) != {"_pginit", "_stata_call"}:
+            raise ValueError(f"{path}: expected only pginit and stata_call exports")
         dependencies = re.findall(
             r"^\s+(\S+) \(compatibility", dependencies_output("otool", "-L", str(path)), re.M
         )
@@ -55,9 +66,15 @@ dependencies_LINUX_EXPORTS = {"stata_call", "pginit"}
 
 
 def dependencies_check_linux(path):
-    needed = set(
-        re.findall(r"Shared library: \[(.*?)\]", dependencies_output("readelf", "-d", str(path)))
-    )
+    header = dependencies_output("readelf", "-h", str(path))
+    if not (re.search(r"Class:\s+ELF64\b", header)
+            and re.search(r"Type:\s+DYN\b", header)
+            and re.search(r"Machine:\s+(?:Advanced Micro Devices )?X86-64\b", header, re.I)):
+        raise ValueError(f"{path}: expected an x86-64 ELF shared object")
+    dynamic = dependencies_output("readelf", "-d", str(path))
+    if re.search(r"\(FLAGS_1\).*\bPIE\b", dynamic):
+        raise ValueError(f"{path}: executable instead of a shared object")
+    needed = set(re.findall(r"Shared library: \[(.*?)\]", dynamic))
     allowed = {
         "libc.so.6",
         "libm.so.6",
@@ -88,12 +105,20 @@ def dependencies_check_linux(path):
     symbols = dependencies_output("readelf", "-W", "--dyn-syms", str(path))
     # Only the plugin entry points may be exported; a leaked runtime symbol
     # could bind to another OpenMP runtime loaded in the same Stata process.
-    exported = {
-        name.split("@")[0]
-        for name in re.findall(
-            r"^\s*\d+:\s+\S+\s+\S+\s+(?:FUNC|OBJECT|TLS)\s+(?:GLOBAL|WEAK)\s+\S+\s+(?!UND)\S+\s+(\S+)", symbols, re.M
-        )
-    }
+    exported = set()
+    functions = set()
+    for line in symbols.splitlines():
+        fields = line.split()
+        if len(fields) < 8 or not fields[0].endswith(":"):
+            continue
+        kind, binding, visibility, index, name = fields[3:8]
+        if index == "UND" or binding not in ("GLOBAL", "WEAK"):
+            continue
+        exported.add(name.split("@")[0])
+        if kind == "FUNC" and visibility in ("DEFAULT", "PROTECTED"):
+            functions.add(name.split("@@")[0])
+    if dependencies_LINUX_EXPORTS - functions:
+        raise ValueError(f"{path}: missing Stata entry points: {sorted(dependencies_LINUX_EXPORTS - functions)}")
     if exported - dependencies_LINUX_EXPORTS:
         raise ValueError(f"{path}: exports symbols besides the plugin entry points: {sorted(exported - dependencies_LINUX_EXPORTS)[:8]}")
     unbound = [
@@ -108,10 +133,16 @@ def dependencies_check_linux(path):
 
 
 def dependencies_check_windows(path):
-    dependencies = {
-        d.lower()
-        for d in re.findall(r"DLL Name:\s*(\S+)", dependencies_output("objdump", "-p", str(path)))
-    }
+    info = dependencies_output("objdump", "-p", str(path))
+    # objdump also accepts Mach-O, ELF and ordinary executables. An empty
+    # Windows import list from one of those must never certify the plugin.
+    if not (re.search(r"file format (?:pei|coff)-x86-64\s*$", info, re.M)
+            and re.search(r"^Magic\s+020b\b", info, re.M)
+            and re.search(r"^\s*DLL\s*$", info, re.M)):
+        raise ValueError(f"{path}: expected a Windows x86-64 PE32+ DLL")
+    dependencies = {d.lower() for d in re.findall(r"DLL Name:\s*(\S+)", info)}
+    if not dependencies:
+        raise ValueError(f"{path}: missing Windows DLL imports")
     allowed = {
         "kernel32.dll",
         "msvcrt.dll",
@@ -126,6 +157,16 @@ def dependencies_check_windows(path):
     }
     if unexpected:
         raise ValueError(f"{path}: non-system DLL dependencies: {unexpected}")
+    # GNU objdump prints bracketed ordinals (with optional base and hint).
+    # LLVM objdump prints an ordinal followed by a hexadecimal RVA.
+    table = re.split(r"^\[Ordinal/Name Pointer\] Table|^Export Table:", info, maxsplit=1, flags=re.M)
+    exports = set()
+    if len(table) == 2:
+        for line in table[1].split("\n\n", 1)[0].splitlines():
+            if re.match(r"\s*(?:\[\s*\d+\]|\d+\s+0x[\da-fA-F]+)\s+", line):
+                exports.add(line.split()[-1])
+    if exports != {"pginit", "stata_call"}:
+        raise ValueError(f"{path}: expected only pginit and stata_call exports, found {sorted(exports)}")
 
 
 def dependencies_main(argv=None):
@@ -189,6 +230,8 @@ def build_dependency_metadata():
 
     mac = {
         "lipo": "arm64\n",
+        "otool-hv": "MH_MAGIC_64 ARM64 ALL 0x00 BUNDLE 16 2128 NOUNDEFS\n",
+        "nm-gUj": "_pginit\n_stata_call\n",
         "otool-l": "cmd LC_BUILD_VERSION\n minos 11.0\n",
         "otool-L": "plugin:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n",
     }
@@ -198,6 +241,12 @@ def build_dependency_metadata():
 
     deps.dependencies_output = mac_output
     deps.dependencies_check_macos(Path("plugin"), "arm64")
+    for key, value in (("otool-hv", "MH_MAGIC_64 ARM64 ALL 0x00 EXECUTE"),
+                       ("nm-gUj", "_pginit\n"), ("nm-gUj", mac["nm-gUj"] + "_omp_get_num_threads\n")):
+        previous, mac[key] = mac[key], value
+        with pytest.raises(ValueError):
+            deps.dependencies_check_macos(Path("plugin"), "arm64")
+        mac[key] = previous
     mac["otool-l"] = "cmd LC_BUILD_VERSION\n minos 26.0\n"
     with pytest.raises(ValueError):
         deps.dependencies_check_macos(Path("runtime.a"), "arm64", archive=True)
@@ -206,6 +255,7 @@ def build_dependency_metadata():
     with pytest.raises(ValueError):
         deps.dependencies_check_macos(Path("plugin"), "arm64")
     linux = {
+        "-h": "Class: ELF64\nType: DYN (Shared object file)\nMachine: Advanced Micro Devices X86-64\n",
         "-d": "Shared library: [libc.so.6]\nShared library: [libm.so.6]\nShared library: [libpthread.so.0]",
         "--version-info": "Name: GLIBC_2.2.5\nName: GLIBC_2.17",
         "--dyn-syms": (
@@ -220,6 +270,13 @@ def build_dependency_metadata():
     deps.dependencies_check_linux(Path("plugin"))
     accepted = dict(linux)
     for key, value in (
+        ("-h", accepted["-h"].replace("X86-64", "AArch64")),
+        ("-h", accepted["-h"].replace("ELF64", "ELF32")),
+        ("-h", accepted["-h"].replace("DYN", "EXEC")),
+        ("-d", accepted["-d"] + "\n (FLAGS_1) Flags: PIE"),
+        ("--dyn-syms", accepted["--dyn-syms"].split("  4:")[0]),
+        ("--dyn-syms", accepted["--dyn-syms"].replace("FUNC GLOBAL", "OBJECT GLOBAL")),
+        ("--dyn-syms", accepted["--dyn-syms"].replace("12 stata_call", "UND stata_call")),
         ("--version-info", "Name: GLIBC_2.18"),
         ("--version-info", "Name: GLIBC_2.34"),
         ("--version-info", "Name: GOMP_4.0"),
@@ -237,9 +294,30 @@ def build_dependency_metadata():
         with pytest.raises(ValueError):
             deps.dependencies_check_linux(Path("plugin"))
     linux.update(accepted)
-    for dll in ("libwinpthread-1.dll", "libgomp-1.dll", "libomp.dll"):
-        deps.dependencies_output = lambda *args: "DLL Name: KERNEL32.dll\nDLL Name: " + dll
+    win = ("plugin: file format pei-x86-64\nCharacteristics 0x2022\n\tDLL\nMagic 020b (PE32+)\n"
+           "DLL Name: KERNEL32.dll\n[Ordinal/Name Pointer] Table -- Ordinal Base 1\n"
+           "[   0] +base[   1] 0000 pginit\n[   1] +base[   2] 0001 stata_call\n")
+    llvm = ("plugin: file format coff-x86-64\n\tDLL\nMagic 020b (PE32+)\n"
+            "DLL Name: KERNEL32.dll\nExport Table:\n Ordinal RVA Name\n"
+            "   1 0x1234 pginit\n   2 0x5678 stata_call\n")
+    deps.dependencies_output = lambda *args: output
+    for output in (win, llvm, win.replace("+base[   1] 0000 ", "").replace("+base[   2] 0001 ", "")):
+        deps.dependencies_check_windows(Path("plugin"))
+    for output in (
+        "plugin: file format mach-o arm64\n",
+        win.replace("pei-x86-64", "pei-i386"),
+        win.replace("020b", "010b"),
+        win.replace("\tDLL\n", ""),
+        win.replace("DLL Name: KERNEL32.dll", ""),
+        win.replace("pginit", "other"),
+        llvm.split("Export Table:")[0],
+        llvm + "   3 0x789a extra\n",
+    ):
         with pytest.raises(ValueError):
+            deps.dependencies_check_windows(Path("plugin"))
+    for dll in ("libwinpthread-1.dll", "libgomp-1.dll", "libomp.dll"):
+        output = win.replace("KERNEL32.dll", "KERNEL32.dll\nDLL Name: " + dll)
+        with pytest.raises(ValueError, match="non-system DLL"):
             deps.dependencies_check_windows(Path("plugin"))
     print("PASS dependency rejection fixtures")
 

@@ -21,6 +21,7 @@
 #include "stplugin.h"
 #include "ctools_types.h"
 #include "ctools_runtime.h"
+#include "ctools_parse.h"
 #include "../ctools_config.h"
 #include "../ctools_hdfe_utils.h"
 #include "hdfe/hdfe_remap.h"
@@ -853,7 +854,7 @@ static int compare_rank(const void *a, const void *b)
  * Main Computation Function
  * ======================================================================== */
 
-static ST_retcode do_compute_bins(void) {
+static ST_retcode do_compute_bins(ST_int maxbins) {
     BinscatterConfig config;
     BinscatterResults results;
     ST_retcode rc;
@@ -880,6 +881,16 @@ static ST_retcode do_compute_bins(void) {
     /* Read configuration */
     rc = read_config(&config);
     if (rc != CBINSCATTER_OK) return rc;
+
+    /* Only deterministic, explicitly discrete residuals can be recomputed
+     * on demand. The sizing pass must never write observation-level data. */
+    const ST_int bin_rows = SF_row("__cbinscatter_bins");
+    if (maxbins && (bin_rows < 1 || maxbins < bin_rows || !config.discrete ||
+                    config.method != 0 || !(config.has_controls || config.has_absorb) ||
+                    config.has_xq || config.genxq || config.rand_mode)) {
+        rc = CBINSCATTER_ERR_SYNTAX;
+        goto cleanup;
+    }
 
     /* Verbose output handled by .ado file using stored scalars */
 
@@ -1210,11 +1221,9 @@ static ST_retcode do_compute_bins(void) {
         if (rc != CBINSCATTER_OK) goto cleanup;
     }
 
-    /* store_results writes every group's bins into __cbinscatter_bins, which
-     * the ado sized (for discrete, from the number of distinct values, up to
-     * c(max_matdim)). Bins that cannot be stored fail here, before the
-     * binsreg adjustment does N x bins work. */
-    const ST_int bin_capacity = SF_row("__cbinscatter_bins");
+    /* Enforce the Stata limit even when the initial matrix is smaller.
+     * Fail before the binsreg adjustment does N x bins work. */
+    const ST_int bin_capacity = maxbins ? maxbins : bin_rows;
     ST_int bins_used = 0;
 
     /* Process each by-group */
@@ -1388,6 +1397,14 @@ static ST_retcode do_compute_bins(void) {
     /* Fit lines if requested (on the mean-restored residuals for the classic
      * method with controls/absorb, as binscatter does) */
     t_fit = t_bins;
+    if (maxbins && bins_used > bin_rows) {
+        /* Return the exact size before fitting or storing any results.
+         * The next call has no maxbins option and must fit its matrix. */
+        char needed[32];
+        snprintf(needed, sizeof(needed), "%d", (int)bins_used);
+        rc = SF_macro_save("___cbinscatter_retry", needed);
+        goto timing;
+    }
     if (config.linetype > 0 && !binsreg_joint_fit && config.n_rd > 0) {
         rc = fit_all_groups_rd(y, x, group_start, weights, N_valid, &config, &results);
         if (rc != CBINSCATTER_OK) goto cleanup;
@@ -1405,6 +1422,7 @@ static ST_retcode do_compute_bins(void) {
     /* Store results to Stata */
     rc = store_results(&results, &config);
 
+timing:
     t_total = ctools_timer_seconds() - t_start;
 
     /* Store timing info */
@@ -1454,7 +1472,16 @@ ST_retcode cbinscatter_main(const char *args) {
     }
 
     if (strcmp(args, "compute_bins") == 0) {
-        return do_compute_bins();
+        return do_compute_bins(0);
+    }
+    static const char probe[] = "compute_bins maxbins=";
+    if (strncmp(args, probe, sizeof(probe) - 1) == 0) {
+        int maxbins;
+        if (strpbrk(args + sizeof(probe) - 1, " \t\r\n") ||
+            ctools_parse_int_option(args, "maxbins", &maxbins) != CTOOLS_PARSE_OK ||
+            maxbins < 1)
+            return CBINSCATTER_ERR_SYNTAX;
+        return do_compute_bins(maxbins);
     }
 
     char msg[256];

@@ -48,27 +48,19 @@
     "ctools"
   ],
   "timer": "Stata timer around the command, excluding data generation, loading and checks.",
-  "comparisons_not_measured": {
-    "xhdfe": "the reference command was not installed",
-    "xhdfe_1fe": "the reference command was not installed",
-    "xhdfe_3fe": "the reference command was not installed",
-    "xhdfe_4fe": "the reference command was not installed",
-    "xhdfe_5fe": "the reference command was not installed",
-    "xhdfe_cluster": "the reference command was not installed",
-    "xhdfe_aw": "the reference command was not installed"
-  },
+  "comparisons_not_measured": {},
   "command_runs": {
     "export": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -78,16 +70,16 @@
       ]
     },
     "export_excel": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -95,16 +87,16 @@
       ]
     },
     "export_spss": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -113,16 +105,16 @@
       ]
     },
     "export_sasxport8": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -131,16 +123,16 @@
       ]
     },
     "export_dbase": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -149,16 +141,16 @@
       ]
     },
     "export_pq": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -168,16 +160,16 @@
       ]
     },
     "import": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -187,16 +179,16 @@
       ]
     },
     "import_excel": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -204,16 +196,16 @@
       ]
     },
     "import_spss": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -222,16 +214,16 @@
       ]
     },
     "import_sas": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -240,16 +232,16 @@
       ]
     },
     "import_sasxport8": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -258,16 +250,16 @@
       ]
     },
     "import_dbase": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -276,16 +268,16 @@
       ]
     },
     "import_parquet": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -295,16 +287,16 @@
       ]
     },
     "import_pq": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -314,16 +306,16 @@
       ]
     },
     "sort": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -333,16 +325,16 @@
       ]
     },
     "sort_str": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -352,16 +344,16 @@
       ]
     },
     "merge": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -371,16 +363,16 @@
       ]
     },
     "merge_11": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -390,16 +382,16 @@
       ]
     },
     "join": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -409,16 +401,16 @@
       ]
     },
     "joinby": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -428,16 +420,16 @@
       ]
     },
     "reshape_wide": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -447,16 +439,16 @@
       ]
     },
     "reshape_long": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -466,16 +458,16 @@
       ]
     },
     "greshape_wide": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -485,16 +477,16 @@
       ]
     },
     "greshape_long": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -504,16 +496,16 @@
       ]
     },
     "fastreshape_wide": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -523,16 +515,16 @@
       ]
     },
     "fastreshape_long": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -542,16 +534,16 @@
       ]
     },
     "collapse_mean": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -561,16 +553,16 @@
       ]
     },
     "collapse_stats": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -580,16 +572,16 @@
       ]
     },
     "collapse_str": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -599,16 +591,16 @@
       ]
     },
     "collapse_w": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -618,16 +610,16 @@
       ]
     },
     "gcollapse_mean": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -637,16 +629,16 @@
       ]
     },
     "gcollapse_stats": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -656,16 +648,16 @@
       ]
     },
     "gcollapse_str": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -675,16 +667,16 @@
       ]
     },
     "gcollapse_w": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -694,16 +686,16 @@
       ]
     },
     "fcollapse_mean": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -713,16 +705,16 @@
       ]
     },
     "fcollapse_stats": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -732,16 +724,16 @@
       ]
     },
     "fcollapse_str": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -751,16 +743,16 @@
       ]
     },
     "fcollapse_w": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -770,16 +762,16 @@
       ]
     },
     "egen_mean": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -789,16 +781,16 @@
       ]
     },
     "egen_tag": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -808,16 +800,16 @@
       ]
     },
     "egen_group": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -827,16 +819,16 @@
       ]
     },
     "egen_median": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -846,16 +838,16 @@
       ]
     },
     "gegen_mean": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -865,16 +857,16 @@
       ]
     },
     "gegen_tag": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -884,16 +876,16 @@
       ]
     },
     "gegen_group": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -903,16 +895,16 @@
       ]
     },
     "gegen_median": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -922,16 +914,16 @@
       ]
     },
     "sample": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -941,16 +933,16 @@
       ]
     },
     "bsample": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -960,16 +952,16 @@
       ]
     },
     "encode": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -979,16 +971,16 @@
       ]
     },
     "decode": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -998,16 +990,16 @@
       ]
     },
     "destring": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1017,16 +1009,16 @@
       ]
     },
     "replace": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1036,16 +1028,16 @@
       ]
     },
     "replace_if": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1055,16 +1047,16 @@
       ]
     },
     "replace_float": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1074,16 +1066,16 @@
       ]
     },
     "replace_int": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1093,16 +1085,16 @@
       ]
     },
     "replace_str": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1112,16 +1104,16 @@
       ]
     },
     "distinct": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1131,16 +1123,16 @@
       ]
     },
     "gdistinct": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1150,16 +1142,16 @@
       ]
     },
     "ineqdeco": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1169,16 +1161,16 @@
       ]
     },
     "ineqdec0": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1188,16 +1180,16 @@
       ]
     },
     "ipolate": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1207,16 +1199,16 @@
       ]
     },
     "cipolate": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1226,16 +1218,16 @@
       ]
     },
     "tsfill": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1245,16 +1237,16 @@
       ]
     },
     "tsfill_full": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1264,16 +1256,16 @@
       ]
     },
     "tsfill_ts": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1283,16 +1275,16 @@
       ]
     },
     "split": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1302,16 +1294,16 @@
       ]
     },
     "rangejoin": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1321,16 +1313,16 @@
       ]
     },
     "rangejoin_wide": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1339,16 +1331,16 @@
       ]
     },
     "geonear": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1357,16 +1349,16 @@
       ]
     },
     "geodist": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1376,16 +1368,16 @@
       ]
     },
     "winsor": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1395,16 +1387,16 @@
       ]
     },
     "winsor2": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1414,16 +1406,16 @@
       ]
     },
     "rangestat": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1433,16 +1425,16 @@
       ]
     },
     "rangestat_stats": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1452,16 +1444,16 @@
       ]
     },
     "rangestat_x": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1470,16 +1462,16 @@
       ]
     },
     "binscatter": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1489,16 +1481,16 @@
       ]
     },
     "binscatter_controls": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1508,16 +1500,16 @@
       ]
     },
     "binscatter2": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1527,16 +1519,16 @@
       ]
     },
     "binscatter2_controls": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1546,16 +1538,16 @@
       ]
     },
     "binscatter2_absorb": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1565,16 +1557,16 @@
       ]
     },
     "binscatter2_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1584,16 +1576,16 @@
       ]
     },
     "binscatter2_4fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1603,16 +1595,16 @@
       ]
     },
     "binscatter2_5fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1622,16 +1614,16 @@
       ]
     },
     "binsreg": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1641,16 +1633,16 @@
       ]
     },
     "binsreg_absorb": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1660,16 +1652,16 @@
       ]
     },
     "binsreg_controls": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1679,16 +1671,16 @@
       ]
     },
     "binsreg_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1698,16 +1690,16 @@
       ]
     },
     "binsreg_4fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1717,16 +1709,16 @@
       ]
     },
     "binsreg_5fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1736,16 +1728,16 @@
       ]
     },
     "reghdfe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1755,16 +1747,16 @@
       ]
     },
     "reghdfe_1fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1774,16 +1766,16 @@
       ]
     },
     "reghdfe_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1793,16 +1785,16 @@
       ]
     },
     "reghdfe_4fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1812,16 +1804,16 @@
       ]
     },
     "reghdfe_5fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1831,16 +1823,16 @@
       ]
     },
     "reghdfe_cluster": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1850,16 +1842,16 @@
       ]
     },
     "reghdfe_aw": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1869,16 +1861,16 @@
       ]
     },
     "fereg": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1888,16 +1880,16 @@
       ]
     },
     "fereg_1fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1907,16 +1899,16 @@
       ]
     },
     "fereg_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1926,16 +1918,16 @@
       ]
     },
     "fereg_4fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1945,16 +1937,16 @@
       ]
     },
     "fereg_5fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1964,16 +1956,16 @@
       ]
     },
     "fereg_cluster": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -1983,16 +1975,16 @@
       ]
     },
     "fereg_aw": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2002,16 +1994,16 @@
       ]
     },
     "ivreghdfe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2021,16 +2013,16 @@
       ]
     },
     "ivreghdfe_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2040,16 +2032,16 @@
       ]
     },
     "ivreghdfe_4fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2059,16 +2051,16 @@
       ]
     },
     "ivreghdfe_5fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2078,16 +2070,16 @@
       ]
     },
     "ivreghdfe_cluster": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2097,16 +2089,16 @@
       ]
     },
     "ppmlhdfe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2115,16 +2107,16 @@
       ]
     },
     "ppmlhdfe_1fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2133,16 +2125,16 @@
       ]
     },
     "ppmlhdfe_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2151,16 +2143,16 @@
       ]
     },
     "ppmlhdfe_4fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2169,16 +2161,16 @@
       ]
     },
     "ppmlhdfe_5fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2187,16 +2179,16 @@
       ]
     },
     "ppmlhdfe_cluster": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2205,16 +2197,16 @@
       ]
     },
     "feppml": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2224,16 +2216,16 @@
       ]
     },
     "feppml_1fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2243,16 +2235,16 @@
       ]
     },
     "feppml_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2262,16 +2254,16 @@
       ]
     },
     "feppml_4fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2281,16 +2273,16 @@
       ]
     },
     "feppml_5fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2300,16 +2292,16 @@
       ]
     },
     "feppml_cluster": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2319,16 +2311,16 @@
       ]
     },
     "hdfe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2338,16 +2330,16 @@
       ]
     },
     "hdfe_1fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2357,16 +2349,16 @@
       ]
     },
     "hdfe_3fe": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2376,16 +2368,16 @@
       ]
     },
     "hdfe_many": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2395,16 +2387,16 @@
       ]
     },
     "psmatch2": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2414,16 +2406,16 @@
       ]
     },
     "psmatch2_nn5": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2432,16 +2424,16 @@
       ]
     },
     "psmatch2_probit": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2450,16 +2442,16 @@
       ]
     },
     "psmatch2_ate": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2468,16 +2460,16 @@
       ]
     },
     "qreg": {
-      "date": "2026-12-03",
-      "release": "1.5.2",
-      "plugin_protocol": 6,
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2486,16 +2478,16 @@
       ]
     },
     "append": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2505,16 +2497,16 @@
       ]
     },
     "append_many": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2524,16 +2516,16 @@
       ]
     },
     "append_wide": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2542,16 +2534,16 @@
       ]
     },
     "append_str": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2560,16 +2552,16 @@
       ]
     },
     "generate": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2579,16 +2571,16 @@
       ]
     },
     "generate_if": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2598,16 +2590,16 @@
       ]
     },
     "generate_float": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2617,16 +2609,16 @@
       ]
     },
     "generate_fn": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2636,16 +2628,16 @@
       ]
     },
     "generate_lag": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2655,16 +2647,16 @@
       ]
     },
     "generate_str": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2674,16 +2666,16 @@
       ]
     },
     "generate_random": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2693,16 +2685,16 @@
       ]
     },
     "statsby": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2712,16 +2704,16 @@
       ]
     },
     "statsby_sum": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2731,16 +2723,16 @@
       ]
     },
     "statsby_many": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2748,16 +2740,16 @@
       ]
     },
     "statsby_generic": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2767,16 +2759,16 @@
       ]
     },
     "regress": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
-      "uncommitted_changes": false,
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "27a0962b5b32a135c5dd2c64c63e6d70bd1963eed84111769c3ffbb28a517b20"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2786,16 +2778,16 @@
       ]
     },
     "regress_robust": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
-      "uncommitted_changes": false,
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "27a0962b5b32a135c5dd2c64c63e6d70bd1963eed84111769c3ffbb28a517b20"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2805,16 +2797,16 @@
       ]
     },
     "regress_cluster": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
-      "uncommitted_changes": false,
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "27a0962b5b32a135c5dd2c64c63e6d70bd1963eed84111769c3ffbb28a517b20"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2824,16 +2816,16 @@
       ]
     },
     "regress_fe": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
-      "uncommitted_changes": false,
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "27a0962b5b32a135c5dd2c64c63e6d70bd1963eed84111769c3ffbb28a517b20"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2843,16 +2835,16 @@
       ]
     },
     "areg": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
-      "uncommitted_changes": false,
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "27a0962b5b32a135c5dd2c64c63e6d70bd1963eed84111769c3ffbb28a517b20"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2862,16 +2854,16 @@
       ]
     },
     "areg_cluster": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "c33ce07207fbe17173545def53df82d4c766e394",
-      "uncommitted_changes": false,
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "27a0962b5b32a135c5dd2c64c63e6d70bd1963eed84111769c3ffbb28a517b20"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2881,16 +2873,16 @@
       ]
     },
     "logit": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2900,16 +2892,16 @@
       ]
     },
     "logit_robust": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2919,16 +2911,16 @@
       ]
     },
     "logit_cluster": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2938,16 +2930,16 @@
       ]
     },
     "logit_fe": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2957,16 +2949,16 @@
       ]
     },
     "probit": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2976,16 +2968,16 @@
       ]
     },
     "probit_cluster": {
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
-      "repetitions": 2,
+      "plugin_protocol": 11,
+      "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "22a5982d2b5063ba42432b6f1c0b2eede32e0a21",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "49f3cfe163f21a9d1b45c33d58eed6ef6aa2b67bd5cc07037b5f8018d3b79aa8"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -2995,16 +2987,16 @@
       ]
     },
     "summarize": {
-      "date": "2026-12-23",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "a102e95fccc93ea00a19fb1acde628fd57c8fde7",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "0e230851740ef2739720a829aa65c5d5dc81024dcd24f04cbd8af2b4659686ac"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -3014,16 +3006,168 @@
       ]
     },
     "summarize_detail": {
-      "date": "2026-12-23",
+      "date": "2026-12-27",
       "release": "1.7.0",
-      "plugin_protocol": 8,
+      "plugin_protocol": 11,
       "repetitions": 1,
       "warmup": "each ctools command once on 10,000 observations, untimed",
-      "git_head_context": "a102e95fccc93ea00a19fb1acde628fd57c8fde7",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
       "uncommitted_changes": true,
       "plugin": {
         "name": "ctools_mac_arm.plugin",
-        "sha256": "0e230851740ef2739720a829aa65c5d5dc81024dcd24f04cbd8af2b4659686ac"
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "sql_count": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "xhdfe": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "xhdfe_1fe": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "xhdfe_3fe": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "xhdfe_4fe": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "xhdfe_5fe": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "xhdfe_cluster": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "xhdfe_aw": {
+      "date": "2026-12-27",
+      "release": "1.7.0",
+      "plugin_protocol": 11,
+      "repetitions": 1,
+      "warmup": "each ctools command once on 10,000 observations, untimed",
+      "git_head_context": "dc6ceb211dc2605921ad751ab344f59e96f3ac77",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
       },
       "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
       "observations": [
@@ -3034,9 +3178,9 @@
     }
   },
   "fuzzy_join": {
-    "date": "2026-12-03",
-    "release": "1.5.2",
-    "plugin_protocol": 6,
+    "date": "2026-12-27",
+    "release": "1.7.0",
+    "plugin_protocol": 11,
     "observations": [
       1000,
       2000,
@@ -3051,19 +3195,19 @@
         "task": "group",
         "observations": 1000,
         "method": "ref",
-        "seconds": 0.067
+        "seconds": 0.453
       },
       {
         "task": "group",
         "observations": 1000,
         "method": "c",
-        "seconds": 0.0
+        "seconds": 0.001
       },
       {
         "task": "match",
         "observations": 1000,
         "method": "ref",
-        "seconds": 9.671
+        "seconds": 9.806000000000001
       },
       {
         "task": "match",
@@ -3075,19 +3219,19 @@
         "task": "link",
         "observations": 1000,
         "method": "ref",
-        "seconds": 3.04
+        "seconds": 3.058
       },
       {
         "task": "link",
         "observations": 1000,
         "method": "c",
-        "seconds": 0.009
+        "seconds": 0.006
       },
       {
         "task": "group",
         "observations": 2000,
         "method": "ref",
-        "seconds": 0.257
+        "seconds": 0.259
       },
       {
         "task": "group",
@@ -3099,7 +3243,7 @@
         "task": "match",
         "observations": 2000,
         "method": "ref",
-        "seconds": 36.878
+        "seconds": 37.47
       },
       {
         "task": "match",
@@ -3111,77 +3255,83 @@
         "task": "link",
         "observations": 2000,
         "method": "ref",
-        "seconds": 11.87
+        "seconds": 11.905
       },
       {
         "task": "link",
         "observations": 2000,
         "method": "c",
-        "seconds": 0.027
+        "seconds": 0.012
       },
       {
         "task": "group",
         "observations": 5000,
         "method": "ref",
-        "seconds": 1.636
+        "seconds": 1.654
       },
       {
         "task": "group",
         "observations": 5000,
         "method": "c",
-        "seconds": 0.007
+        "seconds": 0.005
       },
       {
         "task": "match",
         "observations": 5000,
         "method": "ref",
-        "seconds": 233.832
+        "seconds": 243.284
       },
       {
         "task": "match",
         "observations": 5000,
         "method": "c",
-        "seconds": 0.02
+        "seconds": 0.018
       },
       {
         "task": "link",
         "observations": 5000,
         "method": "ref",
-        "seconds": 33.814
+        "seconds": 39.074
       },
       {
         "task": "link",
         "observations": 5000,
         "method": "c",
-        "seconds": 0.152
+        "seconds": 0.058
       },
       {
         "task": "group",
         "observations": 50000,
         "method": "c",
-        "seconds": 0.482
+        "seconds": 0.457
       },
       {
         "task": "match",
         "observations": 50000,
         "method": "c",
-        "seconds": 1.901
+        "seconds": 1.828
       },
       {
         "task": "link_required",
         "observations": 50000,
         "method": "c",
-        "seconds": 1.137
+        "seconds": 0.777
       }
     ],
-    "warmup": "each cfuzzyjoin task once on 500 names, untimed"
+    "warmup": "each cfuzzyjoin task once on 500 names, untimed",
+    "plugin": {
+      "name": "ctools_mac_arm.plugin",
+      "sha256": "4c475fd29d925c4ca6490b2a54be43f827f4556f2d3b8735c72267a88c7d34aa"
+    }
   },
   "result_files": {
     "timings.csv": {
-      "sha256": "c15d7afc5bdf33fbdba622660e5bcf7d27848cb9a1a86053b193b2285acb99be"
+      "sha256": "ab1bb802b2573a08ca9aa47486085eb0bf76fb548bd459f07b4fd8e0cc2c5ce0"
     },
     "results.md": {
-      "sha256": "8e66ff497ed0b0df9d848c7ff8dabedd24a9d26370d450935cbec820e293dddd"
+      "sha256": "eddff4cb153348aff2dbaab334ce50a66dac4aff38ec36f46e222c3b678675da"
     }
-  }
+  },
+  "duckdb": "2.0.1",
+  "xhdfe": "2.43.0"
 }

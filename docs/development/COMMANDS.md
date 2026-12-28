@@ -293,7 +293,10 @@ closes the session first (its handles belong to the old library's functions).
   `_csql_args` writes) are bound to every statement's parameters
   (`duckdb_nparams`); statements with parameters skip the cast wrapper, whose
   column types are not known before binding. The first row goes to
-  `__csql_v<j>`/`_csql_t<j>` for `r()`, `scalar()` and `local()`;
+  `__csql_v<j>`/`_csql_t<j>` for `r()`, `scalar()` and `local()`.
+  The `_csql_vkinds` entries distinguish numbers (`n`), text (`s`) and
+  byte strings (`b`) that contain zeros or reach the `__csql_macrolen` limit
+  and cannot be returned as macros.
   `matrix()` is an output mode writing doubles that `_csql_matrix` reads.
 - **Stata functions, periods, progress, explain.** `csql_stata_fn.c` registers
   scalar function sets (dates exact; distributions by incomplete gamma/beta
@@ -630,8 +633,9 @@ From `plan` to the end the ado runs under `nobreak`, because after step 2 the
 plugin holds the only copy of the observations. A failure from there on empties
 the dataset, puts back the original sort order and size, and calls
 `write restore=1`. If that fails too, the globals `CTOOLS_ctsfill_held_*` describe
-the held data, and `ctsfill, restore` tries again. Any other ctools command frees
-them ([Recovery](RECOVERY.md)).
+the held data. The wrapper tags the empty dataset with a unique operation ID.
+`ctsfill, restore` checks the tag, frame, variable order and types before
+retrying in that empty dataset. Any other ctools command frees the held rows ([Recovery](RECOVERY.md)).
 
 ### Files and tests
 
@@ -755,13 +759,16 @@ plugin call ctools_plugin `vars' `generate', "cappend fill ..."
   the template carries `ctools_cappend_src` on every variable: `append`
   copies a characteristic onto every variable it keeps, so the variables
   that have it afterwards are exactly the kept ones, and it is then removed.
+  A preexisting characteristic of this name in either file on a column
+  the template would write sends the file to `append` itself. Each decoded
+  column number must agree with the position of its name in the using file.
 - **No template.** A file whose variables are all in memory, at least as
   wide, without notes or characteristics, whose attached value labels the
   data in memory define already (or `nolabel`), and no option but
   `nolabel`, `nonotes` and `force`, changes no variable: the template's
   `append` (a pass over the dataset) is skipped, the "label already
   defined" messages `append` would print are shown, and the sort marker is
-  cleared once at the end (`_ctools_undo_unsort`). Consecutive files of
+  cleared once at the end (`_ctools_unsort`). Consecutive files of
   this kind with the same variables wait and are added by one `set obs` and
   filled by one `cappend fill ... nfiles=#`, before the next file that
   changes a variable or goes to `append`.

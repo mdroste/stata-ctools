@@ -218,7 +218,7 @@ typedef struct
  * for the rows in the sample and is updated; skip (K) marks terms not
  * screened; omitted (K) is set to 1 for a term a rule took. rules holds at
  * most K entries; *nrules their number, *abort 1 when the last one is a
- * separation. Returns 0 or 920.
+ * separation, 2 for an ambiguous single-precision rule. Returns 0 or 920.
  */
 ST_retcode bin_screen(const bin_terms *t, const unsigned char *skip, const ST_double *y, ST_int N,
                       unsigned char *active, unsigned char *omitted, bin_rule *rules,

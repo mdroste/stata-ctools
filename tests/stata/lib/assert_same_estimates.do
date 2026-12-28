@@ -533,7 +533,7 @@ program define assert_same_ivreghdfe
     if (`bw' != 0 | "`kernel'" != "") & `dkraay' == 0 & "`kiefer'" == "" & !regexm("`vce'", "robust") {
         local opts `opts' robust
     }
-    local names N df_r df_m r2 r2_a rss mss F rmse rank N_clust N_hdfe idstat idp widstat ///
+    local names N df_r df_m r2 r2_a rss mss F rmse rank rankxx rankzz rankV rankS N_clust N_hdfe idstat idp widstat ///
         sargan sarganp j jp jdf cstat cstatp cstatdf estat estatp estatdf redstat redp reddf ///
         cstat_p cstat_df endogtest endogtest_p endogtest_df redund redund_p redund_df
     local partial_r2
@@ -588,7 +588,7 @@ program define assert_same_ivreghdfe
     restore
     local cmp ivreghdfe civreghdfe, minsf(`minsf')
     _ase_scalars `cmp' strict exact(N)
-    _ase_scalars `cmp' exact(df_r df_m rank N_clust N_hdfe) ///
+    _ase_scalars `cmp' exact(df_r df_m rank rankxx rankzz rankV rankS N_clust N_hdfe) ///
         sigfigs(r2 r2_a rss mss F rmse idstat idp widstat sargan sarganp j jp)
     _ase_scalars `cmp' exact(jdf)
     if "`orthog'" != "" {

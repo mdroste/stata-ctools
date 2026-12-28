@@ -47,7 +47,7 @@ Functions marked (by) accept `by()` and the `by` prefix.
 
 `autotype` stores the result in the smallest type that holds it exactly. For
 `median()`, `iqr()` and `pctile()` that can be `float`, where `egen` uses
-`double`. `ma()` stops with error 412 if `exp` has a missing value in the
+`double`. An entirely missing result uses `byte`. `ma()` stops with error 412 if `exp` has a missing value in the
 sample; its result is missing at the ends unless `nomiss` averages the
 observations there are.
 

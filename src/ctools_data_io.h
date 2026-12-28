@@ -176,6 +176,24 @@ stata_retcode ctools_data_load_picked(ctools_filtered_data *result, int *var_ind
 stata_retcode ctools_data_select(ctools_filtered_data *result, size_t obs_start, size_t obs_end,
                                  int flags);
 
+/* Streaming readers can use an implicit map for a contiguous in range.
+ * With SKIP_IF, obs_map stays NULL and first is the first Stata observation.
+ * Otherwise the ordinary selection owns its map. Free either selection with
+ * ctools_filtered_data_free(). */
+stata_retcode ctools_data_select_stream(ctools_filtered_data *result, int flags, size_t *first);
+
+static inline perm_idx_t ctools_stream_obs(const perm_idx_t *map, size_t first, size_t row)
+{
+    return map ? map[row] : (perm_idx_t)(first + row);
+}
+
+/* Load a batch of a stream without repeating selection. The caller supplies
+ * the batch's first observation or a pointer to its first map entry. The
+ * loader borrows map only for this call. The result owns the data columns
+ * and has neither an observation map nor a sort order. */
+stata_retcode ctools_data_load_batch(ctools_filtered_data *result, int *var_indices, size_t nvars,
+                                     perm_idx_t *map, size_t first, size_t nobs);
+
 /*
     Extended data load with string width hints for flat buffer optimization.
 

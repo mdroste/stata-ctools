@@ -14,7 +14,9 @@
  * Main entry point for cbinscatter plugin command
  *
  * Called from ctools_plugin.c dispatcher.
- * Expects args to specify subcommand: "compute_bins"
+ * Expects "compute_bins" or "compute_bins maxbins=N". The latter allows
+ * classic discrete residualization to request a larger matrix via caller
+ * local __cbinscatter_retry, up to N rows, before storing results.
  *
  * Variables expected in plugin call (in order):
  *   y, x, [controls...], [absorb_vars...], [by_var], [weight_var]

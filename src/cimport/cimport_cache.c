@@ -12,6 +12,7 @@ int cimport_cache_init(CImportCacheBuilder *b, int columns)
     if (columns <= 0)
         return -1;
     b->columns = columns;
+    b->stop = columns;
     b->capacity = CIMPORT_CACHE_SCRATCH / (16 * (size_t)columns);
     if (b->capacity > 4096)
         b->capacity = 4096;
@@ -47,7 +48,7 @@ void cimport_cache_append(CImportCacheBuilder *b, const CImportFieldRef *fields,
         b->wide = false;
     }
     b->file_end = end;
-    for (int col = 0; col < b->columns; col++)
+    for (int col = b->first; col < b->stop; col++)
     {
         size_t index = (size_t)col * b->capacity + b->rows;
         b->values[index] = values[col];
@@ -63,10 +64,12 @@ static size_t cimport_cache_plan(CImportCacheBuilder *b, double missing, bool as
                                  bool as_double, bool inline_text)
 {
     size_t bytes = sizeof(CImportCachedBlock) + (size_t)b->columns * sizeof(*b->plan);
-    for (int col = 0; col < b->columns; col++)
+    /* Preserve file indices for the loader and strL transfer. Columns outside
+     * colrange() keep a zeroed CIMPORT_CACHE_MISSING descriptor, no payload. */
+    memset(b->plan, 0, (size_t)b->columns * sizeof(*b->plan));
+    for (int col = b->first; col < b->stop; col++)
     {
         CImportCachedColumn *p = &b->plan[col];
-        memset(p, 0, sizeof(*p));
         size_t width = 0;
         if (!b->numeric[col])
         {
@@ -196,7 +199,7 @@ CImportCachedBlock *cimport_cache_pack(CImportCacheBuilder *b, CImportCacheBudge
     block->rows = b->rows;
     block->bytes = bytes;
     memcpy(block->columns, b->plan, (size_t)b->columns * sizeof(*b->plan));
-    for (int col = 0; col < b->columns; col++)
+    for (int col = b->first; col < b->stop; col++)
     {
         const CImportCachedColumn *p = &b->plan[col];
         const double *values = b->values + (size_t)col * b->capacity;

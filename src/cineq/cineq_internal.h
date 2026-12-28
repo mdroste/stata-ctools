@@ -325,6 +325,10 @@ static inline double ci_ge_term(double alpha, double d, double r, double lr)
         p = 1.0 + (alpha - 2.0) * d * p / 3.0;
         return (0.5 * alpha * (alpha - 1.0)) * (d * d) * p;
     }
+    /* Near one, eliminate the linear term before taking the difference.
+     * Both remaining terms scale with alpha - 1. */
+    if (fabs(alpha - 1.0) < 0.25 && r > 0.0)
+        return r * expm1((alpha - 1.0) * lr) - (alpha - 1.0) * d;
     return expm1(alpha * lr) - alpha * d;
 }
 
@@ -333,7 +337,7 @@ static inline double ci_ge_term(double alpha, double d, double r, double lr)
     population share f, with share r of the population above it:
     (r + f)^nu - r^nu, the difference of the weighting function (1 - F)^nu
     across it. Computed without cancellation: as a sum of positive terms for
-    whole nu, and as r^nu expm1(nu log1p(f / r)) otherwise. The weights of a
+    whole nu, and factoring out the larger power otherwise. The weights of a
     distribution add up to one.
 */
 static inline double ci_sgini_delta(double r, double f, double nu)
@@ -363,7 +367,7 @@ static inline double ci_sgini_delta(double r, double f, double nu)
         }
         return f * s;
     }
-    return pow(r, nu) * expm1(nu * log1p(f / r));
+    return -pow(a, nu) * expm1(-nu * log1p(f / r));
 }
 
 /* The scaling that turns the summed terms into GE(alpha) */

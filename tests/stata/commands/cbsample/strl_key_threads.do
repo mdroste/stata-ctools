@@ -15,5 +15,27 @@ capture noisily {
 }
 if _rc test_fail "strL key with threads(2), twice: cbsample weights sum to _N" "r(`=_rc')"
 else test_pass "strL key with threads(2), twice: cbsample weights sum to _N"
+capture noisily {
+    scalar _cbsample_nobs=951
+    scalar _cbsample_time_total=729
+    foreach invalid in -1 257 {
+        capture cbsample 25, threads(`invalid')
+        assert _rc==198 & scalar(_cbsample_nobs)==951 & scalar(_cbsample_time_total)==729
+    }
+}
+if _rc test_fail "invalid threads leave previous diagnostics intact" "r(`=_rc')"
+else test_pass "invalid threads leave previous diagnostics intact"
+
+* A clustered draw with equal cluster sizes uses csort internally at this size.
+clear
+set obs 300000
+gen long cluster=ceil(_n/500)
+scalar _csort_held=731
+capture noisily {
+    cbsample, cluster(cluster) idcluster(newid)
+    assert _N==300000 & scalar(_csort_held)==731
+}
+if _rc test_fail "nested csort preserves a preexisting held diagnostic" "r(`=_rc')"
+else test_pass "nested csort preserves a preexisting held diagnostic"
 print_summary "cbsample strL key threads"
 global CTOOLS_TEST_COMPLETE "checks"

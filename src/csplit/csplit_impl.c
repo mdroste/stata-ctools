@@ -89,12 +89,18 @@ ST_retcode csplit_main(const char *args)
         if (ctools_parse_next_int(&args, &state.ndelim) || state.ndelim < 1 ||
             ctools_parse_next_int(&args, &state.limit) || state.limit < 1 ||
             ctools_parse_next_int(&args, &state.trim) || state.trim < 0 || state.trim > 2 ||
-            ctools_parse_next_int(&args, &state.verbose) || SF_nvars() != 1 || !SF_var_is_string(1)) {
+            ctools_parse_next_int(&args, &state.verbose)) {
             memset(&state, 0, sizeof(state)); return 198;
         }
         if (state.limit > MAXSTR + 1) state.limit = MAXSTR + 1;
         state.fillall = ctools_parse_bool_option(args, "fillall");
-        int flags = ctools_parse_bool_option(args, "skipif") ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_CHECK_IF;
+        const int marker = ctools_parse_bool_option(args, "touse");
+        const int skipif = ctools_parse_bool_option(args, "skipif");
+        if (SF_nvars() != 1 + marker || !SF_var_is_string(1) ||
+            (marker && (skipif || state.fillall || SF_var_is_string(2)))) {
+            memset(&state, 0, sizeof(state)); return 198;
+        }
+        int flags = marker ? CTOOLS_LOAD_MARKER : skipif ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_CHECK_IF;
         double start = ctools_timer_seconds();
         state.delims = calloc((size_t)state.ndelim, sizeof(*state.delims));
         state.lengths = calloc((size_t)state.ndelim, sizeof(*state.lengths));

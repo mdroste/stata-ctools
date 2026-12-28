@@ -96,7 +96,8 @@ are written back. The dataset is first grown to its final size, so that a
 lack of memory shows before anything changes. A failure after the data were
 emptied restores them, sort order included; if even that fails, `ctsfill`
 keeps the observations and `ctsfill, restore` puts them back (before any
-other ctools command runs).
+other ctools command runs). Retry in the original frame. Leave its empty
+dataset in place with the original variable names, order and storage types.
 
 - Wide, short data (fewer than about 3,000 observations per variable), where
   Stata's own sort is faster than the copy, data with `strL` or `str2045`

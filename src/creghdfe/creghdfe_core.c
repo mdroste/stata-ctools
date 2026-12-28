@@ -63,6 +63,8 @@ static inline const ST_double *column_values(const creghdfe_columns *C, ST_int k
     if (!C->rows)
         return src + i0;
     const ST_int *RESTRICT rows = C->rows + i0;
+    if (n > 0 && rows[n - 1] - rows[0] == n - 1)
+        return src + rows[0];
     for (ST_int i = 0; i < n; i++)
         buf[i] = src[rows[i]];
     return buf;

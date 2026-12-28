@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 
 program define creghdfe_p, rclass
     version 14.1
@@ -45,7 +45,7 @@ program define creghdfe_p, rclass
         * An absent y must not abbreviate to a different variable such as y_old.
         local base = regexr("`depvar'", "^.*[.]", "")
         confirm numeric variable `base', exact
-        quietly tsrevar `depvar'
+        quietly fvrevar `depvar'
         local depvar `r(varlist)'
     }
 

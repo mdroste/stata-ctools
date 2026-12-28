@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's qreg (qreg.ado 4.4.2, May 8, 2020)
 *! original: see help cqreg for details
 
@@ -46,8 +46,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     * Start wall clock timer (must be before any work for accurate rmsg match)
     quietly _ctools_clock __ct_lap99
 
-    * Drop whatever an interrupted run left behind
-    _ctools_cleanup cqreg
+
 
     * Capture full command line before parsing
     local cmdline "cqreg `0'"
@@ -238,9 +237,8 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     * them (e( or _b[, _se[, _coef[ as a token), under by:, and whenever qreg
     * could still refuse the model, which keeps them: everything up to
     * qreg's estimation (the options above; marksample's r(111), r(198),
-    * r(401), r(402); fvrevar's r(452); r(2000) and r(2001)). So the if, in
-    * and weight expressions must evaluate (tried on one observation), three
-    * observations among the first 1,000 (or the in-range, up to 100,000)
+    * r(401), r(402); fvrevar's r(452); r(2000) and r(2001)). Without if,
+    * three observations among the first 1,000 (or the in-range, up to 100,000)
     * must be in the sample by every rule marksample applies, and with a
     * weight variable or factor variables a plugin pass over the in-range
     * must find no negative weight, no noninteger fweight and no negative or
@@ -252,21 +250,24 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     local __clear = !_by() & _N > 0 & ///
         !ustrregexm(`"`cmdline'"', "(^|[^A-Za-z0-9_])(e[(]|_b\[|_se\[|_coef\[)")
     local __wexp
+    local __exp_typed : copy local exp
     if "`weight'" != "" {
         local __wexp = strtrim(substr(strtrim(`"`exp'"'), 2, .))
         capture confirm numeric variable `__wexp', exact
-        if _rc | `: word count `__wexp'' != 1 local __clear 0
+        if _rc | `: word count `__wexp'' != 1 {
+            _return restore `__rhold', hold
+            tempvar __wexp
+            quietly generate double `__wexp' `macval(exp)'
+            local exp "= `__wexp'"
+        }
     }
+    * Never evaluate an if in a preliminary count. marksample must see
+    * the caller's results and draw a random qualifier exactly once.
+    if `"`macval(if)'"' != "" local __clear 0
     local __mvars
     if `__clear' {
         quietly fvrevar `varlist', list
         local __mvars `r(varlist)' `clustervar_orig'
-    }
-    * (each expression is tried with the caller's r())
-    if `__clear' & `"`if'"' != "" {
-        _return restore `__rhold', hold
-        capture quietly count `if' in 1
-        if _rc local __clear 0
     }
     if `__clear' & `"`in'"' != "" {
         _return restore `__rhold', hold
@@ -280,7 +281,6 @@ program define cqreg, eclass byable(recall) prop(sw mi)
             local __cond `__cond' & !missing(`__v')
         }
         if "`__wexp'" != "" local __cond `__cond' & !missing(`__wexp') & `__wexp' > 0
-        if `"`if'"' != "" local __cond (`=substr(`"`if'"', 4, .)') & `__cond'
         local __range = cond(`"`in'"' != "", `"`in'"', "in 1/`=min(_N, 1000)'")
         _return restore `__rhold', hold
         capture quietly count if `__cond' `__range'
@@ -333,12 +333,31 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     }
     if "`indepvars'" != "" {
         * Expand factor variables to temp numeric vars
-        fvrevar `indepvars' if `touse'
-        local __indepvars_all "`r(varlist)'"
-
-        * Get coefficient names (same count as fvrevar, one per level)
-        fvexpand `indepvars' if `touse'
-        local coef_names_all "`r(varlist)'"
+        * Name interactions on representative rows and make the columns in C.
+        * The tempvars belong to this program so they survive the helper call.
+        local __fvx_ok 0
+        if strpos("`indepvars'", "#") & "`__ctools_plugin_hdfe_fvlevels'" == "1" {
+            _ctools_fvcross `indepvars', touse(`touse') plugin(`__ctools_plugin') threads(`threads') all
+            if `__fvx_ok' {
+                local __fvx_new
+                forvalues __k = 1/`__fvx_n' {
+                    tempvar __fvx_v
+                    local __fvx_new `__fvx_new' `__fvx_v'
+                }
+                _ctools_fvcross_make `__fvx_new', vars(`__fvx_vars') src(`__fvx_src') touse(`touse') ///
+                    plugin(`__ctools_plugin') threads(`threads')
+            }
+        }
+        if `__fvx_ok' {
+            local __indepvars_all `__fvx_vars'
+            local coef_names_all `__fvx_names'
+        }
+        else {
+            fvrevar `indepvars' if `touse'
+            local __indepvars_all "`r(varlist)'"
+            fvexpand `indepvars' if `touse'
+            local coef_names_all "`r(varlist)'"
+        }
 
         * Base/omitted placeholders are not sent to the plugin, which also
         * detects collinearity (detect_collinearity)
@@ -373,27 +392,26 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     local nvars : word count `varlist_expanded'
     local K_x = `nvars' - 1  // number of independent variables (after expansion)
 
-    * Count observations
-    qui count if `touse'
-    local nobs = r(N)
-
-    * The weights in double precision, as qreg's GetVCE. marksample has
-    * dropped zero and missing weights and rejected negative fweights and
-    * pweights; the check loss is not convex with a negative iweight.
-    * With fweights, e(N) and the bandwidth count the weights.
-    local nobs_w = `nobs'
-    local sum_w = `nobs'
+    * marksample has excluded zero and missing weights. One pass over
+    * a named variable supplies the count, weight sum and sign check.
     if `wtype_num' {
-        tempvar wvar
-        quietly gen double `wvar' `exp' if `touse'
-        capture assert `wvar' > 0 if `touse'
-        if _rc {
+        local wvar `__wexp'
+        quietly summarize `wvar' if `touse', meanonly
+        if r(N) & r(min) <= 0 {
             di as error "cqreg: negative weights are not allowed"
             exit 402
         }
-        quietly summarize `wvar' if `touse', meanonly
+        local nobs = r(N)
         local sum_w = r(sum)
-        if `wtype_num' == 1 local nobs_w = r(sum)
+        local nobs_w = cond(`wtype_num' == 1, r(sum), r(N))
+    }
+    else {
+        * Count observations
+        qui count if `touse'
+        local nobs = r(N)
+
+        local nobs_w = `nobs'
+        local sum_w = `nobs'
     }
 
     if `nobs' == 0 {
@@ -433,6 +451,8 @@ program define cqreg, eclass byable(recall) prop(sw mi)
         local __bw = `__z_alpha' * sqrt(`nobs_w'^(-1)*`quantile'*(1-`quantile'))
     }
 
+    _ctools_protect cqreg
+    _ctools_cleanup cqreg
     * From here on the internal scalars and matrices exist: they are dropped
     * also after an error or a Break
     capture noisily {
@@ -516,22 +536,22 @@ program define cqreg, eclass byable(recall) prop(sw mi)
 
         * Retrieve results from scalars set by C plugin
         * e(N) is the sum of the fweights, as in qreg
-        local N_final = cond(`wtype_num' == 1, `nobs_w', __cqreg_N)
-        local K_keep = __cqreg_K_keep
-        local sum_adev = __cqreg_sum_adev
-        local sum_rdev = __cqreg_sum_rdev
-        local q_v = __cqreg_q_v
-        local sparsity = __cqreg_sparsity
-        local bandwidth = __cqreg_bandwidth
-        local iterations = __cqreg_iterations
-        local converged = __cqreg_converged
-        local nonunique = __cqreg_nonunique
-        local singular = __cqreg_singular
+        local N_final = cond(`wtype_num' == 1, `nobs_w', scalar(__cqreg_N))
+        local K_keep = scalar(__cqreg_K_keep)
+        local sum_adev = scalar(__cqreg_sum_adev)
+        local sum_rdev = scalar(__cqreg_sum_rdev)
+        local q_v = scalar(__cqreg_q_v)
+        local sparsity = scalar(__cqreg_sparsity)
+        local bandwidth = scalar(__cqreg_bandwidth)
+        local iterations = scalar(__cqreg_iterations)
+        local converged = scalar(__cqreg_converged)
+        local nonunique = scalar(__cqreg_nonunique)
+        local singular = scalar(__cqreg_singular)
 
         * Get number of clusters if cluster VCE
         local num_clusters = 0
         if `vcetype' == 2 {
-            capture local num_clusters = __cqreg_N_clust
+            capture local num_clusters = scalar(__cqreg_N_clust)
             if _rc != 0 local num_clusters = .
         }
 
@@ -540,7 +560,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
         tempname b V
         if `"`coef_names_all'"' == "" {
             * constant-only model
-            matrix `b' = (__cqreg_cons)
+            matrix `b' = (scalar(__cqreg_cons))
             matrix `V' = __cqreg_V
             matrix colnames `b' = _cons
             matrix colnames `V' = _cons
@@ -585,7 +605,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
         ereturn scalar sparsity = `sparsity'
         ereturn scalar bwidth = `bandwidth'
         if `denmethod_num' == 2 {
-            ereturn scalar kbwidth = __cqreg_kbwidth
+            ereturn scalar kbwidth = scalar(__cqreg_kbwidth)
         }
         ereturn scalar df_m = `K_keep'
         ereturn scalar df_r = `df_r'
@@ -626,7 +646,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
             ereturn local clustvar "`clustervar_orig'"
         }
         if "`weight'" != "" {
-            ereturn local wexp "`exp'"
+            ereturn local wexp `"`macval(__exp_typed)'"'
             ereturn local wtype "`weight'"
         }
         * qreg's hidden results: the observation numbers of the basis of the
@@ -690,6 +710,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     }
     local __rc = _rc
     _ctools_cleanup cqreg
+    if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
     if `__rc' exit `__rc'
 end
 
@@ -1121,6 +1142,256 @@ void _ctools_ebv_build(string scalar bname, string scalar Vname)
     }
     if (hascons) names = names, "_cons"
     st_local("outnames", invtokens(names))
+}
+end
+
+* ctools: the names and columns of factor-variable terms with interactions, without fvexpand and fvrevar on the data
+* _ctools_fvcross <terms>, touse(varname) plugin(string) [threads(#) sizes(numlist) all namesonly]
+* _ctools_fvcross_make <newvars>, vars(string) src(string) touse(varname) plugin(string) [threads(#)]
+*
+* fvexpand and fvrevar read every row for every term: with i.g##c.x (6
+* levels) about 2 s at 5M rows. The names depend only on which combinations
+* of the factor variables' values the sample has, so the plugin finds rows
+* that hold all of them (ctools_fv_hrows, as for _ctools_fvpost) and Stata's
+* own fvexpand names the terms in a frame of those rows. The plugin then
+* makes the columns of the interactions (hdfe_fvlevels.c).
+*
+* terms is an independent-variable list as syntax varlist(fv) leaves it, with
+* at least one #. sizes() splits it into consecutive lists of that many
+* terms, each expanded on its own. Sets the caller's locals
+*     __fvx_ok      1 (otherwise 0, and nothing else is set)
+*     __fvx_names   the names fvexpand gives, list after list
+*     __fvx_sizes   how many names each list has
+*     __fvx_vars    one variable per name; @k for the k-th column to make
+*     __fvx_levels  one value per name: the level of an i.f term's name, for
+*                   the plugin to build its indicator, or -1
+*     __fvx_n       how many columns to make
+*     __fvx_src     the variables they are made from
+* and matrix __ctools_fvx_spec for _ctools_fvcross_make, which adds the
+* columns under newvars (temporary names of the caller's), fills them on the
+* touse rows and puts them in the caller's __fvx_vars in place of @k; it sets
+* __fvx_ok to 0, with no variable left, when that fails. all: indicators of
+* single levels are columns too. namesonly: just the names and sizes.
+*
+* The caller keeps Stata's own path, and its messages, for everything else:
+* before Stata 16 (frames), time-series operators, ib(freq)., i(numlist).,
+* a variable with an fvset base, more than about 5,000 combinations, or any
+* error here.
+program define _ctools_fvcross
+    version 14.1
+    syntax anything(name=terms), TOUSE(varname numeric) PLUGIN(string) ///
+        [THREADS(integer 0) SIZES(numlist integer >=0) ALL NAMESonly]
+    c_local __fvx_ok 0
+    if c(stata_version) < 16 | "`c(fvbase)'" == "off" exit
+    if !strpos("`terms'", "#") | strpos(strlower("`terms'"), "freq") exit
+    mata: st_local("facs", _ctools_fvh_fvars(`"`terms'"'))
+    if "`facs'" == "?" exit
+    foreach v of local facs {
+        capture confirm numeric variable `v', exact
+        if _rc exit
+        if `"`: char `v'[_fv_base]'"' != "" exit
+    }
+    if "`sizes'" == "" local sizes : word count `terms'
+    local nlists : word count `sizes'
+    local rest `terms'
+    forvalues g = 1/`nlists' {
+        local list`g'
+        local size : word `g' of `sizes'
+        forvalues t = 1/`size' {
+            gettoken term rest : rest, bind
+            local list`g' `list`g'' `term'
+        }
+    }
+    tempname fr rhold
+    _return hold `rhold'
+    local rc 0
+    if "`facs'" == "" {
+        * products of continuous variables only: no data in the names
+        forvalues g = 1/`nlists' {
+            local names`g'
+            if "`list`g''" != "" & !`rc' {
+                capture fvexpand `list`g'' in 1
+                local rc = _rc
+                if !`rc' local names`g' `r(varlist)'
+            }
+        }
+    }
+    else {
+        capture program ctools_plugin, plugin using("`plugin'")
+        if _rc != 0 & _rc != 110 local rc 601
+        local n 0
+        if !`rc' {
+            local threadopt
+            if `threads' > 0 local threadopt threads(`threads')
+            _ctools_fvpost_setup `terms', stub(__ctools_fvx) names(5000)
+            if `__fvh_ok' {
+                capture plugin call ctools_plugin `__fvh_append' `touse', "fvlevels rows `threadopt'"
+                if !_rc local n = scalar(__ctools_fvx_nhrows)
+            }
+        }
+        if !(`n' > 0 & `n' < .) local rc 498
+        if !`rc' {
+            quietly fvrevar `terms', list
+            local hvars `r(varlist)'
+            local hvars : list uniq hvars
+            capture {
+                mata: _ctools_fvh_get(`n', "__ctools_fvx_hrows", "`hvars'")
+                frame create `fr'
+                frame `fr' {
+                    mata: _ctools_fvh_put("`hvars'")
+                    forvalues g = 1/`nlists' {
+                        local names`g'
+                        if "`list`g''" != "" {
+                            fvexpand `list`g''
+                            local names`g' `r(varlist)'
+                        }
+                    }
+                }
+            }
+            local rc = _rc
+            capture frame drop `fr'
+            foreach x in X lab vl val txt chr {
+                capture mata: rmexternal("_ctools_fvh_`x'")
+            }
+        }
+        _ctools_fvcross_drop
+    }
+    _return restore `rhold'
+    if `rc' exit
+    local names
+    local counts
+    forvalues g = 1/`nlists' {
+        local names `names' `names`g''
+        local counts `counts' `: word count `names`g'''
+    }
+    if "`namesonly'" == "" {
+        local ok 0
+        mata: _ctools_fvcross_spec("`names'", "`all'" != "")
+        if !`ok' exit
+        c_local __fvx_vars `vars'
+        c_local __fvx_levels `levels'
+        c_local __fvx_n `made'
+        c_local __fvx_src `src'
+    }
+    c_local __fvx_names `names'
+    c_local __fvx_sizes `counts'
+    c_local __fvx_ok 1
+end
+
+program define _ctools_fvcross_make
+    version 14.1
+    syntax [anything(name=new)], VARS(string) TOUSE(varname numeric) PLUGIN(string) ///
+        [SRC(string) THREADS(integer 0)]
+    if "`new'" != "" {
+        c_local __fvx_ok 0
+        capture program ctools_plugin, plugin using("`plugin'")
+        if _rc != 0 & _rc != 110 exit
+        local threadopt
+        if `threads' > 0 local threadopt threads(`threads')
+        * the plugin says how many columns it made: an older one takes the
+        * call and makes none
+        scalar __ctools_fvx_made = 0
+        capture mata: (void) st_addvar("double", tokens("`new'"), 1)
+        if !_rc capture noisily plugin call ctools_plugin `src' `new' `touse', "fvlevels make `threadopt'"
+        local rc = _rc
+        if !`rc' & scalar(__ctools_fvx_made) != `: word count `new'' local rc 498
+        _ctools_fvcross_drop
+        if `rc' {
+            capture drop `new'
+            if `rc' == 1 exit 1
+            exit
+        }
+        local k 0
+        foreach v of local new {
+            local ++k
+            local made_`k' `v'
+        }
+        local out
+        foreach v of local vars {
+            if substr("`v'", 1, 1) == "@" {
+                local k = substr("`v'", 2, .)
+                local v `made_`k''
+            }
+            local out `out' `v'
+        }
+        c_local __fvx_vars `out'
+        c_local __fvx_ok 1
+    }
+end
+
+program define _ctools_fvcross_drop
+    version 14.1
+    foreach m in hvar hterm hrows spec {
+        capture matrix drop __ctools_fvx_`m'
+    }
+    foreach s in hcap nhrows made {
+        capture scalar drop __ctools_fvx_`s'
+    }
+end
+
+capture mata: mata drop _ctools_fvcross_spec()
+mata:
+/* The caller's locals vars, levels, made, src and ok, and __ctools_fvx_spec,
+ * for the expanded names (see _ctools_fvcross) */
+void _ctools_fvcross_spec(string scalar list, real scalar all)
+{
+    string rowvector names, parts, src, vars, keys
+    string scalar op, v, key
+    real rowvector levels, row
+    real matrix spec
+    real scalar i, j, dot, level, base, at, most
+    pointer(real rowvector) rowvector rows
+
+    names = tokens(list)
+    src = keys = J(1, 0, "")
+    vars = J(1, cols(names), "")
+    levels = J(1, cols(names), -1)
+    rows = J(1, 0, NULL)
+    most = 0
+    for (i = 1; i <= cols(names); i++) {
+        parts = tokens(subinstr(names[i], "#", " "))
+        row = J(1, 0, .)
+        base = 1
+        key = ""
+        for (j = 1; j <= cols(parts); j++) {
+            dot = strrpos(parts[j], ".")
+            op = dot ? substr(parts[j], 1, dot - 1) : ""
+            v = substr(parts[j], dot + 1, .)
+            if (_st_varindex(v) >= .) return
+            if (op == "" | op == "c" | op == "co") level = -1
+            else if (ustrregexm(op, "^([0-9]+)(b|bn|o)*$")) level = strtoreal(ustrregexs(1))
+            else return
+            /* as _ctools_fvsplit: a term is a placeholder when every part is
+             * marked base or omitted */
+            if (!regexm(parts[j], "[bo][LFDSc0-9]*\.")) base = 0
+            at = cols(src) ? sum(runningsum(src :== v) :== 0) + 1 : 1
+            if (at > cols(src)) src = src, v
+            row = row, at, level
+            key = key + " " + strofreal(at) + ":" + strofreal(level)
+        }
+        if (cols(parts) == 1 & (row[2] < 0 | !all) | base) {
+            vars[i] = v
+            if (cols(parts) == 1) levels[i] = row[2]
+            continue
+        }
+        at = cols(keys) ? sum(runningsum(keys :== key) :== 0) + 1 : 1
+        if (at > cols(keys)) {
+            keys = keys, key
+            rows = rows, &(row[.])
+            most = max((most, cols(row)))
+        }
+        vars[i] = "@" + strofreal(at)
+    }
+    if (cols(rows)) {
+        spec = J(cols(rows), most, 0)
+        for (i = 1; i <= cols(rows); i++) spec[|i, 1 \ i, cols(*rows[i])|] = *rows[i]
+        st_matrix("__ctools_fvx_spec", spec)
+    }
+    st_local("vars", invtokens(vars))
+    st_local("levels", invtokens(strofreal(levels)))
+    st_local("made", strofreal(cols(rows)))
+    st_local("src", invtokens(src))
+    st_local("ok", "1")
 }
 end
 
@@ -1817,7 +2088,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1875,12 +2146,90 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
+end
+
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
 * 
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -1890,23 +2239,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

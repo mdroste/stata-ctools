@@ -27,15 +27,18 @@ not fit stops it: the values written so far are put back from an undo log, and
 too long are measured before the first write. A sort
 key whose values changed loses its sort marker as after `replace`. Never retry
 native `replace` after a write error.
-Common assignments fuse evaluation and stores. Other expressions use a
-topologically ordered, 256-row tiled evaluator with one read per unique source
-per expression, rather than recursive interpretation per row. Each worker has
-256 KiB of fixed scratch, independent of dataset size. Conditions select rows
-before evaluating the replacement. Arithmetic order, missing propagation and
-checked stores are preserved; compilation must disable fast-math and FMA
-contraction. Float expressions use double intermediates and round only at the
-store. Ordinary values and canonical missing codes have an inline conversion;
-rare underflow/range/noncanonical encodings use a checked store/readback, so
+
+Common assignments fuse evaluation and stores. For whole ranges the loop
+computes row numbers directly and keeps change counts in local variables.
+This path needs no expression scratch. With an `if`, the same loop takes
+the selected rows and reuses any source and target values read by the condition.
+Other expressions use a topologically ordered evaluator with one read per
+unique source per tile. Each `creplace` tile holds 64 rows. To preserve
+arithmetic order, missing propagation and checked stores, compilation must
+disable fast-math and FMA contraction. Float expressions use double
+intermediates and round only at the store. Ordinary values and canonical
+missing codes have an inline conversion. Rare underflow, range and noncanonical
+encodings use a checked store and readback, so
 actual stored values determine change counts. Float and double loops are
 specialized outside the row loop, and numeric store bookkeeping is inlined.
 Unchecked stores remain prohibited: the shared transfer implementation records
@@ -173,26 +176,54 @@ measured from Stata's results with the state set to chosen uniforms. Stata
 evaluates a function's arguments last to first and operators left to right,
 so the parser numbers draws in that order (`ce_reverse_draws`); the draws in
 the `if` condition come before the expression's, at every observation of `in`.
-A serial pass draws before the parallel passes, a tile at a time when one call
-has constant arguments (`ctools_srng_fill`); word generation, about 0.6 ns per
-word on Apple silicon, bounds it, so `rnormal()` (three words and a table) costs
-about 6 ns serially, `runiform()` about 1 ns. `tests/stata/commands/cgenerate/random.do`
+A serial pass draws before the parallel passes. For a single call with constant
+arguments, `ctools_srng_fill` writes directly to the draw buffer when every
+row in the range needs a draw. Otherwise it fills a tile at a time.
+Word generation takes about 0.6 ns per word on Apple silicon, so
+`rnormal()` (three words and a table) costs about 6 ns serially and
+`runiform()` about 1 ns. `tests/stata/commands/cgenerate/random.do`
 compares values and the final state with `generate`.
 
 `cgenerate` creates the new variable without filling it (`st_addvar` with
 nofill costs microseconds) and writes every observation, missing outside the
-selection. An `if` condition is evaluated for the whole tile and its rows are
+selection. For whole columns, constants, copies and simple arithmetic such
+as `x * 2 + 1` use the same loop as `creplace`. It stores every result
+without reading the destination and counts missing values before storage.
+`verbose` uses the tile evaluator to time reading, evaluation and storage
+separately.
+
+For `a*b+c`, if the magnitudes of all three operands are below 2^511,
+both intermediate results have magnitude below the system missing value
+2^1023. The loop checks the two constants once and the variable once per
+row. Larger values and missing codes use the full checks at each operation.
+Both paths preserve operand order and round the product before adding.
+At 500,000 rows on Apple silicon with 12 workers, the `arithmetic` case
+in `benchmarks/cgenerate.do` took 0.85 ms for `cgenerate` and 1.95 ms for
+`generate`. In `benchmarks/creplace.do` it took 0.75 ms for `creplace`
+and 2.13 ms for `replace` with four Stata processors.
+
+An `if` condition is evaluated for the whole tile and its rows are
 selected without a branch, as many conditions are unpredictable; a numeric
 variable it shares with the expression is read once (`cg_share_reads`).
 Together these save about 0.5 ms per million observations (Apple M4 Pro, 12
-threads). Workers take segments of 32 tiles dynamically. By-groups come from
-comparing each row's keys with the row above (Stata has checked the sort);
-with `sum()` the segments start at group boundaries so that one worker adds
-each group in order; without by-groups a parallel pass reads the terms, a
-serial pass adds them and the main pass reads the sums. String results are
-evaluated into per-segment buffers first, so the variable is created with
-its final `str#` width, then written; each kept value ends in its
-terminator, so the store hands Stata the kept bytes. Numeric results of
+threads). Workers take segments of 32 tiles dynamically. For expressions such
+as `x - x[_n-1]`, the evaluator reuses the tile's read of `x` when it holds
+the requested row. It checks group bounds and the actual row number to
+handle gaps left by `if`.
+
+Both commands compare adjacent keys to locate by-groups after Stata checks
+the sort. With grouped `sum()`, segments start at group boundaries. The
+accumulator resets whenever the group of the next selected row changes.
+Without groups, workers pack selected terms in order at the start of each
+segment. A serial pass adds just those terms in observation order. Each
+worker then reads its segment's sums directly. Only an `if` needs a selection
+bitmap. Use cases `sum` and `sum_if` in `benchmarks/cgenerate.do` and
+`benchmarks/creplace.do` to measure both paths.
+
+String results are evaluated into per-segment buffers first, so the
+variable is created with its final `str#` width, then written.
+Each kept value ends in its terminator, so the store hands Stata the kept
+bytes. Numeric results of
 strings fill in one pass: a numeric storage type, or a parse-only plugin
 call (`probe`), tells the ado file. String reads find their length a word
 at a time and short copies are inlined: library `strlen` and `memcpy` calls
@@ -286,6 +317,13 @@ every value of a new output, including missing interpolation results and absent
 split fields. Outputs restricted to a subset of observations must still be
 initialized elsewhere.
 
+`cdestring` parses ordinary fixed-point strings of up to 15 digits directly
+from the input cell. Both the integer and its decimal divisor are exactly
+representable in double precision. Other formats go through the full parser.
+The workers collect missing counts and storage ranges as they convert each
+slice. With `percent`, they collect these during the scaling pass because
+one percent sign affects every selected value in its column.
+
 `cdestring` converts in two plugin calls so that Stata never rewrites the new
 variable. `parse` reads the strings, keeps the numbers and reports, for each
 variable, the storage type `compress` would choose, the number of missing
@@ -297,6 +335,33 @@ strpos()` per `ignore()` character. The numbers stay in the plugin between the
 calls: the wrapper holds Break, calls `cdestring discard` if it cannot create a
 variable, and any other plugin call frees them. `order` rewrites every row, so
 the wrapper skips it when the new variables are already in place.
+
+`cencode` shares an insert-only dictionary across workers. A worker publishes
+a pointer to immutable text in its own arena and records the dictionary slot
+for each row. Sorting the distinct strings in byte order makes final codes
+independent of insertion order. The arenas live until the codes and label
+text have been written. Stata's 65,536-label limit bounds the dictionary
+at 131,072 slots. On little-endian machines, text up to seven bytes plus
+its terminator fits in one 64-bit word. The encoder clears the bytes
+after the terminator and hashes and compares the word directly. Longer
+values use the general string hash in the same dictionary.
+
+For existing labels, `cencode` and `cdecode` use `_ctools_labelmap` to format
+each common byte length once and pack the entries into a preallocated string.
+`cdecode` uses the smaller of a direct array of text pointers and a hash table
+of integer codes and pointers. Extended missing codes have their own slots.
+For a direct array and an unfiltered range, each worker looks up the
+integer code and writes the string in one pass. Workers take 4,096 rows
+at a time, the same chunk size used for data transfer. Both ado files
+check the loaded plugin's protocol before searching the ado-path.
+
+Both commands allow one worker per 8,192 rows up to the configured limit,
+the same minimum work per worker as for string expressions. At 100,000 rows
+and 20 labels, `benchmarks/string_conversion_overhead.do` (one variable,
+`generate`, full sample) on Apple silicon took 3.10 ms for `cencode` and
+2.01 ms for `cdecode` with one worker and 1.54 and 1.04 ms with 12.
+Under heavy CPU contention the same comparison favored one worker
+(4.42 and 3.32 ms against 6.00 and 5.57 ms).
 
 `csort` and `cbsample` keep no `preserve` copy of the data. Above
 `c(max_preservemem)` Stata writes that copy to disk, which took 0.5 seconds per

@@ -18,6 +18,14 @@
 
 #include "stplugin.h"
 
+/* Ordinary row resampling has one stratum and units already in order.
+ * The model owns the row array. A NULL stratum_start denotes [0, N). */
+static inline void hdfe_boot_row_units(ST_int *unit_of_row, ST_int n)
+{
+    for (ST_int i = 0; i < n; i++)
+        unit_of_row[i] = i;
+}
+
 /* Replicate outcomes, in the order e(boot_status) counts them. */
 enum
 {

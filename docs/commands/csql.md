@@ -261,6 +261,11 @@ missing. `csql` reports how many values each affects.
 
 ## Speed
 
+The [README benchmark](../benchmarks/readme_profile/results.md) compares
+`csql` with `collapse (count)` on 1M, 10M and 25M observations in memory.
+Both return one row per firm, sorted by firm, with a count of nonmissing
+outcomes. This comparison includes writing the result back to Stata.
+
 A query runs on several threads and reads only the columns (and, in Parquet
 files, the row groups) it needs, so filters, aggregates and window functions
 over files avoid loading them. Loading a whole

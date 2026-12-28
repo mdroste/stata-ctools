@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "csql##syntax"}{...}
 {viewerjumpto "Description" "csql##description"}{...}
 {viewerjumpto "Options" "csql##options"}{...}
@@ -218,6 +218,10 @@ first 500. If there are no rows, the scalars are missing.
 {phang}
 {opt local(names)} stores the values of the first row in local macros of the
 caller, as text (numbers with every digit they need), for up to 500 columns.
+A zero byte or a value at least {cmd:c(macrolen)} bytes long cannot be
+represented in a Stata macro. Such a column is
+omitted from automatic {cmd:r()} results and gives error 198 if requested
+in {opt local()}. Use {opt clear} to load the full value as {cmd:strL}.
 
 {pmore}
 For a nonempty result, {cmd:csql} checks the number of names in

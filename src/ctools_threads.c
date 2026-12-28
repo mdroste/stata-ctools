@@ -376,7 +376,7 @@ int ctools_save_thread_setting(int n)
     ctools_thread_policy *p = &g_thread_policy;
     char path[4096], temp[4200], line[1024];
     const char *text;
-    int keep = 0, ok;
+    int keep = 0, ok, newline = 1, skip = 0;
     unsigned long pid;
     FILE *in, *out;
 
@@ -399,11 +399,8 @@ int ctools_save_thread_setting(int n)
      * a concurrent reader sees the old or the new file, never a partial one.
      * Lines other than threads= are kept for settings added later. */
     in = ctools_fopen(path, "r");
-    if (in == NULL && n == 0) {
-        /* Missing is already removed; unreadable is still removable. */
-        if (errno != ENOENT && ctools_remove(path) != 0 && errno != ENOENT) return -1;
-        goto saved;
-    }
+    if (in == NULL && errno != ENOENT) return -1;
+    if (in == NULL && n == 0) goto saved;
     snprintf(temp, sizeof(temp), "%s.%lu.tmp", path, pid);
     out = ctools_fopen(temp, "w");
     if (out == NULL) {
@@ -412,14 +409,21 @@ int ctools_save_thread_setting(int n)
     }
     fputs(CTOOLS_SETTINGS_HEADER, out);
     while (in != NULL && fgets(line, sizeof(line), in) != NULL) {
-        if (thread_setting_value(line) != NULL || strcmp(line, CTOOLS_SETTINGS_HEADER) == 0) continue;
+        if (newline)
+            skip = thread_setting_value(line) != NULL || strcmp(line, CTOOLS_SETTINGS_HEADER) == 0;
+        newline = strchr(line, '\n') != NULL;
+        if (skip) continue;
         for (text = line; *text == ' ' || *text == '\t'; text++) {}
-        if (*text != '#' && *text != '\r' && *text != '\n' && *text != '\0') keep = 1;
+        if (*text != '\r' && *text != '\n' && *text != '\0') keep = 1;
         fputs(line, out);
     }
-    if (in != NULL) fclose(in);
-    if (n > 0) fprintf(out, "threads=%d\n", n);
-    ok = !ferror(out);
+    ok = in == NULL || !ferror(in);
+    if (in != NULL) ok = fclose(in) == 0 && ok;
+    if (n > 0) {
+        if (!newline && !skip) fputc('\n', out);
+        fprintf(out, "threads=%d\n", n);
+    }
+    ok = !ferror(out) && ok;
     ok = fclose(out) == 0 && ok;
     if (ok && n == 0 && !keep) {
         /* Nothing else is configured: remove the file, and its ctools

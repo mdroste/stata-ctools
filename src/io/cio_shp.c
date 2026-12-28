@@ -273,8 +273,7 @@ int cio_blob_info(cio_dataset *dataset, int col, int obs, size_t offset)
     cio_column *c = &dataset->cols[col - 1];
     if (!c->is_string)
         return 109;
-    size_t n =
-        c->binary ? c->lengths[obs - 1] : (c->strings[obs - 1] ? strlen(c->strings[obs - 1]) : 0);
+    size_t n = cio_blob_size(c, (size_t)obs - 1);
     if (offset > n)
         return 198;
     size_t len = n - offset;

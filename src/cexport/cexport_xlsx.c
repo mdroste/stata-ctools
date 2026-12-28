@@ -91,7 +91,11 @@ static void xlsx_context_free(XLSXExportContext *ctx);
 static ST_retcode xlsx_parse_args(XLSXExportContext *ctx, const char *args);
 static ST_retcode xlsx_load_var_metadata(XLSXExportContext *ctx);
 static ST_retcode xlsx_write_file(XLSXExportContext *ctx, ctools_filtered_data *filtered);
-static size_t xlsx_escape_xml(const char *src, char *dst, size_t dst_size);
+static size_t xlsx_xml_text(const char *src, char *dst, size_t dst_size, bool cell);
+static size_t xlsx_escape_xml(const char *src, char *dst, size_t dst_size)
+{
+    return xlsx_xml_text(src, dst, dst_size, true);
+}
 static void xlsx_col_to_letters(int col, char *letters);
 
 /* ============================================================================
@@ -153,7 +157,7 @@ static char *xlsx_gen_workbook_xml(const char *sheet_name) {
     if (!xml) return NULL;
 
     char escaped_name[MAX_SHEET_NAME * 7 + 1];
-    xlsx_escape_xml(sheet_name, escaped_name, sizeof(escaped_name));
+    xlsx_xml_text(sheet_name, escaped_name, sizeof(escaped_name), false);
 
     snprintf(xml, 2048,
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
@@ -172,8 +176,9 @@ static char *xlsx_gen_workbook_xml(const char *sheet_name) {
  * Helper Functions
  * ============================================================================ */
 
-/* Escape special XML characters. Returns output length. */
-static size_t xlsx_escape_xml(const char *src, char *dst, size_t dst_size) {
+/* Workbook sheet names use XML escaping alone. A cell additionally
+ * protects a literal _xNNNN_ sequence from the spreadsheet text decoder. */
+static size_t xlsx_xml_text(const char *src, char *dst, size_t dst_size, bool cell) {
     /* Fast path: SIMD-accelerated scan for characters that need escaping.
      * Most strings contain no special chars — do a single memcpy. */
     size_t src_len = strlen(src);
@@ -339,7 +344,7 @@ static size_t xlsx_escape_xml(const char *src, char *dst, size_t dst_size) {
                 if ((unsigned char)src[si] < 32 && src[si] != '\t' && src[si] != '\n' && src[si] != '\r') {
                     snprintf(dst+di, 8, "_x%04X_", (unsigned char)src[si]);
                     di += 7;
-                } else if (src[si] == '_' && src_len-si >= 7 && src[si+1] == 'x' && src[si+6] == '_' &&
+                } else if (cell && src[si] == '_' && src_len-si >= 7 && src[si+1] == 'x' && src[si+6] == '_' &&
                            isxdigit((unsigned char)src[si+2]) && isxdigit((unsigned char)src[si+3]) &&
                            isxdigit((unsigned char)src[si+4]) && isxdigit((unsigned char)src[si+5])) {
                     memcpy(dst+di, "_x005F_", 7); di += 7;
@@ -1942,8 +1947,8 @@ ST_retcode cexport_xlsx_main(const char *args) {
     double t_meta = ctools_timer_seconds();
 
     /* Bulk load data from Stata into memory (parallel).
-     * The ado passes `if `touse'' to the plugin call, so SF_ifobs()
-     * filters correctly. We only need to load data variables (1..nvars). */
+     * The wrapper supplies a range or its existing sample qualifier.
+     * Only the data variables (1..nvars) belong to the payload. */
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
 

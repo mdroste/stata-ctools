@@ -50,6 +50,30 @@ if _rc | c(stata_version) < 19 {
     test_skip "independent Parquet reader" "import parquet needs Stata 19; files are read back with cimport"
 }
 
+capture program drop _pq_schema
+program define _pq_schema
+    args rows columns names
+    assert _N == `rows' & c(k) == `columns'
+    unab actual : _all
+    assert "`actual'" == "`names'"
+end
+
+capture noisily {
+    clear
+    set obs 2
+    gen first = _n
+    gen second = -_n
+    _pq_schema 2 2 "first second"
+    order second first
+    capture _pq_schema 2 2 "first second"
+    assert _rc == 9
+    drop second
+    capture _pq_schema 2 2 "first second"
+    assert _rc == 9
+}
+if _rc test_fail "Parquet schema check catches reordered and omitted fields" "r(`=_rc')"
+else test_pass "Parquet schema check catches reordered and omitted fields"
+
 * _pq_same <name> <file> [<stata reader>]: the Parquet file read back equals
 * the data in memory, value by value (extended missing values read as .),
 * with the same variable names in the same order; the reader is
@@ -65,13 +89,20 @@ program define _pq_same
     }
     tempfile mem
     quietly save `"`mem'"'
+    local rows = _N
+    local columns = c(k)
+    unab names : _all
     capture `reader' `"`file'"', clear
-    if _rc {
+    local read_rc = _rc
+    if `read_rc' {
         restore
-        test_fail "`name'" "read rc `=_rc'"
+        test_fail "`name'" "read rc `read_rc'"
         exit
     }
-    capture cf _all using `"`mem'"'
+    capture noisily {
+        _pq_schema `rows' `columns' "`names'"
+        cf `names' using `"`mem'"'
+    }
     local rc = _rc
     restore
     if `rc' == 0 test_pass "`name'"
@@ -148,6 +179,7 @@ _pq_check "if/in rows" `n' == r(N)
 keep in 101/2500
 keep if b > 0 & !missing(b)
 keep word d b
+order word d b
 _pq_same "if/in/varlist values" `"`dir'/sub.parquet"'
 
 * Small row groups, every codec, and threads: identical values; files that

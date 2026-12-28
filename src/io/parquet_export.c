@@ -517,7 +517,8 @@ ST_retcode cparquet_write(const char *args)
     ctools_filtered_data sel;
     ctools_filtered_data_init(&sel);
     int flags = (marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) | CTOOLS_LOAD_NO_SORT_ORDER;
-    int rc = ctools_stata_rc(ctools_data_select(&sel, 0, 0, flags));
+    size_t first_obs;
+    int rc = ctools_stata_rc(ctools_data_select_stream(&sel, flags, &first_obs));
     size_t N = sel.data.nobs;
     double t_select = ctools_timer_seconds() - t0, t_load = 0;
 
@@ -539,13 +540,11 @@ ST_retcode cparquet_write(const char *args)
     t_open = ctools_timer_seconds() - t_open;
 
     int threads = ctools_get_max_threads();
-    size_t first_obs = SF_in1();
     for (size_t r = 0; !rc && r < N; r += (size_t)group)
     {
         size_t m = N - r < (size_t)group ? N - r : (size_t)group;
-        /* the Stata observations of rows r..r+m-1 */
-        size_t o1 = sel.obs_map ? sel.obs_map[r] : first_obs + r;
-        size_t o2 = sel.obs_map ? sel.obs_map[r + m - 1] : first_obs + r + m - 1;
+        /* Every column batch uses the same selected rows, including strL. */
+        perm_idx_t *rows = sel.obs_map ? sel.obs_map + r : NULL;
         rc = pqw_rowgroup_begin(w, m);
         int j = 0;
         while (!rc && j < k)
@@ -577,11 +576,9 @@ ST_retcode cparquet_write(const char *args)
                 rc = 920;
             double tl = ctools_timer_seconds();
             /* row tiles: text and numbers are read in one pass over the rows */
-            int lflags = (marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) | CTOOLS_LOAD_NO_SORT_ORDER |
-                         CTOOLS_LOAD_ROW_TILES;
             if (!rc && nl)
             {
-                rc = ctools_stata_rc(ctools_data_load(&part, idx, (size_t)nl, o1, o2, lflags));
+                rc = ctools_stata_rc(ctools_data_load_batch(&part, idx, (size_t)nl, rows, first_obs + r, m));
                 if (!rc && part.data.nobs != m)
                     rc = 459;
             }
@@ -611,7 +608,8 @@ ST_retcode cparquet_write(const char *args)
                 if (bad >= 0)
                     snprintf(err, sizeof(err),
                              vars[bad].kind == PQW_DATE ? "date outside Parquet int32 range in variable %s"
-                                                        : "invalid UTF-8 in variable %s",
+                             : vars[bad].kind == PQW_TIMESTAMP ? "timestamp outside Parquet int64 range in variable %s"
+                             : "invalid UTF-8 in variable %s",
                              vars[bad].name);
             }
             ctools_filtered_data_free(&part);

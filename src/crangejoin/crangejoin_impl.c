@@ -262,6 +262,9 @@ ST_retcode crangejoin_main(const char *args)
          * master row with millions of matches can both use every worker.
          * Workers own disjoint row ranges, avoiding cross-column false sharing. */
         const size_t tile = 4096, nm = state.master.data.nobs;
+        /* Each master contributes at least one row. Equal counts leave
+         * every master value at its original position, even for no match. */
+        const int first_col = state.nout == nm ? state.nm : 0;
         const size_t nwrite = fault_store ? state.nout / 2 : state.nout;
         #pragma omp parallel for schedule(dynamic, 1) num_threads(ctools_get_max_threads()) if(state.nout > 10000) reduction(max:rc)
         for (size_t begin = 0; begin < nwrite; begin += tile) {
@@ -272,7 +275,7 @@ ST_retcode crangejoin_main(const char *args)
                 if (state.offset[mid+1] <= begin) l = mid+1;
                 else r = mid;
             }
-            for (int col = 0; col < state.nm+nu; col++) {
+            for (int col = first_col; col < state.nm+nu; col++) {
                 int ismaster = col < state.nm;
                 int dest = ismaster ? col+1 : col+3;
                 const stata_variable *v = ismaster ? state.master.data.vars+col : state.using.data.vars+state.nby+col-state.nm;

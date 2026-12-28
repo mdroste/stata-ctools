@@ -60,10 +60,12 @@ ST_retcode cppmlhdfe_read_input(cppmlhdfe_input *input)
     vcetype = (ST_int)val;
 
     ST_int cluster_terms = vcetype == 2 ? 1 : 0;
-    if (SF_scal_use("__cppmlhdfe_cluster_terms", &val) == 0)
+    if (vcetype == 2 && SF_scal_use("__cppmlhdfe_cluster_terms", &val) == 0) {
+        /* Complete set of nonempty subsets of one to ten dimensions. */
+        if (!(val >= 1 && val <= 1023 && val == (ST_int)val)) return 198;
         cluster_terms = (ST_int)val;
-    if (vcetype == 2 && (cluster_terms < 1 || cluster_terms > 1023))
-        return 198;
+        if (cluster_terms & (cluster_terms + 1)) return 198;
+    }
     /* vce(conley): latitude, longitude, [time], [panel] in the cluster
      * slots, __cppmlhdfe_conley_nvars of them */
     if (vcetype == 4) {

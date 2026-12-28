@@ -75,11 +75,16 @@ static cexport_context g_ctx;
    Row Dispatch
    ======================================================================== */
 
+static inline ST_int stream_observation(size_t i)
+{
+    return (ST_int)ctools_stream_obs(g_ctx.filtered.obs_map, g_ctx.obs1, i);
+}
+
 /* Format the i-th selected observation from Stata or from the loaded copy. */
 static inline int format_row_at(size_t i, char *buf, size_t size)
 {
     if (g_ctx.stream)
-        return cexport_format_row_stream(&g_ctx, (ST_int)g_ctx.filtered.obs_map[i], i, buf, size);
+        return cexport_format_row_stream(&g_ctx, stream_observation(i), i, buf, size);
     if (g_ctx.all_numeric) return cexport_format_row_numeric(&g_ctx, i, buf, size);
     return cexport_format_row(&g_ctx, i, buf, size);
 }
@@ -962,7 +967,7 @@ ST_retcode cexport_main(const char *args)
     ctools_filtered_data_init(&g_ctx.filtered);
     const int selection = g_ctx.skip_if ? CTOOLS_LOAD_SKIP_IF
                         : g_ctx.touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF;
-    rc = g_ctx.stream ? ctools_data_select(&g_ctx.filtered, 0, 0, selection)
+    rc = g_ctx.stream ? ctools_data_select_stream(&g_ctx.filtered, selection, &g_ctx.obs1)
        : longtext ? ctools_load_text_data(&g_ctx.filtered, (ST_int)nvars,
                                           (ctools_text_policy){.select_flags = selection})
                   : ctools_data_load(&g_ctx.filtered, NULL, 0, 0, 0, selection | CTOOLS_LOAD_NO_SORT_ORDER);

@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's export delimited (export_delimited.ado 1.0.9, June 13, 2020)
 *! original: Stata's export excel (export_excel.ado 1.1.1, July 30, 2018)
 *! original: see help cexport for details
@@ -22,18 +22,13 @@ program define cexport, rclass
         exit
     }
     if "`subcmd'" == "shp" {
-        _cio_shp_export `0'
+        _cio_shp_export `macval(0)'
         return add
         exit
     }
 
-    if "`subcmd'" == "dbase" {
+    if inlist("`subcmd'", "dbase", "sas", "spss", "sasxport5", "sasxport8") {
         _cio_export `subcmd' `macval(0)'
-        return add
-        exit
-    }
-    if inlist("`subcmd'", "sas", "spss", "sasxport5", "sasxport8") {
-        _cio_export `subcmd' `0'
         return add
         exit
     }
@@ -528,13 +523,13 @@ program define cexport, rclass
 
     * Display timing if requested
     if "`verbose'" != "" {
-        capture local __time_load = _cexport_time_load
+        capture local __time_load = scalar(_cexport_time_load)
         if _rc != 0 local __time_load = .
-        capture local __time_format = _cexport_time_format
+        capture local __time_format = scalar(_cexport_time_format)
         if _rc != 0 local __time_format = .
-        capture local __time_write = _cexport_time_write
+        capture local __time_write = scalar(_cexport_time_write)
         if _rc != 0 local __time_write = .
-        capture local __time_total = _cexport_time_total
+        capture local __time_total = scalar(_cexport_time_total)
         if _rc != 0 local __time_total = .
 
         if `__time_total' != . {
@@ -568,9 +563,9 @@ program define cexport, rclass
         }
 
         * Display thread diagnostics
-        capture local __threads_max = _cexport_threads_max
+        capture local __threads_max = scalar(_cexport_threads_max)
         if _rc == 0 {
-            capture local __openmp_enabled = _cexport_openmp_enabled
+            capture local __openmp_enabled = scalar(_cexport_openmp_enabled)
             if _rc != 0 local __openmp_enabled = 0
             di as text ""
             di as text "  Thread diagnostics:"
@@ -759,9 +754,7 @@ program define cexport_excel, rclass
         di as error "Syntax: cexport excel [varlist] [using] filename [, options]"
         exit 198
     }
-    * Resolve varlist from anything.
-    * Must happen BEFORE marksample, which creates a touse tempvar
-    * that ds would include in the variable list.
+    * Exclude the temporary selection marker from a wildcard or implicit varlist.
     if strtrim(`"`macval(anything)'"') != "" {
         unab varlist : `macval(anything)'
     }
@@ -771,8 +764,9 @@ program define cexport_excel, rclass
     }
     local varlist : list varlist - iftouse
 
-    * Mark sample
-    marksample touse, novarlist
+    * The existing marker already includes in. A pure range needs no marker.
+    local excel_sample `in'
+    if "`iftouse'" != "" local excel_sample if `iftouse'
 
     * Validate cell option format (e.g., A1, B5, AA10)
     if `"`macval(cell)'"' != "" {
@@ -1122,8 +1116,7 @@ program define cexport_excel, rclass
     local threads_code ""
     if `threads' > 0 local threads_code "threads(`threads')"
 
-    * Call plugin with if `touse' so SF_ifobs() filters correctly
-    capture noisily plugin call ctools_plugin `export_varlist' if `touse', ///
+    capture noisily plugin call ctools_plugin `export_varlist' `excel_sample', ///
         "`excel_engine' `threads_code' `opt_firstrow' `opt_replace' `opt_nolabel' `opt_verbose' `opt_cell' `opt_keepcellfmt' `sheet_action'"
 
     local export_rc = _rc
@@ -1257,7 +1250,15 @@ program define _cio_export, rclass
     if "`kind'" == "dbase" {
         local source_k = c(k)
         if "`in'" != "" & `: length local if' {
-            mata: _cio_dbf_condition()
+            * A lead, lag or difference depends on which neighboring rows
+            * remain after in. Evaluate it once on that range, including
+            * panel boundaries and time gaps, and restore the source on exit.
+            if "`: char _dta[_TStvar]'" != "" & strpos(`"`macval(if)'"', ".") {
+                preserve
+                quietly keep `in'
+                local in
+            }
+            else mata: _cio_dbf_condition()
         }
     }
     if "`compat'" == "export" & "`kind'" == "sasxport8" & (`: length local if' | "`in'" != "") {
@@ -1590,7 +1591,9 @@ program define _cio_shp_export, rclass
     if `"`macval(using)'"'=="" exit 198
     _ctools_home using `"`macval(using)'"'
     mata: st_local("base",pathbasename(st_local("using")))
-    if !strpos(`"`base'"',".") local using `"`macval(using)'.shp"'
+    if !strpos(`"`macval(base)'"',".") {
+        local using `"`macval(using)'.shp"'
+    }
     if "`id'"=="" local id _ID
     confirm numeric variable `id' _X _Y
     confirm string variable rec_header
@@ -1639,6 +1642,11 @@ program define _cexport_parquet, rclass
         local 0 `"using `macval(0)'"'
         syntax using/ [if] [in] [, `syntax_opts']
         unab varlist : _all
+    }
+    local duplicates : list dups varlist
+    if "`duplicates'" != "" {
+        di as error "duplicate Parquet field names: `duplicates'"
+        exit 198
     }
     if "`verbose'" != "" _ctools_clock __cpq_t0
 
@@ -1900,7 +1908,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1969,19 +1977,24 @@ end
 * quotes in its string literals survive.
 program define _ctools_mark
     version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
     gettoken touse 0 : 0
     local _ctm_ok
     if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
         capture plugin call ctools_plugin, "mark scan"
-        if _rc {
-            * the plugin's first use; the command reports a load that fails
-            capture _ctools_load
-            if !_rc {
-                capture program ctools_plugin, plugin using("`__ctools_plugin'")
-                capture plugin call ctools_plugin, "mark scan"
-            }
-            if _rc local _ctm_ok
-        }
+        if _rc local _ctm_ok
     }
     local names
     local __ctools_strw
@@ -2040,7 +2053,9 @@ program define _ctools_mark
             }
         }
     }
-    if "`_ctm_done'" == "" mark `touse' `macval(0)'
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
@@ -2048,7 +2063,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -2058,23 +2073,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

@@ -1,6 +1,6 @@
 {
-  "version": "1.7.0",
-  "date": "20261216",
+  "version": "1.7.1",
+  "date": "20261227",
   "stata_minimum": "14.1",
-  "protocol": 9
+  "protocol": 11
 }

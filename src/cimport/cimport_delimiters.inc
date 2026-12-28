@@ -187,10 +187,10 @@ static uint64_t cimport_row_end(const CImportParsedRow *row) {
    after the first line and the row before it (or the header) ended before the
    last line. */
 static void cimport_select_rows(CImportContext *ctx) {
-  size_t first, last;
-  cimport_row_range(&first, &last);
+  size_t first = ctx->first_line, last = ctx->last_line;
   if (!first && !last)
     return;
+  int stop = cimport_col_stop(ctx);
   char auto_text[8] = "";
   SF_macro_use("___cimport_autoheader", auto_text, sizeof(auto_text) - 1);
   CImportLineCursor cursor = {ctx->file_data, 0, ctx->quoted_cr};
@@ -227,9 +227,9 @@ static void cimport_select_rows(CImportContext *ctx) {
       if (!selected && total == 0 && ctx->has_header && !auto_header) {
         CImportFieldRef skipped = {chunk->rows[r]->offset, 0};
         ctx->pre_range_rows++;
-        for (int f = 0; f < chunk->rows[r]->num_fields; f++) {
+        for (int f = 0; f < chunk->rows[r]->num_fields && f < stop; f++) {
           skipped.length = chunk->rows[r]->lengths[f];
-          if (f < ctx->num_columns) {
+          if (f >= ctx->col_first) {
             int width = cimport_extract_field_fast(ctx->file_data, &skipped, NULL, INT_MAX,
                                                    cimport_extract_quote(ctx));
             ctx->columns[f].pre_range_bytes += (uint64_t)width;
@@ -248,9 +248,9 @@ static void cimport_select_rows(CImportContext *ctx) {
         widest = row->num_fields;
       if (selected)
         chunk->rows[write++] = row;
-      for (int f = 0; f < row->num_fields; f++) {
+      for (int f = 0; f < row->num_fields && f < stop; f++) {
         field.length = row->lengths[f];
-        if (f < chunk->num_col_stats) {
+        if (f >= ctx->col_first && f < chunk->num_col_stats) {
           CImportColumnParseStats *stats = &chunk->col_stats[f];
           int len = (int)CIMPORT_FIELD_LENGTH(field);
           if (selected) {

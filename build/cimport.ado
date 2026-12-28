@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's import delimited (import_delimited.ado 1.3.5, April 18, 2022)
 *! original: Stata's import excel (import_excel.ado 1.0.15, September 20, 2019)
 *! original: see help cimport for details
@@ -1397,8 +1397,8 @@ void _cimport_read_blobmem(string scalar path, real rowvector vars, real scalar 
     if (rc) _error(rc, "cimport: the strL transfer failed")
     if (row - 1 != n) _error(692, "cimport: damaged strL transfer")
 }
-/* Reads the strL transfer file of cimport_blobs (src/cimport/cimport_impl.c),
-   which describes its layout. Per block of rows, the block's byte range of the
+/* Reads the strL transfer file of cimport_blobs (src/cimport/cimport_impl.c)
+   or cio_blob_file (src/io/cio_metadata.c). Per block of rows, the block's byte range of the
    source file is read once; each strL variable's values are cut from it with
    one substr(), apart from values decoding changed, which follow as bytes;
    then each variable's block is stored with one st_sstore(). Empty values
@@ -1679,6 +1679,8 @@ program define _cio_import, rclass
     local __cio_maxmemory = c(max_memory)
     local __cio_allstring = ("`allstring'" != "")
     local __cio_allstringfmt `"`allstringfmt'"'
+    * _cio_import_load formats Excel numbers in string columns from raw doubles.
+    local __cio_defernums 1
     local __cio_filename `"`macval(using)'"'
     local __cio_encoding `"`encoding'"'
     local __cio_bcat `"`bcat'"'
@@ -2058,12 +2060,23 @@ program define _cio_import_load
     * `nobs' observations is filled, and the dataset rewritten, once per
     * variable; set obs fills them all in one pass.
     quietly set obs `=max(1,`nobs')'
-    if `nobs' {
-    foreach hdridx of local external {
-        forvalues i=1/`nobs' {
-            mata: _cio_blob_load(`hdridx', `i')
+    if `nobs' & `: length local external' {
+        * All external columns in file order. The original transfer also
+        * works when the temporary file or block scratch is unavailable.
+        tempfile __cio_blobpath
+        local __cio_batched 0
+        plugin call ctools_plugin, "cio blob batch"
+        if `__cio_batched' {
+            mata: _cimport_read_blobs(st_local("__cio_blobpath"), strtoreal(tokens(st_local("external"))), `nobs')
+            capture erase `"`__cio_blobpath'"'
         }
-    }
+        else {
+            foreach hdridx of local external {
+                forvalues i=1/`nobs' {
+                    mata: _cio_blob_load(`hdridx', `i')
+                }
+            }
+        }
     }
     if "`kind'" == "shp" {
         foreach field in type xmin ymin xmax ymax zmin zmax mmin mmax num_records {
@@ -2083,17 +2096,18 @@ program define _cio_import_load
     * (for which the plugin reserved 18 characters).
     local textfmt `"`allstringfmt'"'
     if `"`textfmt'"' == "" local textfmt "%18.0g"
-    if `nobs' {
+    if `nobs' & `: length local textnumbers' {
+        * cio textnumbers fills every row of this scratch column on each call.
+        tempvar rawnumber
+        mata: (void) st_addvar("double",st_local("rawnumber"),1)
         foreach j of local textnumbers {
-            tempvar rawnumber
-            quietly gen double `rawnumber' = .
             plugin call ctools_plugin `rawnumber', "cio textnumbers `j'"
             local target `sourcevar`j''
             mata: _cio_format_text(st_local("target"),st_local("rawnumber"),st_local("textfmt"),st_local("allstringfmt")=="")
-            quietly drop `rawnumber'
             quietly compress `target'
             mata: st_varformat(st_local("target"),"%"+strofreal(st_vartype(st_local("target"))=="strL" ? 9 : max((9,max(strlen(st_sdata(.,st_local("target")))))))+"s")
         }
+        quietly drop `rawnumber'
     }
     if !`nobs' quietly drop in 1
     if "`kind'" == "shp" {
@@ -2542,7 +2556,7 @@ void _cpq_path(string scalar f)
         home = st_local("__pq_home")
         if (home != "") f = home + substr(f, 2, .)
     }
-    if (!pathisabs(f)) f = _cpq_resolve(pwd(), f)
+    if (!pathisabs(f)) f = _ctools_abspath(pwd(), f)
     if (fileexists(f) != 1) {
         if (pathsuffix(f) == "") f = f + ".parquet"
         if (fileexists(f) != 1) {
@@ -2552,43 +2566,6 @@ void _cpq_path(string scalar f)
     }
     st_global("CTOOLS_PQ_file", f)
     st_global("CTOOLS_PQ_hold", hold)
-}
-
-/* An absolute path from the working directory and a relative path, made as
-   Stata 16's path resolution makes it (which Stata 14.1 lacks): forward
-   slashes, no empty, . or .. components, no trailing slash. */
-string scalar _cpq_resolve(string scalar base, string scalar f)
-{
-    string scalar s, prefix, part
-    string rowvector stack
-    real scalar at
-    s = subinstr(base + "/" + f, "\", "/", .)
-    prefix = ""
-    if (substr(s, 1, 2) == "//") prefix = "//"
-    else if (substr(s, 1, 1) == "/") prefix = "/"
-    else if (regexm(s, "^[A-Za-z]:")) {
-        prefix = substr(s, 1, 2) + "/"
-        s = substr(s, 3, .)
-    }
-    stack = J(1, 0, "")
-    while (s != "") {
-        at = strpos(s, "/")
-        if (at) {
-            part = substr(s, 1, at - 1)
-            s = substr(s, at + 1, .)
-        }
-        else {
-            part = s
-            s = ""
-        }
-        if (part == "" | part == ".") continue
-        if (part == "..") {
-            if (cols(stack)) stack = cols(stack) > 1 ? stack[1..cols(stack) - 1] : J(1, 0, "")
-            continue
-        }
-        stack = (stack, part)
-    }
-    return(prefix + invtokens(stack, "/"))
 }
 
 void _cpq_describe()
@@ -2830,6 +2807,54 @@ void _cpq_read_blobs(string scalar path, real scalar col, real scalar n)
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Normalize a local file path lexically, including relative dot components.
+program define _ctools_abspath
+    version 14.1
+    args result filename
+    mata: st_local("filename", _ctools_abspath(pwd(),st_local("filename")))
+    c_local `result' `"`macval(filename)'"'
+end
+
+capture mata: mata drop _ctools_abspath()
+mata:
+/* An absolute path from the working directory and a relative path, made as
+   Stata 16's path resolution makes it (which Stata 14.1 lacks): forward
+   slashes, no empty, . or .. components, no trailing slash. */
+string scalar _ctools_abspath(string scalar base, string scalar f)
+{
+    string scalar s, prefix, part
+    string rowvector stack
+    real scalar at
+    s = subinstr(pathisabs(f) ? f : base + "/" + f, "\", "/", .)
+    prefix = ""
+    if (substr(s, 1, 2) == "//") prefix = "//"
+    else if (substr(s, 1, 1) == "/") prefix = "/"
+    else if (regexm(s, "^[A-Za-z]:")) {
+        prefix = substr(s, 1, 2) + "/"
+        s = substr(s, 3, .)
+    }
+    stack = J(1, 0, "")
+    while (s != "") {
+        at = strpos(s, "/")
+        if (at) {
+            part = substr(s, 1, at - 1)
+            s = substr(s, at + 1, .)
+        }
+        else {
+            part = s
+            s = ""
+        }
+        if (part == "" | part == ".") continue
+        if (part == "..") {
+            if (cols(stack)) stack = cols(stack) > 1 ? stack[1..cols(stack) - 1] : J(1, 0, "")
+            continue
+        }
+        stack = (stack, part)
+    }
+    return(prefix + invtokens(stack, "/"))
+}
+end
+
 * Private monotonic timestamp in seconds; no public Stata timer IDs.
 program define _ctools_clock
     version 14.1
@@ -2930,7 +2955,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 * predict after cppmlhdfe, with ppmlhdfe_p's statistics, default (mu, with
 * its note), variable labels and notes on missing values
 program define cppmlhdfe_p
@@ -85,7 +85,7 @@ program define cppmlhdfe_p
     local y `e(depvar)'
     local __base = regexr("`y'", "^.*[.]", "")
     confirm numeric variable `__base', exact
-    quietly tsrevar `y'
+    quietly fvrevar `y'
     local y `r(varlist)'
     if "`opt'" == "deviance" {
         quietly replace `varlist' = 2*cond(`y'>0, `fitted'-`y'+`y'*ln(`y'/`fitted'), `fitted') `if' `in'

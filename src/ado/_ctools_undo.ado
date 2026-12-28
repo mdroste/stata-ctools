@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! Exact undo of a ctools wrapper's changes without a dataset snapshot.
 * The wrappers that use it only add observations and variables at the end of
 * the dataset, add value labels and _dta characteristics or notes, change
@@ -97,28 +97,8 @@ program define _ctools_undo_rollback
         * The observations are back in their order: a stable sort only sets
         * the marker again
         if "`sortedby'" != "" sort `sortedby', stable
-        else _ctools_undo_unsort
+        else _ctools_unsort
     }
     mata: st_updata(${`p'changed})
     macro drop `p'*
-end
-
-* Drop the sort marker without moving data: change one value of the first sort
-* variable with replace, which Stata notices, then put it back through Mata.
-program define _ctools_undo_unsort
-    local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
-    local v : word 1 of `marked'
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_undo_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_undo_hold)
-    }
-    else {
-        mata: __ctools_undo_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_undo_hold)
-    }
-    mata: mata drop __ctools_undo_hold
 end

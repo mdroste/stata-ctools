@@ -526,14 +526,8 @@ static double crs_sum_stat(const crs_ctx *c, const crs_tables *tb, int v, stat_t
             double total = sum + (double)n * pa->origin;
             double scale = fabs(pa->prefix_sum[b]) + fabs(pa->prefix_sum[a]) +
                            fabs((double)n * pa->origin) + exabs;
-            if (type == STAT_MEAN)
-            {
-                scale += sqrt(pa->prefix_sum2[b]) * sqrt((double)pa->prefix_count[b]) +
-                         sqrt(pa->prefix_sum2[a]) * sqrt((double)pa->prefix_count[a]);
-                if (pa->prefix_sum2[b] == 0.0 && fabs(total) < sqrt(DBL_MIN))
-                    return crs_mean_direct(x, NULL, lo, hi, ex);
-            }
-            if (!isfinite(total) || fabs(total) <= eps * scale)
+            if (crangestat_unstable_total(total, scale, pa->prefix_sum2[a], pa->prefix_sum2[b],
+                                         (double)pa->prefix_count[a], (double)pa->prefix_count[b]))
                 return type == STAT_MEAN ? crs_mean_direct(x, NULL, lo, hi, ex)
                                          : crs_sum_direct(x, NULL, lo, hi, ex);
             return type == STAT_MEAN ? total / (double)n : total;
@@ -610,13 +604,8 @@ static double crs_sum_stat(const crs_ctx *c, const crs_tables *tb, int v, stat_t
     {
         double total = S1 + W * wp->origin;
         double scale = fabs(wp->pwx[b]) + fabs(wp->pwx[a]) + fabs(W * wp->origin) + ex1;
-        if (type == STAT_MEAN)
-        {
-            scale += sqrt(wp->pwx2[b]) * sqrt(wp->pw[b]) + sqrt(wp->pwx2[a]) * sqrt(wp->pw[a]);
-            if (wp->pwx2[b] == 0.0 && fabs(total) < sqrt(DBL_MIN))
-                return crs_mean_direct(x, w, lo, hi, ex);
-        }
-        if (!isfinite(total) || fabs(total) <= eps * scale)
+        if (crangestat_unstable_total(total, scale, wp->pwx2[a], wp->pwx2[b],
+                                     wp->pw[a], wp->pw[b]))
         {
             if (type == STAT_MEAN)
                 return crs_mean_direct(x, w, lo, hi, ex);

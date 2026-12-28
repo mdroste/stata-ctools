@@ -50,7 +50,7 @@ plugin to save time and the expression and `if` condition use only:
 - `substr()`, `strlen()`, `length()`, `strpos()`, `upper()`, `lower()`,
   `trim()`, `ltrim()` and `rtrim()`, and their `str*()` names;
 - the random-number functions `runiform()`, `runiform(a,b)`,
-  `runiformint(a,b)`, `rnormal()`, `rnormal(m)`, `rnormal(m,s)`,
+  `runiformint(a,b)`,
   `rexponential(b)`, `rlogistic()`, `rlogistic(s)` and `rlogistic(m,s)`,
   whose arguments contain neither random-number functions nor `sum()`.
 
@@ -83,7 +83,9 @@ Random-number functions continue Stata's own stream. After `set seed`,
 holds for Stata's default generator, the 64-bit Mersenne Twister (`set rng
 default` or `mt64`). With `kiss32` or `mt64s`, before the first `set seed` or
 random draw of a session, and when both the expression and the `if` condition draw,
-`cgenerate` runs `generate`.
+`cgenerate` runs `generate`. If the expression or the `if` condition uses
+`rnormal()` with zero, one or two arguments, `cgenerate` also runs `generate`
+so draws respect the version used to set the seed.
 
 ### Math functions
 
@@ -172,9 +174,7 @@ especially strings gain more. The first
 new numeric variables of a Stata session, and those made after a wide dataset
 has been in memory, take `generate` two to four times as long as later ones;
 the published timings leave this out (see the
-[benchmark notes](../performance/README.md#compare-replace-generate-and-tsfill)). `generate` draws random numbers one observation
-at a time; `cgenerate` draws them serially too, but faster, and writes them in
-parallel.
+[benchmark notes](../performance/README.md#compare-replace-generate-and-tsfill)). For random draws handled in C, `cgenerate` draws serially and writes in parallel.
 
 ## How it works
 

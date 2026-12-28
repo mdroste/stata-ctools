@@ -246,7 +246,11 @@ def compiler(default="clang", *, split=False, test_cc=False):
 def sanitizer(default="undefined", *, optional=False):
     """-fsanitize=$CTOOLS_SANITIZERS (default when unset); none for an empty value if optional."""
     value = os.environ.get("CTOOLS_SANITIZERS", default)
-    return ["-fsanitize=" + value] if value or not optional else []
+    flags = ["-fsanitize=" + value] if value or not optional else []
+    if platform.system() == "Windows" and "undefined" in value.split(","):
+        # MinGW GCC lacks libubsan. Keep the checks and trap on violations.
+        flags.append("-fsanitize-undefined-trap-on-error")
+    return flags
 
 
 def system(unix="STUNIX", *, gnu=True, gc=True, sections=None, dead_strip=True, lookup=True,
@@ -347,7 +351,7 @@ def run_test(directory, name, source, modules=(), openmp=False, timeout=60):
     """The common recipe: -O2, UBSan (CTOOLS_SANITIZERS), src and src/cimport on the path."""
     flags = ["-std=c11", "-O2", "-DSD_FASTMODE", "-fno-fast-math", "-ffp-contract=off",
              *sanitizer(), "-fno-omit-frame-pointer", "-pthread",
-             "-I", str(SRC), "-I", str(SRC / "cimport"), *system(), *openmp_flags(openmp)]
+             "-I", str(SRC), "-I", str(SRC / "cimport"), *system(windows=True), *openmp_flags(openmp)]
     build_and_run(directory, name, source, modules, flags=flags, timeout=timeout)
     print(f"PASS {name}", flush=True)
 
@@ -542,7 +546,13 @@ def harness(name):
     }
     if name in shared:
         return f'#include "{(ROOT / "tests/c/support" / shared[name]).as_posix()}"\n'
-    programs = {p: p.read_text(encoding="utf-8") for p in sorted((ROOT / "tests/c").rglob("*.c"))}
+    # Copying a source tree from macOS can leave binary AppleDouble metadata
+    # beside each C file. It shares the extension but contains no source.
+    programs = {
+        p: p.read_text(encoding="utf-8")
+        for p in sorted((ROOT / "tests/c").rglob("*.c"))
+        if not p.name.startswith("._")
+    }
     named = [p for p in programs if p.stem == name]
     own = [p for p in named if OWN_INCLUDES in programs[p]]
     if len(own) == 1:

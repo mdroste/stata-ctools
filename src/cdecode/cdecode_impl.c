@@ -4,9 +4,9 @@
 
     cdecode.ado reads the label through Mata (literal text, no label-save
     parsing), applies maxlength(), creates the empty destination variable and
-    hands the mapping over in a local macro. The plugin only maps values to
-    text. Anything this path does not cover (strL results, labels that need
-    multibyte truncation, mappings too large for a macro) stays with Stata's
+    hands the mapping over in a local macro or a file. The plugin only maps
+    values to text. Anything this path does not cover (strL results or labels
+    that need multibyte truncation) stays with Stata's
     decode, which the ado also falls back to if this entry point reports an
     error.
 
@@ -45,36 +45,15 @@
 #include "ctools_threads.h"
 #include "ctools_parse.h"
 #include "ctools_hash.h"
+#include "ctools_transport_internal.h"
 #include "cdecode_impl.h"
 
-/* Values above this span are found by binary search instead of a table. */
-#define CDECODE_TABLE_MAX_SPAN ((int64_t)1 << 22)
-/* Stata's largest label count; a larger header is not a label mapping. */
-#define CDECODE_MAX_LABELS 65536
+/* Match the row granularity used for string expressions in cgenerate. */
+#define CDECODE_MIN_ROWS 8192
+#define CDECODE_CHUNK (IO_LOAD_TILE_ROWS * IO_LOAD_CHUNK_TILES)
 /* Bit patterns of . and .z; the 26 extended codes are 2^40 apart. */
 #define CDECODE_SYSMISS_BITS UINT64_C(0x7FE0000000000000)
 #define CDECODE_MISSING_STEP 40
-
-typedef struct
-{
-    char *map;               /* owned copy of the macro; entries are terminated in place */
-    size_t count;            /* integer-valued mappings */
-    int64_t *values;         /* owned [count], ascending */
-    const char **text;       /* owned [count], pointers into map ("" when the label is empty) */
-    const char *missing[27]; /* [1..26]: text of .a-.z, NULL when unlabeled */
-    int64_t table_min;       /* direct table covers table_min .. table_min + table_span - 1 */
-    int64_t table_span;      /* 0 when lookups use binary search */
-    int32_t *table;          /* owned [table_span]: index into text, -1 when unlabeled */
-} cdecode_map;
-
-static void cdecode_map_free(cdecode_map *m)
-{
-    free(m->map);
-    free(m->values);
-    free((void *)m->text);
-    free(m->table);
-    memset(m, 0, sizeof(*m));
-}
 
 typedef struct
 {
@@ -82,10 +61,34 @@ typedef struct
     const char *text;
 } cdecode_entry;
 
-static int cdecode_entry_compare(const void *a, const void *b)
+typedef struct
 {
-    int64_t x = ((const cdecode_entry *)a)->value, y = ((const cdecode_entry *)b)->value;
-    return (x > y) - (x < y);
+    char *map;               /* owned copy of the macro; entries are terminated in place */
+    const char *missing[27]; /* [1..26]: text of .a-.z, NULL when unlabeled */
+    int64_t table_min;       /* direct table covers table_min .. table_min + table_span - 1 */
+    size_t table_span;
+    const char **table;      /* owned [table_span], NULL entries for unlabeled integers */
+    cdecode_entry *sparse;   /* owned [mask + 1] instead of table for widely spaced values */
+    size_t mask;
+} cdecode_map;
+
+static void cdecode_map_free(cdecode_map *m)
+{
+    free(m->map);
+    free(m->table);
+    free(m->sparse);
+    memset(m, 0, sizeof(*m));
+}
+
+/* Empty slots have no text pointer. A label with empty text points to a
+ * terminator inside map, so duplicate keys still fail validation. */
+static inline size_t cdecode_slot(const cdecode_map *m, int64_t key)
+{
+    uint32_t h = (uint32_t)key * UINT32_C(0x9e3779b9);
+    size_t slot = (h ^ (h >> 16)) & m->mask;
+    while (m->sparse[slot].text && m->sparse[slot].value != key)
+        slot = (slot + 1) & m->mask;
+    return slot;
 }
 
 /* Parse the macro text in place. Returns 0, or a Stata return code. */
@@ -93,7 +96,7 @@ static int cdecode_map_parse(cdecode_map *m, size_t maplen, size_t width)
 {
     char *p = m->map, *end = m->map + maplen, *stop;
     long declared = strtol(p, &stop, 10);
-    if (stop == p || declared < 0 || declared > CDECODE_MAX_LABELS || stop >= end || *stop != ' ')
+    if (stop == p || declared < 0 || declared > CTOOLS_MAX_LABELS || stop >= end || *stop != ' ')
         return 198;
     p = stop + 1;
 
@@ -101,6 +104,7 @@ static int cdecode_map_parse(cdecode_map *m, size_t maplen, size_t width)
     if (!entries)
         return 920;
     size_t count = 0;
+    int64_t low = INT32_MAX, high = INT32_MIN;
     for (long e = 0; e < declared; e++)
     {
         int missing_code = 0;
@@ -133,6 +137,8 @@ static int cdecode_map_parse(cdecode_map *m, size_t maplen, size_t width)
             m->missing[missing_code] = p;
         } else
         {
+            if (value < low) low = value;
+            if (value > high) high = value;
             entries[count].value = value;
             entries[count].text = p;
             count++;
@@ -141,84 +147,89 @@ static int cdecode_map_parse(cdecode_map *m, size_t maplen, size_t width)
     }
 
     if (end - p != 1 || *p != '|') goto malformed;
-    qsort(entries, count, sizeof(*entries), cdecode_entry_compare);
-    for (size_t i = 1; i < count; i++)
-        if (entries[i].value == entries[i - 1].value)
-            goto malformed;
-    m->values = (int64_t *)malloc((count + 1) * sizeof(int64_t));
-    m->text = (const char **)malloc((count + 1) * sizeof(char *));
-    if (!m->values || !m->text)
-    {
-        free(entries);
-        return 920;
-    }
-    for (size_t i = 0; i < count; i++)
-    {
-        m->values[i] = entries[i].value;
-        m->text[i] = entries[i].text;
-    }
-    m->count = count;
-    free(entries);
-
+    /* Use the smaller of a direct array of text pointers and an open-addressed
+     * table at most half full. Both accept unsorted maps in one pass. */
     if (count > 0)
     {
-        /* Label values are 32-bit integers, so the span cannot overflow. */
-        int64_t span = m->values[count - 1] - m->values[0] + 1;
-        if (span > 0 && span <= CDECODE_TABLE_MAX_SPAN)
+        uint64_t span = (uint64_t)(high - low + 1);
+        size_t capacity = 1;
+        while (capacity < 2 * count) capacity <<= 1;
+        if (span * sizeof(*m->table) <= capacity * sizeof(*m->sparse))
         {
-            m->table = (int32_t *)malloc((size_t)span * sizeof(int32_t));
-            if (!m->table)
-                return 920;
-            memset(m->table, 0xFF, (size_t)span * sizeof(int32_t));
+            m->table_min = low;
+            m->table_span = (size_t)span;
+            m->table = calloc(m->table_span, sizeof(*m->table));
+            if (!m->table) goto no_memory;
             for (size_t i = 0; i < count; i++)
-                m->table[m->values[i] - m->values[0]] = (int32_t)i;
-            m->table_min = m->values[0];
-            m->table_span = span;
+            {
+                size_t slot = (size_t)(entries[i].value - low);
+                if (m->table[slot]) goto malformed;
+                m->table[slot] = entries[i].text;
+            }
+        }
+        else
+        {
+            m->mask = capacity - 1;
+            m->sparse = calloc(capacity, sizeof(*m->sparse));
+            if (!m->sparse) goto no_memory;
+            for (size_t i = 0; i < count; i++)
+            {
+                size_t slot = cdecode_slot(m, entries[i].value);
+                if (m->sparse[slot].text) goto malformed;
+                m->sparse[slot] = entries[i];
+            }
         }
     }
+    free(entries);
     return 0;
 
+no_memory:
+    free(entries);
+    return 920;
 malformed:
     free(entries);
     return 198;
 }
 
+/* Only the exact 26 extended missing bit patterns can name labels outside
+ * the integer range. This also rejects infinities, NaNs and system missing. */
+static inline const char *cdecode_missing(const cdecode_map *m, double value)
+{
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    uint64_t offset = bits - CDECODE_SYSMISS_BITS;
+    uint64_t code = offset >> CDECODE_MISSING_STEP;
+    if (code < 1 || code > 26 || (offset & ((UINT64_C(1) << CDECODE_MISSING_STEP) - 1)))
+        return NULL;
+    return m->missing[code];
+}
+
+/* An in-range value is safe to cast, but fractions are still unlabeled.
+ * Compare the original value before subtracting the first code, since
+ * subtracting a large code in double precision could erase the fraction. */
+static inline const char *cdecode_direct(const cdecode_map *m, double value)
+{
+    int64_t low = m->table_min, high = low + (int64_t)m->table_span - 1;
+    if (value >= (double)low && value <= (double)high)
+    {
+        int64_t key = (int64_t)value;
+        return (double)key == value ? m->table[key - low] : NULL;
+    }
+    return cdecode_missing(m, value);
+}
+
 /* Label text for a stored value: NULL when it has no label. */
 static inline const char *cdecode_lookup(const cdecode_map *m, double value)
 {
-    if (value >= SV_missval)
-    {
-        uint64_t bits;
-        memcpy(&bits, &value, sizeof(bits));
-        uint64_t offset = bits - CDECODE_SYSMISS_BITS;
-        uint64_t code = offset >> CDECODE_MISSING_STEP;
-        if (code < 1 || code > 26 || (offset & ((UINT64_C(1) << CDECODE_MISSING_STEP) - 1)))
-            return NULL;
-        return m->missing[code];
-    }
+    if (m->table)
+        return cdecode_direct(m, value);
     /* Labels attach to integers only; this range also keeps the cast defined. */
     if (!(value >= -2147483648.0 && value <= 2147483647.0))
-        return NULL;
+        return cdecode_missing(m, value);
     int64_t key = (int64_t)value;
-    if ((double)key != value || m->count == 0)
+    if ((double)key != value)
         return NULL;
-    if (m->table)
-    {
-        int64_t slot = key - m->table_min;
-        if (slot < 0 || slot >= m->table_span || m->table[slot] < 0)
-            return NULL;
-        return m->text[m->table[slot]];
-    }
-    size_t lo = 0, hi = m->count;
-    while (lo < hi)
-    {
-        size_t mid = lo + (hi - lo) / 2;
-        if (m->values[mid] < key)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return (lo < m->count && m->values[lo] == key) ? m->text[lo] : NULL;
+    return m->sparse ? m->sparse[cdecode_slot(m, key)].text : NULL;
 }
 
 void *cdecode_label_map_create(char *text, size_t maplen, size_t width, ST_retcode *rc)
@@ -264,6 +275,13 @@ static ST_retcode cdecode_reject_legacy(void)
 
 #include "ctools_sample.h"
 static ctools_sample cdecode_sample;
+
+static int cdecode_workers(size_t rows)
+{
+    int workers = ctools_get_openmp_threads();
+    int useful = (int)(rows / CDECODE_MIN_ROWS);
+    return useful < 2 ? 1 : useful < workers ? useful : workers;
+}
 
 void cdecode_cleanup_state(void)
 {
@@ -359,47 +377,63 @@ ST_retcode cdecode_main(const char *args)
 
     int error = 0;
     size_t n_written = 0;
-    const ST_IIIDp read_fn = (_stata_)->vdata;
+    const ST_IIIDp read_fn = IO_VDATA_FN;
     const ST_IIIS store_fn = (_stata_)->sstore;
-#pragma omp parallel for schedule(static)                                                          \
-    reduction(+ : n_written) if (nobs >= MIN_OBS_PER_THREAD * 2)
-    for (size_t i = 0; i < nobs; i++)
+    int workers = cdecode_workers(nobs);
+    (void)workers;
+    /* Assign I/O chunks as workers finish. Poll other chunks' errors once
+     * per chunk, but stop this chunk immediately on a failed read or store. */
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : n_written) if (workers > 1) num_threads(workers)
+    for (size_t start = 0; start < nobs; start += CDECODE_CHUNK)
     {
-        int failed;
+        int io_rc;
 #pragma omp atomic read
-        failed = error;
-        if (failed)
+        io_rc = error;
+        if (io_rc)
             continue;
-        double include = 1;
-        if (touse) {
-            int marker_rc = read_fn(3, obs1 + (ST_int)i, &include);
-            if (marker_rc) {
-#pragma omp atomic write
-                error = marker_rc;
-                continue;
-            }
-        }
-        if ((selected && !selected[i]) || include == 0)
+        size_t end = start + CDECODE_CHUNK;
+        if (end > nobs)
+            end = nobs;
+        if (map.table && !has_if && fill_all)
         {
-            int skip_rc = fill_rows ? store_fn(2, obs1 + (ST_int)i, (char *)"") : 0;
-            if (skip_rc)
+            /* Consecutive codes, including encode's 1..K. Always store a
+             * string, even for gaps, fractions and unlabeled missings. */
+            for (size_t i = start; i < end; i++)
             {
-#pragma omp atomic write
-                error = skip_rc;
+                ST_int obs = obs1 + (ST_int)i;
+                double value;
+                if ((io_rc = read_fn(1, obs, &value)))
+                    break;
+                const char *text = cdecode_direct(&map, value);
+                if (!text)
+                    text = "";
+                if ((io_rc = store_fn(2, obs, (char *)text)))
+                    break;
+                n_written += text[0] != '\0';
             }
-            continue;
         }
-        double value;
-        int io_rc = read_fn(1, obs1 + (ST_int)i, &value);
-        const char *text = io_rc ? NULL : cdecode_lookup(&map, value);
-        if (!io_rc && text && text[0] != '\0')
+        else
         {
-            io_rc = store_fn(2, obs1 + (ST_int)i, (char *)text);
-            n_written++;
-        }
-        else if (!io_rc && fill_all)
-        {
-            io_rc = store_fn(2, obs1 + (ST_int)i, (char *)"");
+            for (size_t i = start; i < end; i++)
+            {
+                ST_int obs = obs1 + (ST_int)i;
+                double include = 1, value;
+                if (touse && (io_rc = read_fn(3, obs, &include)))
+                    break;
+                if ((selected && !selected[i]) || include == 0)
+                {
+                    if (fill_rows && (io_rc = store_fn(2, obs, (char *)"")))
+                        break;
+                    continue;
+                }
+                if ((io_rc = read_fn(1, obs, &value)))
+                    break;
+                const char *text = cdecode_lookup(&map, value);
+                int labeled = text && text[0] != '\0';
+                if ((labeled || fill_all) && (io_rc = store_fn(2, obs, (char *)(text ? text : ""))))
+                    break;
+                n_written += labeled;
+            }
         }
         if (io_rc)
         {
@@ -408,13 +442,14 @@ ST_retcode cdecode_main(const char *args)
         }
     }
     /* The observations outside the in range. */
-    if (fill_rows)
+    ST_int nall = fill_rows && !error ? SF_nobs() : 0;
+    if (nall && (obs1 > 1 || obs2 < nall))
     {
-        ST_int nall = SF_nobs();
         size_t before = obs1 > 1 ? (size_t)(obs1 - 1) : 0;
         size_t after = obs2 < nall ? (size_t)(nall - obs2) : 0;
         size_t outside = before + after;
-#pragma omp parallel for schedule(static) if (outside >= MIN_OBS_PER_THREAD * 2)
+        workers = cdecode_workers(outside);
+#pragma omp parallel for schedule(static) if (workers > 1) num_threads(workers)
         for (size_t k = 0; k < outside; k++)
         {
             int failed;

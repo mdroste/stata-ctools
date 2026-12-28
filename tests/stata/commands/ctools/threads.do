@@ -1,6 +1,5 @@
 /* Thread settings: ctools, threads() session and saved settings, and how the
-   dispatcher applies them. The developer's own session and saved settings are
-   restored at the end. */
+   dispatcher applies them. The harness supplies a disposable settings home. */
 do tests/stata/lib/validate_setup.do
 clear
 set obs 2000
@@ -16,10 +15,19 @@ end
 local orig_session "$CTOOLS_THREADS"
 global CTOOLS_THREADS
 quietly ctools, environment_check
+local home : environment CTOOLS_TEST_SETTINGS_HOME
+assert `"`home'"' != ""
+local expected = subinstr(`"`home'"', "\", "/", .) + "/"
+assert strpos(subinstr(`"`r(threads_file)'"', "\", "/", .), `"`expected'"') == 1
 local orig_saved "`r(threads_saved)'"
 local limit = r(threads_limit)
 local cap = r(threads_cap)
 local env_threads : env CTOOLS_NUM_THREADS
+
+if "`orig_saved'" == "4" & "`r(threads_source)'" == "saved setting" & r(threads)==min(4, `limit') {
+    test_pass "saved setting loaded by a new Stata process"
+}
+else test_fail "saved setting loaded by a new Stata process" "saved=`orig_saved' source=`r(threads_source)'"
 
 * Defaults: capped, never above the usable CPUs.
 if `cap' == 16 & r(threads) >= 1 & r(threads) <= `limit' & r(cpus_available) <= r(cpus_detected) {
@@ -79,6 +87,17 @@ foreach bad in 0 257 -1 1.5 abc "2 3" {
 capture ctools, permanently
 if _rc == 198 test_pass "permanently requires threads()"
 else test_fail "permanently requires threads()" "rc=`=_rc'"
+
+foreach mode in on off {
+    quietly ctools, exact(`mode')
+    local before "$CTOOLS_EXACT"
+    local request = cond("`mode'"=="on","off","on")
+    foreach bad in 0 bad {
+        capture ctools, exact(`request') threads(`bad')
+        assert _rc==198 & "$CTOOLS_EXACT"=="`before'" & "$CTOOLS_THREADS"==""
+    }
+}
+test_pass "rejected combined settings leave session globals unchanged"
 
 * Saved setting: written outside the ado tree, applies in this session once
 * the session setting is cleared, and is removed by threads(default).

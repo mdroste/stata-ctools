@@ -77,8 +77,7 @@ foreach fault in native post {
     _ctools_rb_case, cmd(cappend using `ustrl' `u', force) ///
         global(CTOOLS_cappend_fault) fault(`fault') rc(1) testname("`fault', a file with a strL")
 }
-* files that change no variable are set obs and filled together, before a
-* file that does
+* Retain the metadata-bearing fixture to exercise repeated templates.
 tempfile usame
 quietly {
     use `master', clear
@@ -90,13 +89,38 @@ quietly {
 foreach fault in gen schema setobs store post {
     local rc = cond("`fault'" == "store", 920, 1)
     _ctools_rb_case, cmd(cappend using `usame' `usame' `usame', generate(src)) ///
-        global(CTOOLS_cappend_fault) fault(`fault') rc(`rc') testname("`fault', files waiting")
+        global(CTOOLS_cappend_fault) fault(`fault') rc(`rc') testname("`fault', files with metadata")
 }
 foreach fault in schema setobs store {
     local rc = cond("`fault'" == "store", 920, 1)
     _ctools_rb_case, cmd(cappend using `usame' `usame' `u' `usame', nonotes) ///
         global(CTOOLS_cappend_fault) fault(`fault') rc(`rc') ///
-        testname("`fault', files waiting before a template")
+        testname("`fault', files with metadata before a template")
+}
+* Fresh files without the master's notes and characteristics take the
+* same-schema route. The batch is allocated and written in one call.
+tempfile queued
+quietly {
+    clear
+    set obs 200
+    gen byte x = mod(_n, 100)
+    gen str3 s = "u"
+    gen int y = -_n
+    save `queued'
+    use `master', clear
+}
+global CTOOLS_cappend_route same
+foreach fault in setobs store post {
+    local rc = cond("`fault'" == "store", 920, 1)
+    _ctools_rb_case, cmd(cappend using `queued' `queued' `queued', generate(src)) ///
+        global(CTOOLS_cappend_fault) fault(`fault') rc(`rc') testname("`fault', queued same-schema files")
+}
+global CTOOLS_cappend_route any
+foreach fault in setobs store batch_schema {
+    local rc = cond("`fault'" == "store", 920, 1)
+    _ctools_rb_case, cmd(cappend using `queued' `queued' `u' `queued', nonotes) ///
+        global(CTOOLS_cappend_fault) fault(`fault') rc(`rc') ///
+        testname("`fault', two queued files before a template")
 }
 * the template widens when a strL follows the first variable to widen
 quietly {

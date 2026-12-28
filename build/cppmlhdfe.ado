@@ -1,8 +1,19 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: ppmlhdfe 2.3.3 (November 2, 2025) by Sergio Correia, Paulo Guimarães, and Thomas Zylkin
 *! original: see help cppmlhdfe for details
 
 program define cppmlhdfe, eclass
+    version 14.1
+    _ctools_protect cppmlhdfe
+    nobreak {
+        capture noisily break version `=_caller()': _cppmlhdfe_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    exit `__ct_rc'
+end
+
+program define _cppmlhdfe_run, eclass
     version 14.1
     capture noisily _cppmlhdfe_impl `0'
     local rc = _rc
@@ -338,17 +349,21 @@ program define _cppmlhdfe_impl, eclass
     }
     * A plain sample with plain names takes a marker made without a pass over
     * the data (st_addvar's nofill), which only the plugin reads: its load
-    * writes the 1s, then it clears the rows it drops. Not with multiway
-    * clustering, whose intersections are numbered here on the marker
+    * writes the 1s, then it clears the rows it drops. Numeric cluster
+    * dimensions are passed directly and intersected on the retained rows.
     local __fill_marker = (`__all_rows' & !strpos("`__model_varlist'", ".") & ///
         !strpos("`__model_varlist'", "#"))
     if `__fill_marker' & "`__vkind'" == "cluster" {
         capture confirm numeric variable `__vrest', exact
-        local __fill_marker = (_rc == 0 & `: word count `__vrest'' == 1)
+        local __fill_marker = (_rc == 0)
     }
     if `__fill_marker' {
         tempvar touse
         quietly mata: (void) st_addvar("byte", st_local("touse"), 1)
+    }
+    else if `__native_screen' == 1 & !_by() & "`weight'" == "" & `"`macval(if)'"' != "" {
+        tempvar touse
+        _ctools_mark `touse' `macval(if)' `in'
     }
     else if `__native_screen' marksample touse, novarlist
     else marksample touse
@@ -778,7 +793,6 @@ program define _cppmlhdfe_impl, eclass
     local vcetype = 1
     local clustervar ""
     local clustervar_orig ""
-    local cluster_terms
     local num_cluster_vars = 0
     local num_cluster_terms = 0
     local conley_vars
@@ -857,26 +871,9 @@ program define _cppmlhdfe_impl, eclass
                 else local cluster_numeric `cluster_numeric' `cl_vars_`dim''
             }
             local clustervar `cluster_numeric'
-            * Each nonempty subset contributes an inclusion-exclusion term.
-            * _ctools_group preserves numeric and string cluster partitions exactly;
-            * a subset of one dimension is that dimension's variable.
+            * Pass only the marginal dimensions. The plugin forms each
+            * intersection on the retained sample in subset order.
             local num_cluster_terms = 2^`num_cluster_vars' - 1
-            forvalues subset = 1/`num_cluster_terms' {
-                local members
-                forvalues dim = 1/`num_cluster_vars' {
-                    if mod(floor(`subset'/2^(`dim'-1)), 2) {
-                        local members `members' `: word `dim' of `clustervar''
-                    }
-                }
-                if `: word count `members'' == 1 {
-                    local cluster_id `members'
-                }
-                else {
-                    tempvar cluster_id
-                    quietly _ctools_group `members' if `touse', generate(`cluster_id')
-                }
-                local cluster_terms `cluster_terms' `cluster_id'
-            }
         }
         else if inlist("`vce_kind'", "robust", "unadjusted") {
             local vcetype = 1
@@ -972,10 +969,31 @@ program define _cppmlhdfe_impl, eclass
             local coef_names_all `indepvars'
         }
         else {
-            fvrevar `indepvars' if `touse'
-            local __indepvars_all "`r(varlist)'"
-            fvexpand `indepvars' if `touse'
-            local coef_names_all "`r(varlist)'"
+            * Name interactions on representative rows and make the columns in C.
+            * The tempvars belong to this program so they survive the helper call.
+            local __fvx_ok 0
+            if strpos("`indepvars'", "#") & "`__ctools_plugin_hdfe_fvlevels'" == "1" {
+                _ctools_fvcross `indepvars', touse(`touse') plugin(`__ctools_plugin') threads(`threads') all
+                if `__fvx_ok' {
+                    local __fvx_new
+                    forvalues __k = 1/`__fvx_n' {
+                        tempvar __fvx_v
+                        local __fvx_new `__fvx_new' `__fvx_v'
+                    }
+                    _ctools_fvcross_make `__fvx_new', vars(`__fvx_vars') src(`__fvx_src') touse(`touse') ///
+                        plugin(`__ctools_plugin') threads(`threads')
+                }
+            }
+            if `__fvx_ok' {
+                local __indepvars_all `__fvx_vars'
+                local coef_names_all `__fvx_names'
+            }
+            else {
+                fvrevar `indepvars' if `touse'
+                local __indepvars_all "`r(varlist)'"
+                fvexpand `indepvars' if `touse'
+                local coef_names_all "`r(varlist)'"
+            }
         }
 
         * Base/omitted placeholders are not sent to the plugin
@@ -1078,6 +1096,12 @@ program define _cppmlhdfe_impl, eclass
         forvalues __c = 1/`__fvk' {
             matrix __cppmlhdfe_fvlev[1, `__c'] = `: word `__c' of `__fvn_kept''
         }
+        * The first regressor on the same variable supplies its values.
+        matrix __cppmlhdfe_fvsrc = J(1, `__fvk', 0)
+        forvalues __c = 2/`__fvk' {
+            local __p : list posof "`: word `__c' of `indepvars_expanded''" in indepvars_expanded
+            if `__p' < `__c' & `: word `__c' of `__fvn_kept'' >= 0 matrix __cppmlhdfe_fvsrc[1, `__c'] = `__p'
+        }
         scalar __cppmlhdfe_fvspec = 1
     }
     scalar __cppmlhdfe_verbose = `verbose'
@@ -1126,8 +1150,8 @@ program define _cppmlhdfe_impl, eclass
     * A cluster term that is also an absorbed effect's variable is read
     * once: the plugin takes its values from that effect (1-based position)
     if `vcetype' == 2 {
-        forvalues __term = 1/`num_cluster_terms' {
-            local __clv : word `__term' of `cluster_terms'
+        forvalues __term = 1/`num_cluster_vars' {
+            local __clv : word `__term' of `clustervar'
             local __clg = 0
             local __g = 0
             foreach __fv of local absorb {
@@ -1141,7 +1165,7 @@ program define _cppmlhdfe_impl, eclass
     * Build varlist for plugin: depvar indepvars fe_vars [cluster_var] [weight_var] [offset_var]
     local plugin_varlist `varlist_expanded' `absorb'
     if `vcetype' == 2 {
-        local plugin_varlist `plugin_varlist' `cluster_terms'
+        local plugin_varlist `plugin_varlist' `clustervar'
     }
     else if `vcetype' == 4 {
         local plugin_varlist `plugin_varlist' `conley_vars'
@@ -1282,7 +1306,7 @@ program define _cppmlhdfe_impl, eclass
             if !_rc & "`__fvn_kept'" != "" capture confirm scalar __cppmlhdfe_fvdone
             * (and one that did not fill the marker would have read it unfilled)
             if !_rc & `__fill_marker' capture confirm scalar __cppmlhdfe_marker_filled
-            if _rc | __cppmlhdfe_api != 3 {
+            if _rc | scalar(__cppmlhdfe_api) != 3 {
                 di as error "cppmlhdfe: rebuild the ctools plugin alongside the ado files"
                 local reg_rc = 601
             }
@@ -1334,9 +1358,9 @@ program define _cppmlhdfe_impl, eclass
             }
             exit
         }
-        local total_singletons = `total_singletons' + __cppmlhdfe_num_singletons
-        local total_separated = `total_separated' + __cppmlhdfe_num_separated
-        local refit = __cppmlhdfe_refit
+        local total_singletons = `total_singletons' + scalar(__cppmlhdfe_num_singletons)
+        local total_separated = `total_separated' + scalar(__cppmlhdfe_num_separated)
+        local refit = scalar(__cppmlhdfe_refit)
         if `refit' {
             * the refit reads the marker, from which the plugin has cleared
             * the separated rows
@@ -1352,7 +1376,7 @@ program define _cppmlhdfe_impl, eclass
     * (the rows are the main fit's: no later plugin call picks any)
     capture scalar drop __cppmlhdfe_hcap
     if !`reg_rc' & `num_cluster_terms' > 1 & ///
-        __cppmlhdfe_cluster_terms_done != `num_cluster_terms' {
+        scalar(__cppmlhdfe_cluster_terms_done) != `num_cluster_terms' {
         di as error "cppmlhdfe: rebuild the ctools plugin to enable multiway clustering"
         local reg_rc = 601
     }
@@ -1472,15 +1496,15 @@ program define _cppmlhdfe_impl, eclass
 
     * The end of ppmlhdfe's iteration log, before the covariance warning
     * (as there, verbose(-1) hides it)
-    if __cppmlhdfe_irls_converged {
+    if scalar(__cppmlhdfe_irls_converged) {
         if `verbose' > -1 & "`log'" != "nolog" di as text "{hline 108}"
         if `verbose' > -1 {
-            di as text "Converged in " as result __cppmlhdfe_irls_iterations as text " iterations and " ///
-                as result __cppmlhdfe_ic2 as text " HDFE sub-iterations (tol =" %4.0e `irlstolerance' ")"
+            di as text "Converged in " as result scalar(__cppmlhdfe_irls_iterations) as text " iterations and " ///
+                as result scalar(__cppmlhdfe_ic2) as text " HDFE sub-iterations (tol =" %4.0e `irlstolerance' ")"
         }
     }
     else {
-        di as error "(IRLS did NOT converge in " as result __cppmlhdfe_irls_iterations as text " iterations)"
+        di as error "(IRLS did NOT converge in " as result scalar(__cppmlhdfe_irls_iterations) as text " iterations)"
     }
 
     * Match the reference's PSD correction on the full standardized covariance
@@ -1488,20 +1512,20 @@ program define _cppmlhdfe_impl, eclass
     mata: _cppmlhdfe_fix_psd()
 
     * Retrieve results
-    local N_final = __cppmlhdfe_N
-    local num_singletons = __cppmlhdfe_num_singletons
-    local num_separated = __cppmlhdfe_num_separated
-    local K_keep = __cppmlhdfe_K_keep
-    local df_a = __cppmlhdfe_df_a
-    local mobility_groups = __cppmlhdfe_mobility_groups
-    local deviance = __cppmlhdfe_deviance
-    local ll = __cppmlhdfe_ll
-    local ll_0 = __cppmlhdfe_ll_0
-    local irls_iters = __cppmlhdfe_irls_iterations
-    local irls_converged = __cppmlhdfe_irls_converged
+    local N_final = scalar(__cppmlhdfe_N)
+    local num_singletons = scalar(__cppmlhdfe_num_singletons)
+    local num_separated = scalar(__cppmlhdfe_num_separated)
+    local K_keep = scalar(__cppmlhdfe_K_keep)
+    local df_a = scalar(__cppmlhdfe_df_a)
+    local mobility_groups = scalar(__cppmlhdfe_mobility_groups)
+    local deviance = scalar(__cppmlhdfe_deviance)
+    local ll = scalar(__cppmlhdfe_ll)
+    local ll_0 = scalar(__cppmlhdfe_ll_0)
+    local irls_iters = scalar(__cppmlhdfe_irls_iterations)
+    local irls_converged = scalar(__cppmlhdfe_irls_converged)
 
     if !`has_absorb' local fe_name_1 _cons
-    local df_a_nested = __cppmlhdfe_df_nested
+    local df_a_nested = scalar(__cppmlhdfe_df_nested)
     local df_a_adjusted = `df_a'
     * The extended absorbed effects, one per plugin factor (e(dof_table) rows)
     local fe_names
@@ -1515,7 +1539,7 @@ program define _cppmlhdfe_impl, eclass
     * df_r calculation
     local df_r_ols_base = `N_final' - `K_keep' - `df_a_adjusted'
     if `vcetype' == 2 {
-        local num_clusters = __cppmlhdfe_N_clust
+        local num_clusters = scalar(__cppmlhdfe_N_clust)
         local df_r_cluster = `num_clusters' - 1
         if `df_r_ols_base' < `df_r_cluster' {
             local df_r = `df_r_ols_base'
@@ -1738,7 +1762,7 @@ program define _cppmlhdfe_impl, eclass
     if `vcetype' == 2 {
         local nclust
         forvalues dim = 1/`num_cluster_vars' {
-            local nclust `nclust' `=__cppmlhdfe_N_clust_`dim''
+            local nclust `nclust' `=scalar(__cppmlhdfe_N_clust_`dim')'
         }
         local cluster_post clustvars(`clustervar_orig') nclust(`nclust')
     }
@@ -1787,9 +1811,9 @@ program define _cppmlhdfe_impl, eclass
     * N - df_a - rank - df_a_nested, the partialling subiterations, and the
     * replay helpers (ppmlhdfe names reghdfe's, which refuse other commands)
     local rss_df = `N_final' - `df_a_adjusted' - `K_keep' - `df_a_nested'
-    ereturn scalar rss = __cppmlhdfe_rss
-    ereturn scalar rmse = cond(`rss_df' == 0, sqrt(__cppmlhdfe_rss), sqrt(__cppmlhdfe_rss / `rss_df'))
-    ereturn scalar ic2 = __cppmlhdfe_ic2
+    ereturn scalar rss = scalar(__cppmlhdfe_rss)
+    ereturn scalar rmse = cond(`rss_df' == 0, sqrt(scalar(__cppmlhdfe_rss)), sqrt(scalar(__cppmlhdfe_rss) / `rss_df'))
+    ereturn scalar ic2 = scalar(__cppmlhdfe_ic2)
     if `has_absorb' ereturn local title2 = "Absorbing `=e(N_hdfe)' HDFE " + cond(e(N_hdfe) > 1, "groups", "group")
     ereturn local footnote "_cppmlhdfe_footnote"
     ereturn local estat_cmd "_cppmlhdfe_estat"
@@ -2416,18 +2440,25 @@ mata:
 void _cppmlhdfe_fix_psd()
 {
     real matrix V, U
+    real colvector sd
     real rowvector lambda, scales
     real scalar k
     k = st_numscalar("__cppmlhdfe_K_keep")
     V = st_matrix("__cppmlhdfe_V_full")[|1,1 \ k+1,k+1|]
     V = (V + V') / 2
     if (st_numscalar("__cppmlhdfe_cluster_terms") > 1) {
-    symeigensystem(V, U=., lambda=.)
-    if (min(lambda) < 0) {
-        lambda = lambda :* (lambda :>= 0)
-        V = quadcross(U', lambda, U')
-        printf("{txt}Warning: VCV matrix was non-positive semi-definite; adjustment from Cameron, Gelbach & Miller applied.\n")
-    }
+        // A translated intercept can have variance many orders larger
+        // than the slopes. Check inertia at unit scale before applying
+        // the reference correction in the original coordinates.
+        sd = editvalue(sqrt(abs(diagonal(V))), 0, 1)
+        if (min(symeigenvalues(V :/ (sd * sd'))) < -(k+1)*epsilon(1)) {
+            symeigensystem(V, U=., lambda=.)
+            if (min(lambda) < 0) {
+                lambda = lambda :* (lambda :>= 0)
+                V = quadcross(U', lambda, U')
+                printf("{txt}Warning: VCV matrix was non-positive semi-definite; adjustment from Cameron, Gelbach & Miller applied.\n")
+            }
+        }
     }
     scales = st_matrix("__cppmlhdfe_scales")[1,1..k+1]
     V = V :/ (scales' * scales)
@@ -2948,6 +2979,256 @@ void _ctools_ebv_build(string scalar bname, string scalar Vname)
     }
     if (hascons) names = names, "_cons"
     st_local("outnames", invtokens(names))
+}
+end
+
+* ctools: the names and columns of factor-variable terms with interactions, without fvexpand and fvrevar on the data
+* _ctools_fvcross <terms>, touse(varname) plugin(string) [threads(#) sizes(numlist) all namesonly]
+* _ctools_fvcross_make <newvars>, vars(string) src(string) touse(varname) plugin(string) [threads(#)]
+*
+* fvexpand and fvrevar read every row for every term: with i.g##c.x (6
+* levels) about 2 s at 5M rows. The names depend only on which combinations
+* of the factor variables' values the sample has, so the plugin finds rows
+* that hold all of them (ctools_fv_hrows, as for _ctools_fvpost) and Stata's
+* own fvexpand names the terms in a frame of those rows. The plugin then
+* makes the columns of the interactions (hdfe_fvlevels.c).
+*
+* terms is an independent-variable list as syntax varlist(fv) leaves it, with
+* at least one #. sizes() splits it into consecutive lists of that many
+* terms, each expanded on its own. Sets the caller's locals
+*     __fvx_ok      1 (otherwise 0, and nothing else is set)
+*     __fvx_names   the names fvexpand gives, list after list
+*     __fvx_sizes   how many names each list has
+*     __fvx_vars    one variable per name; @k for the k-th column to make
+*     __fvx_levels  one value per name: the level of an i.f term's name, for
+*                   the plugin to build its indicator, or -1
+*     __fvx_n       how many columns to make
+*     __fvx_src     the variables they are made from
+* and matrix __ctools_fvx_spec for _ctools_fvcross_make, which adds the
+* columns under newvars (temporary names of the caller's), fills them on the
+* touse rows and puts them in the caller's __fvx_vars in place of @k; it sets
+* __fvx_ok to 0, with no variable left, when that fails. all: indicators of
+* single levels are columns too. namesonly: just the names and sizes.
+*
+* The caller keeps Stata's own path, and its messages, for everything else:
+* before Stata 16 (frames), time-series operators, ib(freq)., i(numlist).,
+* a variable with an fvset base, more than about 5,000 combinations, or any
+* error here.
+program define _ctools_fvcross
+    version 14.1
+    syntax anything(name=terms), TOUSE(varname numeric) PLUGIN(string) ///
+        [THREADS(integer 0) SIZES(numlist integer >=0) ALL NAMESonly]
+    c_local __fvx_ok 0
+    if c(stata_version) < 16 | "`c(fvbase)'" == "off" exit
+    if !strpos("`terms'", "#") | strpos(strlower("`terms'"), "freq") exit
+    mata: st_local("facs", _ctools_fvh_fvars(`"`terms'"'))
+    if "`facs'" == "?" exit
+    foreach v of local facs {
+        capture confirm numeric variable `v', exact
+        if _rc exit
+        if `"`: char `v'[_fv_base]'"' != "" exit
+    }
+    if "`sizes'" == "" local sizes : word count `terms'
+    local nlists : word count `sizes'
+    local rest `terms'
+    forvalues g = 1/`nlists' {
+        local list`g'
+        local size : word `g' of `sizes'
+        forvalues t = 1/`size' {
+            gettoken term rest : rest, bind
+            local list`g' `list`g'' `term'
+        }
+    }
+    tempname fr rhold
+    _return hold `rhold'
+    local rc 0
+    if "`facs'" == "" {
+        * products of continuous variables only: no data in the names
+        forvalues g = 1/`nlists' {
+            local names`g'
+            if "`list`g''" != "" & !`rc' {
+                capture fvexpand `list`g'' in 1
+                local rc = _rc
+                if !`rc' local names`g' `r(varlist)'
+            }
+        }
+    }
+    else {
+        capture program ctools_plugin, plugin using("`plugin'")
+        if _rc != 0 & _rc != 110 local rc 601
+        local n 0
+        if !`rc' {
+            local threadopt
+            if `threads' > 0 local threadopt threads(`threads')
+            _ctools_fvpost_setup `terms', stub(__ctools_fvx) names(5000)
+            if `__fvh_ok' {
+                capture plugin call ctools_plugin `__fvh_append' `touse', "fvlevels rows `threadopt'"
+                if !_rc local n = scalar(__ctools_fvx_nhrows)
+            }
+        }
+        if !(`n' > 0 & `n' < .) local rc 498
+        if !`rc' {
+            quietly fvrevar `terms', list
+            local hvars `r(varlist)'
+            local hvars : list uniq hvars
+            capture {
+                mata: _ctools_fvh_get(`n', "__ctools_fvx_hrows", "`hvars'")
+                frame create `fr'
+                frame `fr' {
+                    mata: _ctools_fvh_put("`hvars'")
+                    forvalues g = 1/`nlists' {
+                        local names`g'
+                        if "`list`g''" != "" {
+                            fvexpand `list`g''
+                            local names`g' `r(varlist)'
+                        }
+                    }
+                }
+            }
+            local rc = _rc
+            capture frame drop `fr'
+            foreach x in X lab vl val txt chr {
+                capture mata: rmexternal("_ctools_fvh_`x'")
+            }
+        }
+        _ctools_fvcross_drop
+    }
+    _return restore `rhold'
+    if `rc' exit
+    local names
+    local counts
+    forvalues g = 1/`nlists' {
+        local names `names' `names`g''
+        local counts `counts' `: word count `names`g'''
+    }
+    if "`namesonly'" == "" {
+        local ok 0
+        mata: _ctools_fvcross_spec("`names'", "`all'" != "")
+        if !`ok' exit
+        c_local __fvx_vars `vars'
+        c_local __fvx_levels `levels'
+        c_local __fvx_n `made'
+        c_local __fvx_src `src'
+    }
+    c_local __fvx_names `names'
+    c_local __fvx_sizes `counts'
+    c_local __fvx_ok 1
+end
+
+program define _ctools_fvcross_make
+    version 14.1
+    syntax [anything(name=new)], VARS(string) TOUSE(varname numeric) PLUGIN(string) ///
+        [SRC(string) THREADS(integer 0)]
+    if "`new'" != "" {
+        c_local __fvx_ok 0
+        capture program ctools_plugin, plugin using("`plugin'")
+        if _rc != 0 & _rc != 110 exit
+        local threadopt
+        if `threads' > 0 local threadopt threads(`threads')
+        * the plugin says how many columns it made: an older one takes the
+        * call and makes none
+        scalar __ctools_fvx_made = 0
+        capture mata: (void) st_addvar("double", tokens("`new'"), 1)
+        if !_rc capture noisily plugin call ctools_plugin `src' `new' `touse', "fvlevels make `threadopt'"
+        local rc = _rc
+        if !`rc' & scalar(__ctools_fvx_made) != `: word count `new'' local rc 498
+        _ctools_fvcross_drop
+        if `rc' {
+            capture drop `new'
+            if `rc' == 1 exit 1
+            exit
+        }
+        local k 0
+        foreach v of local new {
+            local ++k
+            local made_`k' `v'
+        }
+        local out
+        foreach v of local vars {
+            if substr("`v'", 1, 1) == "@" {
+                local k = substr("`v'", 2, .)
+                local v `made_`k''
+            }
+            local out `out' `v'
+        }
+        c_local __fvx_vars `out'
+        c_local __fvx_ok 1
+    }
+end
+
+program define _ctools_fvcross_drop
+    version 14.1
+    foreach m in hvar hterm hrows spec {
+        capture matrix drop __ctools_fvx_`m'
+    }
+    foreach s in hcap nhrows made {
+        capture scalar drop __ctools_fvx_`s'
+    }
+end
+
+capture mata: mata drop _ctools_fvcross_spec()
+mata:
+/* The caller's locals vars, levels, made, src and ok, and __ctools_fvx_spec,
+ * for the expanded names (see _ctools_fvcross) */
+void _ctools_fvcross_spec(string scalar list, real scalar all)
+{
+    string rowvector names, parts, src, vars, keys
+    string scalar op, v, key
+    real rowvector levels, row
+    real matrix spec
+    real scalar i, j, dot, level, base, at, most
+    pointer(real rowvector) rowvector rows
+
+    names = tokens(list)
+    src = keys = J(1, 0, "")
+    vars = J(1, cols(names), "")
+    levels = J(1, cols(names), -1)
+    rows = J(1, 0, NULL)
+    most = 0
+    for (i = 1; i <= cols(names); i++) {
+        parts = tokens(subinstr(names[i], "#", " "))
+        row = J(1, 0, .)
+        base = 1
+        key = ""
+        for (j = 1; j <= cols(parts); j++) {
+            dot = strrpos(parts[j], ".")
+            op = dot ? substr(parts[j], 1, dot - 1) : ""
+            v = substr(parts[j], dot + 1, .)
+            if (_st_varindex(v) >= .) return
+            if (op == "" | op == "c" | op == "co") level = -1
+            else if (ustrregexm(op, "^([0-9]+)(b|bn|o)*$")) level = strtoreal(ustrregexs(1))
+            else return
+            /* as _ctools_fvsplit: a term is a placeholder when every part is
+             * marked base or omitted */
+            if (!regexm(parts[j], "[bo][LFDSc0-9]*\.")) base = 0
+            at = cols(src) ? sum(runningsum(src :== v) :== 0) + 1 : 1
+            if (at > cols(src)) src = src, v
+            row = row, at, level
+            key = key + " " + strofreal(at) + ":" + strofreal(level)
+        }
+        if (cols(parts) == 1 & (row[2] < 0 | !all) | base) {
+            vars[i] = v
+            if (cols(parts) == 1) levels[i] = row[2]
+            continue
+        }
+        at = cols(keys) ? sum(runningsum(keys :== key) :== 0) + 1 : 1
+        if (at > cols(keys)) {
+            keys = keys, key
+            rows = rows, &(row[.])
+            most = max((most, cols(row)))
+        }
+        vars[i] = "@" + strofreal(at)
+    }
+    if (cols(rows)) {
+        spec = J(cols(rows), most, 0)
+        for (i = 1; i <= cols(rows); i++) spec[|i, 1 \ i, cols(*rows[i])|] = *rows[i]
+        st_matrix("__ctools_fvx_spec", spec)
+    }
+    st_local("vars", invtokens(vars))
+    st_local("levels", invtokens(strofreal(levels)))
+    st_local("made", strofreal(cols(rows)))
+    st_local("src", invtokens(src))
+    st_local("ok", "1")
 }
 end
 
@@ -4778,7 +5059,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -4836,6 +5117,98 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Stata's mark for an if condition, evaluated by the plugin on all threads.
+* _ctools_mark newvar if exp [in range]
+* newvar gets 1 for the observations in the sample and 0 for the others, as
+* after mark (1.9 ms instead of 6.3 for a million rows and one comparison,
+* 3.4 instead of 12.4 for a string). From 100,000 observations a condition of the grammar of cgenerate is
+* evaluated in C; mark does the rest, and every error. Not for a program that
+* runs under by with byable(recall), where mark also selects the group. The
+* caller passes the condition through macval(), so that dollar signs and left
+* quotes in its string literals survive.
+program define _ctools_mark
+    version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
+    gettoken touse 0 : 0
+    local _ctm_ok
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture plugin call ctools_plugin, "mark scan"
+        if _rc local _ctm_ok
+    }
+    local names
+    local __ctools_strw
+    if "`_ctm_ok'" != "" {
+        * a name is a variable, by its exact name and not strL, or a scalar
+        foreach v of local _ctm_vars {
+            capture confirm variable `v', exact
+            if _rc {
+                capture confirm variable `v'
+                if _rc capture confirm scalar `v'
+                else capture error 1
+                if _rc {
+                    local _ctm_ok
+                    continue, break
+                }
+                local _ctm_scalars `_ctm_scalars' `v'
+                continue
+            }
+            local type : type `v'
+            if "`type'" == "strL" {
+                local _ctm_ok
+                continue, break
+            }
+            local names `names' `v'
+            local width = cond(substr("`type'", 1, 3) == "str", substr("`type'", 4, .), "0")
+            local __ctools_strw "`__ctools_strw'`width',"
+        }
+    }
+    if "`_ctm_ok'" != "" {
+        * Stata parses each literal once, into a scalar the plugin reads
+        local values
+        foreach literal of local _ctm_literals {
+            tempname value
+            capture scalar `value' = `literal'
+            if _rc {
+                local _ctm_ok
+                continue, break
+            }
+            local values `values' `value'
+        }
+        local _ctm_scalars `values' `_ctm_scalars'
+    }
+    local _ctm_done
+    if "`_ctm_ok'" != "" {
+        local _ctm_vars `names' `touse'
+        local __ctools_strw "`__ctools_strw'0"
+        nobreak {
+            capture confirm new variable `touse'
+            if !_rc {
+                capture mata: (void) st_addvar("byte", st_local("touse"), 1)
+                if !_rc capture plugin call ctools_plugin `_ctm_vars', "mark fill"
+                if _rc | "`_ctm_done'" == "" {
+                    local _ctm_done
+                    capture drop `touse'
+                }
+            }
+        }
+    }
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
+end
+
 * ctools output-name validation
 program define _ctools_newvars
     version 14.1
@@ -4849,6 +5222,84 @@ program define _ctools_newvars
         confirm new variable `name'
         local seen `seen' `name'
     }
+end
+
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
 end
 
 * Narrow delegation of unsupported reference options; no work on native paths
@@ -4886,7 +5337,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -4896,23 +5347,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

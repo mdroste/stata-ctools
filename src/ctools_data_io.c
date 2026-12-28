@@ -236,7 +236,7 @@ void *ctools_io_load_chunk_thread(void *arg)
 
 int ctools_io_try_chunked_load(stata_data *data, int *var_indices, size_t nvars,
                             const perm_idx_t *obs_map, size_t nobs,
-                            int was_filtered, stata_retcode *rc_out)
+                            size_t first, stata_retcode *rc_out)
 {
     *rc_out = STATA_OK;
     for (size_t j = 0; j < nvars; j++)
@@ -271,8 +271,8 @@ int ctools_io_try_chunked_load(stata_data *data, int *var_indices, size_t nvars,
             ctools_io_chunk *ck = &chunks[built++];
             ck->var = var;
             ck->var_idx = var_indices[j];
-            ck->map = was_filtered ? obs_map : NULL;
-            ck->obs1 = was_filtered ? 0 : (size_t)obs_map[0] + dest;
+            ck->map = obs_map;
+            ck->obs1 = obs_map ? 0 : first + dest;
             ck->dest = dest;
             ck->count = count;
             ck->error = &error;
@@ -296,11 +296,13 @@ int ctools_io_try_chunked_load(stata_data *data, int *var_indices, size_t nvars,
 }
 
 int ctools_io_load_row_parallel(stata_variable *var, int var_idx,
-                              perm_idx_t *obs_map, size_t n_filtered,
+                              perm_idx_t *obs_map, size_t first, size_t n_filtered,
                               int str_width)
 {
     int is_string = ctools_io_variable_kind(var_idx);
 
+    if (is_string == IO_LONG_STRING && !obs_map)
+        return ctools_io_load_single_variable(var, var_idx, first, n_filtered, is_string, str_width);
     if (is_string == IO_LONG_STRING)
         return ctools_io_load_filtered_variable(var, var_idx, obs_map, n_filtered,
                                       is_string, str_width);
@@ -368,7 +370,8 @@ int ctools_io_load_row_parallel(stata_variable *var, int var_idx,
                         for (size_t i = start; i < stop; i++) {
                             if (atomic_load(&load_error)) break;
                             char *slot = flat_buf + i * stride;
-                            int read_rc = ctools_io_read_string_slot_direct(read_fn, var_idx, (ST_int)obs_map[i], slot, (size_t)str_width, region_end);
+                            int read_rc = ctools_io_read_string_slot_direct(read_fn, var_idx,
+                                (ST_int)ctools_stream_obs(obs_map, first, i), slot, (size_t)str_width, region_end);
                             ctools_io_record_io_error(&load_error, read_rc);
                             var->data.str[i] = slot;
                         }
@@ -436,7 +439,7 @@ int ctools_io_load_row_parallel(stata_variable *var, int var_idx,
                 for (size_t i = 0; i < n_filtered; i++) {
                     if (atomic_load(&load_error)) continue;
                     char strbuf[STATA_STR_MAXLEN + 1];
-                    int read_rc = sdata_fn2((ST_int)var_idx, (ST_int)obs_map[i], strbuf);
+                    int read_rc = sdata_fn2((ST_int)var_idx, (ST_int)ctools_stream_obs(obs_map, first, i), strbuf);
                     if (read_rc) {
                         ctools_io_record_io_error(&load_error, ctools_spi_status(read_rc, STATA_ERR_STATA_READ));
                         continue;
@@ -507,7 +510,7 @@ int ctools_io_load_row_parallel(stata_variable *var, int var_idx,
         int any_missing = 0;
         #pragma omp parallel for schedule(dynamic, IO_LOAD_TILE_ROWS * IO_LOAD_CHUNK_TILES) reduction(| : any_missing) if(n_filtered >= MIN_OBS_PER_THREAD * 2)
         for (size_t i = 0; i < n_filtered; i++) {
-            { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)obs_map[i], &dbl_ptr[i]); if (io_rc) ctools_io_record_io_error(&load_error, ctools_spi_status(io_rc, STATA_ERR_STATA_READ)); }
+            { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)ctools_stream_obs(obs_map, first, i), &dbl_ptr[i]); if (io_rc) ctools_io_record_io_error(&load_error, ctools_spi_status(io_rc, STATA_ERR_STATA_READ)); }
             any_missing |= !(dbl_ptr[i] < missing);
         }
         if (!atomic_load(&load_error))
@@ -757,7 +760,7 @@ static int ctools_io_fill_marker(ST_int marker, const perm_idx_t *map, size_t n)
 }
 
 int ctools_io_load_tiled_variables(stata_data *data, int *indices,
-                                 const perm_idx_t *map, const int *widths, ST_int fill)
+                                 const perm_idx_t *map, size_t first, const int *widths, ST_int fill)
 {
     const size_t n = data->nobs, k = data->nvars;
     for (size_t j = 0; j < k; j++) {
@@ -807,7 +810,7 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
                 ST_IIIDp read_fn = IO_VDATA_FN;
                 int any_missing = 0;
                 for (size_t i = tile; i < end; i++)
-                    { int read_rc = read_fn(idx, (ST_int)map[i], v->data.dbl + i);
+                    { int read_rc = read_fn(idx, (ST_int)ctools_stream_obs(map, first, i), v->data.dbl + i);
                     if (read_rc) {
                         ctools_io_record_io_error(&error, ctools_spi_status(read_rc, STATA_ERR_STATA_READ));
                         break;
@@ -827,7 +830,8 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
                     + (end == n ? ((IO_SLOT_GUARD + stride - 1) / stride) * stride : 0);
                 for (size_t i = tile; i < end; i++) {
                     char *slot = arena->base + i * stride;
-                    int rc = ctools_io_read_string_slot_direct(read_fn, idx, (ST_int)map[i], slot, stride - 1, tile_safe_end);
+                    int rc = ctools_io_read_string_slot_direct(read_fn, idx,
+                        (ST_int)ctools_stream_obs(map, first, i), slot, stride - 1, tile_safe_end);
                     v->data.str[i] = slot;
                     if (rc) {
                         ctools_io_record_io_error(&error, rc);
@@ -1084,10 +1088,9 @@ static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *v
 }
 #endif
 
-stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
-                                   int *var_indices, size_t nvars,
-                                   size_t obs_start, size_t obs_end,
-                                   int flags, const int *str_widths)
+static stata_retcode ctools_io_load(ctools_filtered_data *result, int *var_indices, size_t nvars,
+                                   size_t obs_start, size_t obs_end, int flags,
+                                   const int *str_widths, const ctools_io_batch *batch)
 {
     if (!result) return STATA_ERR_INVALID_INPUT;
     ctools_filtered_data_init(result);
@@ -1104,7 +1107,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
     #endif
     ctools_load_plan plan;
     stata_retcode rc = ctools_io_plan_load(&plan, var_indices, nvars,
-                                           obs_start, obs_end, flags, str_widths);
+                                           obs_start, obs_end, flags, str_widths, batch);
     if (rc != STATA_OK || plan.nvars == 0) return rc;
     var_indices = plan.indices;
     nvars = plan.nvars;
@@ -1115,7 +1118,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
     int was_filtered = plan.was_filtered;
 
     result->n_range = n_range;
-    result->obs_map = obs_map;
+    result->obs_map = batch ? NULL : obs_map;
     result->was_filtered = was_filtered;
 
     /* Handle empty result */
@@ -1129,6 +1132,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
         return ctools_io_load_status(rc);
     }
 
+    const size_t first = obs_map ? (size_t)obs_map[0] : batch->first;
     /* Allocate data structure */
     rc = ctools_io_init_data_structure(&result->data, nvars, n_filtered, flags);
     if (rc != STATA_OK) {
@@ -1192,7 +1196,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
         ((flags & CTOOLS_LOAD_ROW_TILES) ||
          (n_filtered >= MIN_OBS_PER_THREAD * 2 && string_bytes >= IO_MIN_TILED_STRING_BYTES) ||
          (string_bytes == 0 && nvars >= IO_NUMERIC_TILE_MIN_VARS && n_filtered >= IO_NUMERIC_TILE_MIN_ROWS))) {
-        rc = ctools_io_load_tiled_variables(&result->data, var_indices, obs_map, str_widths, fill);
+        rc = ctools_io_load_tiled_variables(&result->data, var_indices, obs_map, first, str_widths, fill);
         if (rc != STATA_ERR_MEMORY) {
             if (rc) ctools_filtered_data_free(result);
             free(auto_str_widths); free(auto_indices);
@@ -1222,7 +1226,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
     int chunk_handled = 0;
     if (!(nvars == 1 || few_columns)) {
         chunk_handled = ctools_io_try_chunked_load(&result->data, var_indices, nvars,
-                                         obs_map, n_filtered, was_filtered, &rc);
+                                         was_filtered ? obs_map : NULL, n_filtered, first, &rc);
         if (chunk_handled && rc) {
             ctools_filtered_data_free(result);
             free(auto_str_widths);
@@ -1235,7 +1239,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
     } else if (nvars == 1 || few_columns) {
         for (size_t j = 0; j < nvars && !rc; j++) {
             int width = str_widths ? str_widths[var_indices[j] - 1] : 0;
-            rc = ctools_io_load_row_parallel(&result->data.vars[j], var_indices[j], obs_map, n_filtered, width);
+            rc = ctools_io_load_row_parallel(&result->data.vars[j], var_indices[j], obs_map, first, n_filtered, width);
         }
         if (rc) {
             ctools_filtered_data_free(result);
@@ -1244,10 +1248,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
             return ctools_io_load_status(rc);
         }
     } else if (!was_filtered) {
-        /*
-            Identity case (nvars >= 2): all observations pass, use contiguous load.
-            obs_map[0] gives the 1-based start observation.
-        */
+        /* All observations pass, use a contiguous load. */
         ctools_var_io_args *thread_args = (ctools_var_io_args *)
             ctools_safe_malloc2(nvars, sizeof(ctools_var_io_args));
         if (thread_args == NULL) {
@@ -1257,9 +1258,8 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
             return STATA_ERR_MEMORY;
         }
 
-        ST_int obs1 = (ST_int)obs_map[0];
         ctools_io_init_io_thread_args(thread_args, &result->data, var_indices, nvars,
-                            obs1, n_filtered, IO_MODE_LOAD, str_widths);
+                            first, n_filtered, IO_MODE_LOAD, str_widths);
 
         rc = ctools_io_execute_io_parallel(thread_args, nvars, ctools_io_load_variable_thread);
         if (rc != 0) {
@@ -1355,6 +1355,20 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
         return ctools_io_load_status(rc);
     }
     return STATA_OK;
+}
+
+stata_retcode ctools_data_load_ex(ctools_filtered_data *result, int *var_indices, size_t nvars,
+                                   size_t obs_start, size_t obs_end, int flags, const int *str_widths)
+{
+    return ctools_io_load(result, var_indices, nvars, obs_start, obs_end, flags, str_widths, NULL);
+}
+
+stata_retcode ctools_data_load_batch(ctools_filtered_data *result, int *var_indices, size_t nvars,
+                                     perm_idx_t *map, size_t first, size_t nobs)
+{
+    const ctools_io_batch batch = {map, first, nobs};
+    return ctools_io_load(result, var_indices, nvars, 0, 0,
+                          CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES, NULL, &batch);
 }
 
 stata_retcode ctools_data_load_picked(ctools_filtered_data *result, int *var_indices, size_t nvars,

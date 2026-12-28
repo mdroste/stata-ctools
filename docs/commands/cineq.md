@@ -110,7 +110,10 @@ them all of `ineqdeco`'s: `r(mean)`, `r(Var)`, `r(sd)`, `r(sumw)`, `r(N)`,
 `welfare` `r(edehalf)` to `r(wgini)`. With `bygroup()`: `r(within_*)`,
 `r(between_*)`, `r(overlap_gini)`, each subgroup's `r(<stat>_<k>)`,
 `r(mean_k)`, `r(lgmean_k)`, `r(theta_k)`, `r(lambda_k)`, `r(v_k)`,
-`r(sumw_k)`, and `r(levels)`. With `reps()`: `r(se_<stat>)`.
+`r(sumw_k)`, and `r(levels)`. If a scalar name also denotes a pooled
+statistic, the subgroup name takes the prefix `sg_`. For example, `r(p99_9)`
+is the pooled 99.9th percentile and `r(sg_p99_9)` is group 9's 99th percentile
+when both are requested. Names over 32 characters are omitted. With `reps()`: `r(se_<stat>)`.
 
 Matrices: `r(stats)` (one row per group, one column per displayed statistic
 and decomposition term), `r(se)`, `r(lb)`, `r(ub)`, `r(nreps)`; with `by()`

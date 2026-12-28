@@ -31,6 +31,7 @@
 #include "ctools_parse.h"
 #include "ctools_simd.h"
 #include "ctools_order.h"
+#include "ctools_sort_ordered.h"
 #include "cwinsor_impl.h"
 
 #define CWINSOR_MODULE "cwinsor"
@@ -729,9 +730,11 @@ ST_retcode cwinsor_main(const char *args)
     if (ctools_parse_bool_option(args, "newoutputs")) {
         /* gen new = source if !missing(source) initializes all missing codes
          * as ordinary missing. Match it while keeping the inputs read-only. */
-        for (size_t v = 0; v < nvars; v++)
+        for (size_t v = 0; v < nvars; v++) {
+            if (target_filtered.data.vars[v].missing_state == CTOOLS_MISSING_NONE) continue;
             for (size_t i = 0; i < nobs; i++)
                 if (var_data[v][i] >= SV_missval) var_data[v][i] = SV_missval;
+        }
     }
 
     /* The undo copy is taken in load order, matching obs_map. */
@@ -778,24 +781,24 @@ ST_retcode cwinsor_main(const char *args)
             return 920;
         }
 
-        /* Reuse the shared permutation for gather and write-back. */
-        sort_indices = target_filtered.data.sort_order;
-        temp_buffer = (double *)malloc(nobs * sizeof(double));
-        if (!temp_buffer) {
-            free(var_data);
-            ctools_filtered_data_free(&target_filtered);
-            free(store_indices);
-            free(load_indices);
-            ctools_error_alloc(CWINSOR_MODULE);
-            return 920;
+        /* Identity leaves the targets, weights, and write-back map in load
+         * order. The by-variables always stay in their original positions. */
+        if (!ctools_sort_order_range_is_identity(target_filtered.data.sort_order, 0, nobs)) {
+            sort_indices = target_filtered.data.sort_order;
+            temp_buffer = (double *)malloc(nobs * sizeof(double));
+            if (!temp_buffer) {
+                free(var_data);
+                ctools_filtered_data_free(&target_filtered);
+                free(store_indices);
+                free(load_indices);
+                ctools_error_alloc(CWINSOR_MODULE);
+                return 920;
+            }
+            for (size_t v = 0; v < nvars; v++) {
+                apply_permutation(var_data[v], sort_indices, nobs, temp_buffer);
+            }
+            if (wt_data) apply_permutation(wt_data, sort_indices, nobs, temp_buffer);
         }
-
-        /* Apply permutation to target variable arrays. The by-variables stay
-         * in load order; group detection reads them through sort_order. */
-        for (size_t v = 0; v < nvars; v++) {
-            apply_permutation(var_data[v], sort_indices, nobs, temp_buffer);
-        }
-        if (wt_data) apply_permutation(wt_data, sort_indices, nobs, temp_buffer);
     }
 
     t_sort = ctools_timer_seconds() - sort_start;
@@ -829,9 +832,9 @@ ST_retcode cwinsor_main(const char *args)
         /* String comparisons amortize the parallel boundary pass; cheap numeric
          * keys retain the original single-pass grouping path. */
         ngroups = string_groups
-            ? ctools_group_starts_parallel(&target_filtered.data, target_filtered.data.sort_order,
+            ? ctools_group_starts_parallel(&target_filtered.data, sort_indices,
                                            group_keys, nby, group_starts)
-            : ctools_group_starts(&target_filtered.data, target_filtered.data.sort_order,
+            : ctools_group_starts(&target_filtered.data, sort_indices,
                                   group_keys, nby, group_starts);
     }
     free(group_keys);

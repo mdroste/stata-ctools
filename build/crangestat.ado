@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: rangestat 1.1.1 (May 9, 2017) by Robert Picard, Nicholas J. Cox, and Roberto Ferrer
 *! original: see help crangestat for details
 
@@ -48,6 +48,11 @@ program define _crangestat_impl
         [aweight fweight iweight pweight], ///
         Interval(string) [BY(varlist) EXCLudeself EXCLUDEBy(varlist) CASEwise Describe ///
         local(name) noCHeck Verbose THReads(integer 0) SNAPshot FAST COMPAT(string)]
+
+    * Expand statistics only over the caller's columns. Weight expressions,
+    * the sample marker, interval bounds and casewise copies add variables.
+    local inputvars
+    if c(k) unab inputvars : _all
 
     * Weights follow collapse: a row with a missing or zero weight joins no
     * window, as if its values were missing, but gets results of its own.
@@ -309,6 +314,8 @@ program define _crangestat_impl
             * A variable range may have spaces around the dash, as in rangestat
             local var_spec = ustrregexra(`"`var_spec'"', "\s*-\s*", "-")
             unab var_spec : `var_spec'
+            local var_spec : list var_spec & inputvars
+            if "`var_spec'" == "" error 111
             confirm numeric variable `var_spec'
             local nflexvars : word count `var_spec'
             if inlist("`stat_name'", "cov", "corr") & `nflexvars' != 2 {
@@ -377,17 +384,21 @@ program define _crangestat_impl
                     di as error "crangestat: missing variable after `word'= in (`stat_name')"
                     exit 198
                 }
-                capture unab source_var : `source_var', max(1)
-                if _rc {
+                capture unab expanded : `source_var'
+                local rc = _rc
+                local expanded : list expanded & inputvars
+                if `rc' | `: word count `expanded'' != 1 {
                     di as error "crangestat: variable `source_var' not found"
                     exit 111
                 }
-                local spec_sources `spec_sources' `source_var'
+                local spec_sources `spec_sources' `expanded'
                 local spec_results `spec_results' `word'
             }
             else {
                 capture unab expanded : `word'
-                if _rc {
+                local rc = _rc
+                local expanded : list expanded & inputvars
+                if `rc' | "`expanded'" == "" {
                     di as error "crangestat: variable `word' not found"
                     exit 111
                 }
@@ -646,8 +657,8 @@ program define _crangestat_impl
         _crangestat_varpos by_indices : `plugin_by'
     }
 
-    * Build options string
-    local opts ""
+    * Both plugin calls process all rows. Excluded rows have a missing key.
+    local opts "skipif"
     if "`excludeself'" != "" local opts "`opts' excludeself"
     if "`verbose'" != "" local opts "`opts' verbose"
     local opts "`opts' low=`int_low_val' high=`int_high_val'"
@@ -1194,7 +1205,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1263,19 +1274,24 @@ end
 * quotes in its string literals survive.
 program define _ctools_mark
     version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
     gettoken touse 0 : 0
     local _ctm_ok
     if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
         capture plugin call ctools_plugin, "mark scan"
-        if _rc {
-            * the plugin's first use; the command reports a load that fails
-            capture _ctools_load
-            if !_rc {
-                capture program ctools_plugin, plugin using("`__ctools_plugin'")
-                capture plugin call ctools_plugin, "mark scan"
-            }
-            if _rc local _ctm_ok
-        }
+        if _rc local _ctm_ok
     }
     local names
     local __ctools_strw
@@ -1334,7 +1350,9 @@ program define _ctools_mark
             }
         }
     }
-    if "`_ctm_done'" == "" mark `touse' `macval(0)'
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
 end
 
 * Failure-handling mode in a ctools wrapper's options.
@@ -1566,29 +1584,48 @@ program define _ctools_undo_rollback
         * The observations are back in their order: a stable sort only sets
         * the marker again
         if "`sortedby'" != "" sort `sortedby', stable
-        else _ctools_undo_unsort
+        else _ctools_unsort
     }
     mata: st_updata(${`p'changed})
     macro drop `p'*
 end
 
-* Drop the sort marker without moving data: change one value of the first sort
-* variable with replace, which Stata notices, then put it back through Mata.
-program define _ctools_undo_unsort
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
     local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
+    if "`marked'" == "" exit
+    local changed = c(changed)
     local v : word 1 of `marked'
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_undo_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_undo_hold)
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
     }
-    else {
-        mata: __ctools_undo_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_undo_hold)
-    }
-    mata: mata drop __ctools_undo_hold
 end
 * ctools-helpers:end

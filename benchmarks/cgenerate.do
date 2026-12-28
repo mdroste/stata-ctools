@@ -12,7 +12,7 @@
 * compare too. Case esample repeats the arithmetic case after a regression and
 * a variable created since, which Stata keeps behind its hidden e(sample)
 * variable. Prints the median of each case and writes every timing to the
-* CSV.
+* CSV. Request sum_if and by_sum_if in cases to time selected running sums.
 args output sizes reps workers builddir cases route mode
 if `"`output'"' == "" local output "temp/cgenerate/timings.csv"
 if `"`sizes'"' == "" local sizes "100000 1000000"
@@ -81,7 +81,8 @@ foreach n of local sizes {
         if "`case'" == "in" local stmt "double r = x1 + y in 1/`=floor(`n' / 2)'"
         if "`case'" == "lag" local stmt "double r = x1 - x1[_n-1]"
         if "`case'" == "sum" local stmt "double r = sum(y)"
-        if inlist("`case'", "by_n", "by_N", "by_lag", "by_sum") local prefix "by firm:"
+        if inlist("`case'", "sum_if", "by_sum_if") local stmt "double r = sum(y) if x2 > 0"
+        if inlist("`case'", "by_n", "by_N", "by_lag", "by_sum", "by_sum_if") local prefix "by firm:"
         if "`case'" == "by_n" local stmt "long r = _n"
         if "`case'" == "by_N" local stmt "r = _N"
         if "`case'" == "by_lag" local stmt "double r = x1 - x1[_n-1]"

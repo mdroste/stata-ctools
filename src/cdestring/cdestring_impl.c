@@ -9,8 +9,8 @@
  *    cell into worker-local scratch as it parses it. Bulk-load strL inputs
  *    through the shared loader, which checks length and binary content.
  * 2. Parse strings to doubles in parallel across observations.
- * 3. Bulk store (parallel across variables): Write numeric results back to
- *    Stata via ctools_store_filtered, one variable at a time.
+ * 3. Write numeric results to Stata in parallel across variables, splitting
+ *    large samples into row slices when there are fewer outputs than workers.
  *
  * The ado runs this as two calls. "parse" does steps 1 and 2, keeps the
  * numbers, and reports for each variable its nonnumeric count, missing count,
@@ -216,6 +216,46 @@ static int parse_stata_hex(const char *s, int len, double *out)
     return 1;
 }
 
+/* Read ordinary fixed-point numbers directly from the NUL-terminated cell,
+ * without strlen or copying. Fifteen digits and the divisor are
+ * both exact in double, so only the division rounds. On any other syntax
+ * restart from the original cell. Setting an ignore() mark twice is harmless.
+ * With aschars, ignore_table only contains ASCII and we leave all multibyte
+ * sequences to the Unicode parser. */
+static inline int parse_fixed_decimal(const char *src, char point, double *out,
+                                      unsigned char *seen)
+{
+    uint64_t digits = 0;
+    int count = 0, whole = -1, sign = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        unsigned c = *p;
+        if (ignore_table[c]) {
+            if (seen && ignore_first[c] >= 0) seen[ignore_first[c]] = 1;
+        } else if (c - '0' < 10) {
+            if (count == 15) return 0;
+            digits = digits * 10 + (c - '0');
+            count++;
+        } else if (c == (unsigned)point && whole < 0) {
+            whole = count;
+        } else if ((c == '+' || c == '-') && !sign && !count && whole < 0) {
+            sign = c;
+        } else if (c == ' ' || c - 9 < 5) {
+            if (!count && !sign && whole < 0) continue;
+            /* Skip a run of this padding byte only. Mixed trailing
+             * whitespace can still carry ignore() marks. */
+            while (p[1] == c) p++;
+            if (p[1]) return 0;
+        } else {
+            return 0;
+        }
+    }
+    if (!count) return 0;
+    double val = (double)digits;
+    if (whole >= 0 && whole < count) val /= ctools_pow10_table[count - whole];
+    *out = sign == '-' ? -val : val;
+    return 1;
+}
+
 /*
  * Convert one string as native destring does: remove ignore() bytes (and "%"
  * with percent), trim, keep "", "." and ".a"-".z" as missing values, apply
@@ -312,30 +352,6 @@ static int convert_value(const char *src, const cdestring_options *opts,
         if (comma >= 0 && len > 1 && !before_letter) buf[(s - buf) + comma] = '.';
     }
 
-    /* Any 15-digit integer fits exactly in a double. Plain signed
-     * integers and fixed-point decimals then need only one rounding, the
-     * division by an exactly representable power of ten. */
-    if (len <= 15) {
-        int i = s[0] == '-' || s[0] == '+';
-        int start = i;
-        uint64_t digits = 0;
-        while (i < len && s[i] >= '0' && s[i] <= '9')
-            digits = 10 * digits + (unsigned)(s[i++] - '0');
-        int whole = i - start;
-        int fraction = 0;
-        if (i < len && s[i] == '.') {
-            int point = i++;
-            while (i < len && s[i] >= '0' && s[i] <= '9')
-                digits = 10 * digits + (unsigned)(s[i++] - '0');
-            fraction = i - point - 1;
-        }
-        if (i == len && (whole || fraction)) {
-            double val = (double)digits;
-            if (fraction) val /= ctools_pow10_table[fraction];
-            *out = s[0] == '-' ? -val : val;
-            return 1;
-        }
-    }
     /* The parser returns infinite results, numbers at or above maxdouble and
      * "NA"/"NaN" as missing, which destring counts as nonnumeric. Finite
      * values below -maxdouble stay numbers, as real() keeps them. */
@@ -588,23 +604,11 @@ typedef struct {
     double min, max;         /* over the nonmissing values */
     uint64_t missing;
     int fraction;            /* some nonmissing value is not an integer */
+    int percent;             /* some selected cell contained "%" */
 } cdestring_stat;
 
-static void cdestring_stat_init(cdestring_stat *st, int nvars)
-{
-    for (int v = 0; v < nvars; v++) {
-        st[v].min = HUGE_VAL;
-        st[v].max = -HUGE_VAL;
-        st[v].missing = 0;
-        st[v].fraction = 0;
-    }
-}
+static const cdestring_stat empty_stat = {.min = HUGE_VAL, .max = -HUGE_VAL};
 
-/*
- * The values each published variable will hold. Under float they are rounded
- * to float here, as storing into a float variable would round them, so that
- * the type chosen from them is exact. Returns -1 on allocation failure.
- */
 /* Round to float as Stata stores it: magnitudes below 2^-127 become signed
  * zero (the largest subnormals, 2^-127 to 2^-126, are kept). */
 static inline double cdestring_float_round(double x)
@@ -615,58 +619,31 @@ static inline double cdestring_float_round(double x)
     return (double)f;
 }
 
-static int cdestring_describe(double **results, size_t nobs, int nvars,
-                              const unsigned char *publish, int float_out,
-                              double missval, cdestring_stat *stats)
+/* Update the storage type and missing count while the value is in hand.
+ * Once a slice contains a fraction, its range cannot affect the type. */
+static inline double cdestring_record(cdestring_stat *st, double x, int float_out,
+                                      double missval)
 {
-    int alloc_failed = 0;
-    cdestring_stat_init(stats, nvars);
-    #pragma omp parallel
-    {
-        cdestring_stat *tl = (cdestring_stat *)malloc((size_t)nvars * sizeof(cdestring_stat));
-        if (tl) {
-            cdestring_stat_init(tl, nvars);
-        } else {
-            #pragma omp atomic write
-            alloc_failed = 1;
-        }
-
-        #pragma omp for schedule(static)
-        for (size_t i = 0; i < nobs; i++) {
-            if (!tl) continue;
-            for (int v = 0; v < nvars; v++) {
-                if (!publish[v]) continue;
-                double x = results[v][i];
-                if (!(x < missval)) {
-                    tl[v].missing++;
-                    continue;
-                }
-                if (float_out) {
-                    x = cdestring_float_round(x);
-                    results[v][i] = x;
-                }
-                /* Every double of magnitude 2^52 or more is an integer */
-                if (fabs(x) < 4503599627370496.0 && x != (double)(int64_t)x)
-                    tl[v].fraction = 1;
-                if (x < tl[v].min) tl[v].min = x;
-                if (x > tl[v].max) tl[v].max = x;
-            }
-        }
-
-        if (tl) {
-            #pragma omp critical
-            {
-                for (int v = 0; v < nvars; v++) {
-                    stats[v].missing += tl[v].missing;
-                    stats[v].fraction |= tl[v].fraction;
-                    if (tl[v].min < stats[v].min) stats[v].min = tl[v].min;
-                    if (tl[v].max > stats[v].max) stats[v].max = tl[v].max;
-                }
-            }
-        }
-        free(tl);
+    if (!(x < missval)) {
+        st->missing++;
+        return x;
     }
-    return alloc_failed ? -1 : 0;
+    if (float_out) x = cdestring_float_round(x);
+    if (!st->fraction) {
+        /* Every double of magnitude 2^52 or more is an integer. */
+        if (fabs(x) < 0x1p52 && x != (double)(int64_t)x) st->fraction = 1;
+        if (x < st->min) st->min = x;
+        if (x > st->max) st->max = x;
+    }
+    return x;
+}
+
+static void cdestring_merge(cdestring_stat *st, const cdestring_stat *slice)
+{
+    st->missing += slice->missing;
+    st->fraction |= slice->fraction;
+    if (slice->min < st->min) st->min = slice->min;
+    if (slice->max > st->max) st->max = slice->max;
 }
 
 /*
@@ -777,12 +754,21 @@ static ST_retcode cdestring_store_staged(void)
                                                         nobs, dst[v], g_stage.obs_map);
         }
     } else {
-        #pragma omp parallel for schedule(static) reduction(max:store_rc)
-        for (int v = 0; v < nvars; v++) {
-            if (!dst[v]) continue;
-            int rc = ctools_store_filtered_quiet(g_stage.block + (size_t)v * nobs, nobs,
-                                                 dst[v], g_stage.obs_map);
-            if (rc > store_rc) store_rc = rc;
+        /* The loader selects observations in order, so slices write disjoint
+         * destinations. Use the single-column store's row threshold. */
+        int threads = ctools_get_max_threads();
+        size_t slices = nobs >= 2 * MIN_OBS_PER_THREAD && g_stage.n_publish < threads
+                            ? (size_t)threads : 1;
+        #pragma omp parallel for collapse(2) schedule(static) reduction(max:store_rc)
+        for (size_t part = 0; part < slices; part++) {
+            for (int v = 0; v < nvars; v++) {
+                if (!dst[v]) continue;
+                size_t start = nobs * part / slices, stop = nobs * (part + 1) / slices;
+                double *column = g_stage.block + (size_t)v * nobs;
+                int rc = ctools_store_filtered_quiet(column + start, stop - start,
+                                                     dst[v], g_stage.obs_map + start);
+                if (rc > store_rc) store_rc = rc;
+            }
         }
         store_rc = ctools_store_filtered_report(store_rc);
     }
@@ -801,16 +787,16 @@ static ST_retcode cdestring_store_staged(void)
 }
 
 /*
- * Finish "parse": describe the converted values, report them to the ado and
+ * Finish "parse": report the converted values to the ado and
  * keep them for "store". block passes to the stage, which also frees it when
  * anything here fails; the stage also takes ownership of the observation map.
  * The caller still frees the loaded strings.
  */
-static ST_retcode cdestring_stage_finish(double *block, double **results,
+static ST_retcode cdestring_stage_finish(double *block, const cdestring_stat *stats,
                                          ctools_filtered_data *loaded, size_t nobs,
                                          const cdestring_options *opts, const int *var_failed,
                                          const unsigned char *seen, size_t seen_width,
-                                         double missval, uint64_t total_converted,
+                                         uint64_t total_converted,
                                          uint64_t total_failed, double t_start,
                                          double t_parse, double t_load)
 {
@@ -820,20 +806,16 @@ static ST_retcode cdestring_stage_finish(double *block, double **results,
     g_stage.obs_map = loaded->obs_map;
     loaded->obs_map = NULL;
     g_stage.publish = (unsigned char *)malloc((size_t)nvars);
-    cdestring_stat *stats = (cdestring_stat *)malloc((size_t)nvars * sizeof(cdestring_stat));
     ST_retcode rc = 920;
-    if (g_stage.publish && stats && (!nobs || g_stage.obs_map)) {
+    if (g_stage.publish && (!nobs || g_stage.obs_map)) {
         g_stage.n_publish = 0;
         for (int v = 0; v < nvars; v++) {
             g_stage.publish[v] = (unsigned char)(opts->force || var_failed[v] == 0);
             g_stage.n_publish += g_stage.publish[v];
         }
-        if (cdestring_describe(results, nobs, nvars, g_stage.publish, opts->float_out,
-                               missval, stats) == 0)
-            rc = cdestring_report(stats, g_stage.publish, seen, seen_width, nvars, nobs,
-                                  opts->float_out);
+        rc = cdestring_report(stats, g_stage.publish, seen, seen_width, nvars, nobs,
+                              opts->float_out);
     }
-    free(stats);
     if (rc == 920) SF_error("cdestring: memory allocation failed\n");
 
     double t_done = ctools_timer_seconds();
@@ -899,16 +881,16 @@ static ST_retcode cdestring_convert(const char *args, int staged)
     int nvars = opts.nvars;
     const double missval = SV_missval;
 
-    /* Per-variable counters: converted, failed and percent, nvars each */
-    int *var_counts = (int *)calloc((size_t)nvars * 3, sizeof(int));
-    if (!var_counts) {
+    int *var_failed = calloc((size_t)nvars, sizeof(int));
+    cdestring_stat *stats = ctools_safe_malloc2((size_t)nvars, sizeof(*stats));
+    if (!stats || !var_failed) {
+        free(stats);
+        free(var_failed);
         free_options(&opts);
         SF_error("cdestring: memory allocation failed\n");
         return 920;
     }
-    int *var_converted = var_counts;
-    int *var_failed = var_counts + nvars;
-    int *var_percent = var_counts + 2 * (size_t)nvars;
+    for (int v = 0; v < nvars; v++) stats[v] = empty_stat;
 
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
@@ -922,7 +904,8 @@ static ST_retcode cdestring_convert(const char *args, int staged)
     if (load_rc != STATA_OK) {
         ctools_filtered_data_free(&filtered);
         free_options(&opts);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         SF_error("cdestring: failed to load string data\n");
         return ctools_stata_rc(load_rc);
     }
@@ -934,19 +917,21 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         /* Nothing was selected: every destination is all missing. */
         ST_retcode empty_rc = save_failed_counts(var_failed, nvars);
         if (!empty_rc)
-            empty_rc = cdestring_stage_finish(NULL, NULL, &filtered, 0, &opts, var_failed, NULL, 0,
-                                              missval, 0, 0, t_start, t_parse,
+            empty_rc = cdestring_stage_finish(NULL, stats, &filtered, 0, &opts, var_failed, NULL, 0,
+                                              0, 0, t_start, t_parse,
                                               ctools_timer_seconds());
         ctools_filtered_data_free(&filtered);
         free_options(&opts);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         return empty_rc;
     }
     if (nobs == 0) {
         ctools_filtered_data_free(&filtered);
         free_options(&opts);
         ST_retcode empty_rc = save_failed_counts(var_failed, nvars);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         const char *names[] = {"_cdestring_n_converted", "_cdestring_n_failed",
             "_cdestring_time_parse", "_cdestring_time_load", "_cdestring_time_convert",
             "_cdestring_time_store", "_cdestring_time_total"};
@@ -970,7 +955,8 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         free(results);
         ctools_filtered_data_free(&filtered);
         free_options(&opts);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         SF_error("cdestring: memory allocation failed\n");
         return 920;
     }
@@ -987,7 +973,8 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         free(results);
         ctools_filtered_data_free(&filtered);
         free_options(&opts);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         SF_error("cdestring: memory allocation failed\n");
         return 920;
     }
@@ -995,6 +982,8 @@ static ST_retcode cdestring_convert(const char *args, int staged)
     /* Each worker parses a contiguous slice of each column. Keep the
      * counters in registers until the slice is complete. */
     int tl_alloc_failed = 0, read_error = STATA_OK;
+    const char point = opts.dpcomma ? ',' : '.';
+    const int describe_now = staged && !opts.percent;
     #pragma omp parallel reduction(|:tl_alloc_failed) reduction(max:read_error)
     {
         char cell[CDESTRING_STR_BUF_SIZE + 1];
@@ -1002,7 +991,8 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         ST_IIIS read_string = (_stata_)->sdata;
         if (seen_width && !seen) tl_alloc_failed = 1;
         for (int v = 0; v < nvars; v++) {
-            int good = 0, bad = 0, has_percent = 0;
+            int bad = 0;
+            cdestring_stat slice = empty_stat;
             int index = opts.src_indices[v];
             char **strings = stream_fixed ? NULL : filtered.data.vars[v].data.str;
             double *out = results[v];
@@ -1021,17 +1011,23 @@ static ST_retcode cdestring_convert(const char *args, int staged)
                 } else {
                     src = strings[i] ? strings[i] : "";
                 }
-                if (opts.percent && strchr(src, '%')) has_percent = 1;
-                int converted = convert_value(src, &opts, missval, out + i, seen);
-                if (converted < 0) tl_alloc_failed = 1;
-                else if (converted) good++;
-                else bad++;
+                if (opts.percent && !slice.percent && strchr(src, '%')) slice.percent = 1;
+                double x;
+                if (!parse_fixed_decimal(src, point, &x, seen)) {
+                    int converted = convert_value(src, &opts, missval, &x, seen);
+                    if (converted < 0) {
+                        tl_alloc_failed = 1;
+                        continue;
+                    }
+                    if (!converted) bad++;
+                }
+                out[i] = describe_now ? cdestring_record(&slice, x, opts.float_out, missval) : x;
             }
             #pragma omp critical
             {
-                var_converted[v] += good;
                 var_failed[v] += bad;
-                var_percent[v] |= has_percent;
+                stats[v].percent |= slice.percent;
+                if (describe_now) cdestring_merge(&stats[v], &slice);
                 for (size_t k = 0; seen && k < seen_width; k++)
                     var_seen[(size_t)v * seen_width + k] |= seen[k];
             }
@@ -1043,7 +1039,8 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         free(results_block);
         free(results);
         free(var_seen);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         free_options(&opts);
         if (read_error) {
             SF_error("cdestring: failed to read string data\n");
@@ -1053,18 +1050,31 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         return 920;
     }
 
-    /* percent: like native, divide the whole variable by 100 when any value
-     * had "%" (after rounding to float under float); ./100 and .a/100 are . */
-    int any_percent = 0;
-    for (int v = 0; v < nvars; v++) any_percent |= (var_percent[v] > 0);
-    if (any_percent) {
-        #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < nobs; i++) {
+    /* With percent, one "%" anywhere changes the entire column. Determine
+     * the type only now, rounding float values before and after division,
+     * and turning .a/100, ..., .z/100 into plain missing. */
+    if (opts.percent) {
+        #pragma omp parallel
+        {
             for (int v = 0; v < nvars; v++) {
-                if (!var_percent[v]) continue;
-                double x = results[v][i];
-                if (x >= missval) results[v][i] = missval;
-                else results[v][i] = (opts.float_out ? cdestring_float_round(x) : x) / 100.0;
+                if (!opts.force && var_failed[v]) continue;
+                int scale = stats[v].percent;
+                if (!scale && !staged) continue;
+                cdestring_stat slice = empty_stat;
+                double *out = results[v];
+                #pragma omp for schedule(static) nowait
+                for (size_t i = 0; i < nobs; i++) {
+                    double x = out[i];
+                    if (scale) {
+                        if (x >= missval) x = missval;
+                        else x = (opts.float_out ? cdestring_float_round(x) : x) / 100.0;
+                    }
+                    out[i] = staged ? cdestring_record(&slice, x, opts.float_out, missval) : x;
+                }
+                if (staged) {
+                    #pragma omp critical
+                    cdestring_merge(&stats[v], &slice);
+                }
             }
         }
     }
@@ -1078,21 +1088,24 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         free(results_block);
         free(results);
         free(var_seen);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         free_options(&opts);
         return mac_rc;
     }
 
+    uint64_t total_failed = cdestring_total(var_failed, nvars);
+    uint64_t total_converted = (uint64_t)nobs * nvars - total_failed;
     if (staged) {
         /* The strings are no longer needed; the numbers stay for "store". */
         ST_retcode stage_rc = cdestring_stage_finish(
-            results_block, results, &filtered, nobs, &opts, var_failed, var_seen, seen_width,
-            missval, cdestring_total(var_converted, nvars), cdestring_total(var_failed, nvars),
-            t_start, t_parse, t_load);
+            results_block, stats, &filtered, nobs, &opts, var_failed, var_seen, seen_width,
+            total_converted, total_failed, t_start, t_parse, t_load);
         ctools_filtered_data_free(&filtered);
         free(results);
         free(var_seen);
-        free(var_counts);
+        free(stats);
+        free(var_failed);
         free_options(&opts);
         return stage_rc;
     }
@@ -1122,13 +1135,10 @@ static ST_retcode cdestring_convert(const char *args, int staged)
 
     t_store = ctools_timer_seconds();
 
-    /* Aggregate results */
-    uint64_t total_converted = cdestring_total(var_converted, nvars);
-    uint64_t total_failed = cdestring_total(var_failed, nvars);
-
     free(results_block);
     free(results);
-    free(var_counts);
+    free(stats);
+    free(var_failed);
     if (store_rc) { free_options(&opts); return ctools_stata_rc(store_rc); }
 
     t_total = t_store - t_start;

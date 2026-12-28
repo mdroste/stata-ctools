@@ -1,10 +1,11 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! C-accelerated appending of datasets on disk (ctools)
 *! original: Stata's append (append.ado 1.0.2, April 23, 2020)
 *! original: see help cappend for details
 
 capture mata: mata drop _cappend_nowrite()
 capture mata: mata drop _cappend_kept()
+capture mata: mata drop _cappend_collision()
 capture mata: mata drop _cappend_check()
 capture mata: mata drop _cappend_tail()
 capture mata: mata drop _cappend_rebuild()
@@ -32,6 +33,22 @@ void _cappend_nowrite()
     st_local("__cappend_nowrite", invtokens(out))
 }
 
+/* A user characteristic must never be decoded as a source position. */
+void _cappend_collision(string scalar names)
+{
+    string rowvector vars
+    real scalar j
+
+    vars = tokens(names)
+    st_local("collision", "0")
+    for (j = 1; j <= cols(vars); j++) {
+        if (_st_varindex(vars[j], 0) >= .) continue
+        if (st_global(vars[j] + "[ctools_cappend_src]") == "") continue
+        st_local("collision", "1")
+        return
+    }
+}
+
 /* After append of the template: the variables append kept carry the
    characteristic ctools_cappend_src, holding their column in the file.
    Locals __cappend_vars and __cappend_cols list them (gen, the generate()
@@ -48,6 +65,7 @@ void _cappend_kept(string scalar names, string scalar gen)
         if (_st_varindex(v[j], 0) >= .) continue
         col = st_global(v[j] + "[ctools_cappend_src]")
         if (col == "") continue
+        if (strtoreal(col) != j) _error(498, "cappend: invalid template column")
         st_global(v[j] + "[ctools_cappend_src]", "")
         if (v[j] == gen) continue
         vars = vars, v[j]
@@ -567,6 +585,7 @@ program define _cappend_impl
     * fills the last of them
     local pend 0
     local pend_total 0
+    local last_batch 0
     local pend_names
     local pend_nobs
     local pend_gens
@@ -648,6 +667,16 @@ program define _cappend_impl
                         c(k) + `__cappend_nnew' + `ntail' <= c(maxvar)
                 }
                 if `small' & "`route'" == "plugin" & !`same' & !`fastw' local route native
+                * The template identifies kept variables by a characteristic.
+                * append retains existing master characteristics in preference
+                * to incoming ones, including those of variables keep() omits.
+                if "`route'" == "plugin" & !`same' {
+                    mata: _cappend_collision(st_local("__cappend_names"))
+                    if `collision' {
+                        local route native
+                        local fastw 0
+                    }
+                }
                 * the template, unless the file changes no variable; one that
                 * cannot be written leaves the file to append
                 if "`route'" == "plugin" & !`same' {
@@ -726,6 +755,7 @@ program define _cappend_impl
                 local openmp = scalar(_cappend_openmp_enabled)
             }
             local ncells = `ncells' + `pend_total' * (`: word count `__cappend_vars'' + `hasgen')
+            local last_batch `pend'
             local pend 0
             local pend_total 0
             local pend_names
@@ -838,6 +868,8 @@ program define _cappend_impl
                 local t_schema = `t_schema' + `__ct_1' - `__ct_0'
             }
             if "$CTOOLS_cappend_fault" == "schema" exit 1
+            * Validation hook: a completed multi-file write preceded this template.
+            if "$CTOOLS_cappend_fault" == "batch_schema" & `last_batch' == 2 exit 1
             mata: _cappend_kept(st_local("__cappend_names"), st_local("generate"))
             if `nu' > 0 {
                 quietly set obs `=`n_before' + `nu''
@@ -885,7 +917,7 @@ program define _cappend_impl
     }
     * append leaves no sort marker, unless no file was appended (generate()
     * after an error), and c(changed) set
-    if `appended' & "`: sortedby'" != "" _ctools_undo_unsort
+    if `appended' & "`: sortedby'" != "" _ctools_unsort
     mata: st_updata(1)
     if "$CTOOLS_cappend_fault" == "post" exit 1
     if `timing' {
@@ -986,7 +1018,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -1252,29 +1284,48 @@ program define _ctools_undo_rollback
         * The observations are back in their order: a stable sort only sets
         * the marker again
         if "`sortedby'" != "" sort `sortedby', stable
-        else _ctools_undo_unsort
+        else _ctools_unsort
     }
     mata: st_updata(${`p'changed})
     macro drop `p'*
 end
 
-* Drop the sort marker without moving data: change one value of the first sort
-* variable with replace, which Stata notices, then put it back through Mata.
-program define _ctools_undo_unsort
+* Clear a sort marker without changing values, order or the dirty flag.
+program define _ctools_unsort
+    version 14.1
     local marked : sortedby
-    if "`marked'" == "" | _N == 0 exit
+    if "`marked'" == "" exit
+    local changed = c(changed)
     local v : word 1 of `marked'
-    capture confirm string variable `v'
-    if _rc {
-        mata: __ctools_undo_hold = st_data(1, "`v'")
-        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
-        mata: st_store(1, "`v'", __ctools_undo_hold)
+    local alias 0
+    if c(stata_version) >= 18 mata: st_local("alias", strofreal(st_isalias(st_local("v"))))
+    nobreak {
+        if `alias' | !_N | "`: type `v''" == "strL" {
+            * Aliases are read-only. A stable sort on a constant preserves
+            * every position. Dropping its only key removes the marker.
+            tempvar constant
+            quietly generate byte `constant' = 0
+            sort `constant', stable
+            drop `constant'
+        }
+        else {
+            * For writable, fixed-width keys avoid allocating a column.
+            * Stata notices replace, while a plugin or Mata store is silent.
+            tempname held
+            capture confirm string variable `v'
+            if _rc {
+                mata: `held' = st_data(1, "`v'")
+                quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+                mata: st_store(1, "`v'", `held')
+            }
+            else {
+                mata: `held' = st_sdata(1, "`v'")
+                quietly replace `v' = cond(`v' == "", "x", "") in 1
+                mata: st_sstore(1, "`v'", `held')
+            }
+            mata: mata drop `held'
+        }
+        mata: st_updata(`changed')
     }
-    else {
-        mata: __ctools_undo_hold = st_sdata(1, "`v'")
-        quietly replace `v' = cond(`v' == "", "x", "") in 1
-        mata: st_sstore(1, "`v'", __ctools_undo_hold)
-    }
-    mata: mata drop __ctools_undo_hold
 end
 * ctools-helpers:end

@@ -10,7 +10,6 @@ import functools
 import os
 import platform
 import random
-import time
 
 import pytest
 
@@ -113,7 +112,7 @@ def session_results(session):
     """Run every selected Stata case once, the first time one is reported."""
     if RESULTS not in session.config.stash:
         names = [item.case for item in session.items if isinstance(item, StataCase)]
-        out = ROOT / "temp" / "tests" / time.strftime("stata-%Y%m%d-%H%M%S")
+        out = stata.log_directory(ROOT / "temp" / "tests")
         print(f"\nStata logs: {out}", flush=True)
         try:
             session.config.stash[RESULTS] = stata.run_session(names, out)

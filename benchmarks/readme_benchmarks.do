@@ -16,7 +16,9 @@
 *                     reghdfe_cluster or import_excel. A ctools command with
 *                     several Stata counterparts has one comparison for each,
 *                     for example ccollapse (collapse, gcollapse, fcollapse).
-*                     winsor is gstats winsor.
+*                     winsor is gstats winsor. sql_count uses DuckDB.
+*                     creg, csu, csum, csumm and cgen select all cases of
+*                     their respective commands, as do their full names.
 *     processors(#)   Stata/MP processors for the Stata commands; default 4 (or
 *                     all available, if fewer), as in the published run. ctools
 *                     commands use their default thread count.
@@ -53,7 +55,7 @@
 
 * Messages print with noisily; quietly blocks keep the code out of the output.
 quietly {
-    local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby append append_many append_wide append_str reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str generate generate_if generate_float generate_fn generate_lag generate_str generate_random summarize summarize_detail distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg regress regress_robust regress_cluster regress_fe areg areg_cluster logit logit_robust logit_cluster logit_fe probit probit_cluster statsby statsby_sum statsby_many statsby_generic"
+    local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sql_count sort sort_str merge merge_11 join joinby append append_many append_wide append_str reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str generate generate_if generate_float generate_fn generate_lag generate_str generate_random summarize summarize_detail distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg regress regress_robust regress_cluster regress_fe areg areg_cluster logit logit_robust logit_cluster logit_fe probit probit_cluster statsby statsby_sum statsby_many statsby_generic"
     * Largest size at which these comparisons run, as in profiles.do.
     local limit_qreg 10000000
     local limit_ppmlhdfe 10000000
@@ -121,13 +123,28 @@ quietly {
 
     * Comparisons
     if `"`pairs'"' == "" local pairs "`allpairs'"
+    local selected
+    foreach pair of local pairs {
+        local stems
+        if inlist("`pair'", "creg", "cregress") local stems regress areg
+        if inlist("`pair'", "csu", "csum", "csumm", "csummarize") local stems summarize
+        if inlist("`pair'", "cgen", "cgenerate") local stems generate
+        if "`pair'" == "csql" local stems sql
+        if "`stems'" == "" local selected `selected' `pair'
+        else {
+            foreach p of local allpairs {
+                gettoken base : p, parse("_")
+                if `: list base in stems' local selected `selected' `p'
+            }
+        }
+    }
+    local pairs : list uniq selected
     local unknown : list pairs - allpairs
     if `"`unknown'"' != "" {
         noisily di as error `"pairs(): unknown comparison `unknown'"'
         noisily di as error "choose from: `allpairs'"
         exit 198
     }
-    local pairs : list uniq pairs
 
     * Processors
     local original_processors = c(processors)
@@ -152,6 +169,8 @@ quietly {
     * ctools must be found and its plugin must load.
     capture confirm file "build/ctools.ado"
     if !_rc adopath ++ "build"
+    local candidate : environment CTOOLS_TEST_PLUGIN_DIR
+    if `"`candidate'"' != "" adopath ++ `"`candidate'"'
     capture which ctools
     if _rc {
         noisily di as error "ctools was not found. Build it into build/ or install it, then rerun."
@@ -199,6 +218,8 @@ quietly {
     local from_binsreg     "net install binsreg, from(https://raw.githubusercontent.com/nppackages/binsreg/main/stata)"
     local from_binscatter2 "net install binscatter2, from(https://raw.githubusercontent.com/mdroste/stata-binscatter2/master/)"
     local from_fereg       "see https://github.com/johannes-schmieder/fereg"
+    local from_xhdfe       "see https://github.com/reisportela/xhdfe-xfe"
+    local from_DuckDB      "csql, install"
     local from_feppml      "it comes with fereg; see https://github.com/johannes-schmieder/fereg"
     local run
     local skipped
@@ -207,6 +228,10 @@ quietly {
         local absent
         gettoken base : pair, parse("_")
         local needed `need_`base''
+        if "`pair'" == "sql_count" {
+            capture csql, version
+            if _rc local absent DuckDB
+        }
         * pq is the reference of export_pq and import_pq.
         if inlist("`pair'", "export_pq", "import_pq") local needed pq
         foreach ado of local needed {
@@ -236,7 +261,7 @@ quietly {
         else local stale_cipolate
     }
     if "`skipped'" != "" {
-        noisily di as error _n "Skipping comparisons whose reference command is not available: `skipped'"
+        noisily di as error _n "Skipping comparisons with missing dependencies: `skipped'"
         if "`missing'" != "" {
             noisily di as text "To include them, install the missing packages and rerun:"
             foreach ado of local missing {
@@ -345,6 +370,7 @@ quietly {
         sort order observations
 
         noisily di as text _n "Timed seconds; speedup = Stata time / ctools time"
+        noisily di as text "Short names: creg = cregress, csu/csum/csumm = csummarize, cgen = cgenerate"
         noisily di as text "{hline 98}"
         noisily di as text %-21s "Stata command" %-21s "ctools command" %14s "Observations" ///
             %12s "Stata (s)" %12s "ctools (s)" %18s "Speedup"
@@ -485,7 +511,7 @@ quietly {
             strtrim(string(`grand' / 60, "%9.1f")) " minutes)"
     }
 
-    if "`skipped'" != "" noisily di as error _n "Skipped (reference command not available): `skipped'"
+    if "`skipped'" != "" noisily di as error _n "Skipped (missing dependencies): `skipped'"
     noisily di as text _n "Published figures, with the machine and settings behind them, are in"
     noisily di as text "docs/benchmarks/readme_profile/."
     log close readme_report

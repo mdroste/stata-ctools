@@ -7,15 +7,20 @@ set obs 2
 gen byte id=_n
 gen double t=_n
 char id[source] "range using key"
+char id[notebook] "ordinary"
+char id[noteorigin] "using"
 notes id: range using note
 quietly save `usingdata', replace
 clear
 set obs 2
 gen byte id=_n
 gen double t=_n
+char id[noteorigin] "master"
 quietly crangejoin t 0 0 using `usingdata', by(id)
 capture noisily {
     assert `"`: char id[source]'"'=="range using key"
+    assert "`: char id[notebook]'" == "ordinary"
+    assert "`: char id[noteorigin]'" == "master"
     assert strpos(`"`: char id[note1]'"',"range using note")>0
 }
 if _rc test_fail "by() key keeps the using characteristics and notes" "r(`=_rc')"

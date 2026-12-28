@@ -234,6 +234,9 @@ With `ai(#)`, `cpsmatch` reports the Abadie–Imbens (2006) standard errors of t
 | `r(ai_vartype)` | `population` or `sample` (with `ai()`) |
 | `r(ai_pscorr_method)` | `AI2016_ps_decomposition` when the correction applies |
 | `r(table)` | With `outcome()`: a column for each outcome's ATT (with `ate`, also ATU and ATE), as in `psmatch2` |
+| `r(ai_parts)` | With `debug` and the estimated-score correction, one column per outcome containing the uncorrected standard errors and variance adjustments |
+
+Use `r(table)` for corrected estimates and standard errors when an outcome's scalar name exceeds 32 characters. Diagnostic scalars are omitted if their names exceed that limit or coincide with a primary result. All diagnostics remain available in `r(ai_parts)`.
 
 With `outcome()`, `r(att)` and `r(seatt)` hold the last outcome's results. For an outcome named `se` or `t`, `r(att_se)` or `r(att_t)` is that outcome's ATT, as in `psmatch2`; its standard error is `r(seatt_se)` or `r(seatt_t)`.
 With `debug`, the parts of the correction are also returned; see

@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: psmatch2 4.1.0 (June 11, 2026) by Edwin Leuven and Barbara Sianesi
 *! original: see help cpsmatch for details
 
@@ -621,9 +621,6 @@ program define cpsmatch, rclass sortpreserve
     * MATCH
     * =========================================================================
 
-    * Sufficient statistics come from the plugin for its ATT-only results;
-    * ate, ai() and the smoothed and Mata paths compute psmatch2's table here.
-    local plugin_stats = ("`engine'" == "plugin" & "`ate'" == "" & `ai' == 0 & `smooth' == 0 & !`radius_all')
     if "`engine'" == "plugin" {
         local threads_code ""
         if `threads' > 0 local threads_code "threads(`threads')"
@@ -704,8 +701,9 @@ program define cpsmatch, rclass sortpreserve
             local flags "`flags' supscore=`=`p' + 1'"
             local p = `p' + 1
         }
-        * (without an outcome, the support counts and missing moments)
-        if `plugin_stats' local flags "`flags' stats"
+        * Keep the legacy support counts and moment diagnostics available.
+        * The reported effects always use the per-outcome exact sums.
+        if "`ate'" == "" & `ai' == 0 & `smooth' == 0 & !`radius_all' local flags "`flags' stats"
         if "`work_ate'" != "" local flags "`flags' ate"
         if "`warnings'" != "" local flags "`flags' warn"
         if `radius_all' local flags "`flags' radall"
@@ -809,7 +807,7 @@ program define cpsmatch, rclass sortpreserve
     local shown_header = 0
     local k_outcome = 0
     * r(table), as psmatch2 builds it: a column per outcome and effect
-    tempname rtable rcolumn psq
+    tempname rtable rcolumn psq ai_parts
     local rtable_eq
     local rtable_names
     local rtable_crit = invnormal(1 - (100 - c(level))/200)
@@ -822,101 +820,66 @@ program define cpsmatch, rclass sortpreserve
         local ate_v = .
         local seatu = .
         local seate = .
-        * The plugin's statistics are those of the last outcome's call (the
-        * earlier outcomes' are replaced), and stand for psmatch2's sums when
-        * every control of the sample is on support, as in an ATT-only match.
-        local from_plugin = (`plugin_stats' & `k_outcome' == `: word count `outcome'')
-        if `from_plugin' local from_plugin = (scalar(_cpsmatch_n0_off) == 0)
-        if `from_plugin' {
-            local y1_bar = scalar(_cpsmatch_y1)
-            local n1 = scalar(_cpsmatch_n1)
-            local var1 = scalar(_cpsmatch_var1)
-            local y0_bar = scalar(_cpsmatch_y0)
-            local n0 = scalar(_cpsmatch_n0)
-            local var1_u = scalar(_cpsmatch_var1_u)
-            local n1_u = scalar(_cpsmatch_n1_u)
-            local var0_u = scalar(_cpsmatch_var0_u)
-            local n0_u = scalar(_cpsmatch_n0_u)
-            if `n1' > 0 & `n0' > 0 {
-                local att = `y1_bar' - `y0_bar'
-                * psmatch2's default ATT variance: the unweighted outcome
-                * variances of the treated and of the controls on support
-                * (here all the controls), the latter times the sum of the
-                * controls' squared weights.
-                local sum_weight_squared = scalar(_cpsmatch_w2)
-                local att_se = sqrt(`var1'/`n1' + `var0_u'*`sum_weight_squared'/`n1'^2)
-            }
-            local y1_unmatched = scalar(_cpsmatch_y1_u)
-            local y0_unmatched = scalar(_cpsmatch_y0_u)
-            * psmatch2 displays the OLS SE from regressing outcome on
-            * treatment: its pooled residual variance, where a
-            * singleton group contributes zero SSE.
-            local sse1_u = cond(`n1_u' > 1, (`n1_u'-1)*`var1_u', 0)
-            local sse0_u = cond(`n0_u' > 1, (`n0_u'-1)*`var0_u', 0)
-            local pooled_var = (`sse1_u' + `sse0_u')/(`n1_u' + `n0_u' - 2)
-            local unmatched_se = sqrt(`pooled_var'*(1/`n1_u' + 1/`n0_u'))
+        * Use the exact effect sums for every outcome, including the last.
+        local skipse = ""
+        if `smooth' == 2 | ("`method'" == "llr" & "`kerneltype'" == "tricube") local skipse skipse
+        * the plugin summarized this outcome's matching results
+        local __from = cond(`__plugin', "from(`k_outcome')", "")
+        _cpsmatch_effects `cur_outcome', neighbor(`neighbor') ai(`ai') `work_ate' ///
+            `samplevar' `altvariance' `skipse' `__from'
+        local y1_bar = r(m1t)
+        local y0_bar = r(m0t)
+        local att = r(att)
+        local att_se = r(seatt)
+        local y1_unmatched = r(u1u)
+        local y0_unmatched = r(u0u)
+        local unmatched_se = r(seols)
+        if "`work_ate'" != "" {
+            local m1u = r(m1u)
+            local m0u = r(m0u)
+            local atu = r(atu)
+            local ate_v = r(ate)
+            local seatu = r(seatu)
+            local seate = r(seate)
+            local n1_on = r(n1)
+            local n0_on = r(n0)
         }
-        else {
-            local skipse = ""
-            if `smooth' == 2 | ("`method'" == "llr" & "`kerneltype'" == "tricube") local skipse skipse
-            * the plugin summarized this outcome's matching results
-            local __from = cond(`__plugin', "from(`k_outcome')", "")
-            _cpsmatch_effects `cur_outcome', neighbor(`neighbor') ai(`ai') `work_ate' ///
-                `samplevar' `altvariance' `skipse' `__from'
-            local y1_bar = r(m1t)
-            local y0_bar = r(m0t)
-            local att = r(att)
-            local att_se = r(seatt)
-            local y1_unmatched = r(u1u)
-            local y0_unmatched = r(u0u)
-            local unmatched_se = r(seols)
-            if "`work_ate'" != "" {
-                local m1u = r(m1u)
-                local m0u = r(m0u)
-                local atu = r(atu)
-                local ate_v = r(ate)
-                local seatu = r(seatu)
-                local seate = r(seate)
-                local n1_on = r(n1)
-                local n0_on = r(n0)
+        if `pscorr' {
+            * Abadie and Imbens (2016): the variances less the part the
+            * estimated score takes away, plus (ATT and ATU) the part
+            * the effect's dependence on the score adds
+            local fixed_att = `att_se'
+            local fixed_atu = `seatu'
+            local fixed_ate = `seate'
+            * The plugin computes the terms over the observations on
+            * support; without ate it then clears the controls' matched
+            * outcome (and after the last outcome _n#, _nn and _weight),
+            * as psmatch2 leaves them when it matched the controls for
+            * the correction alone.
+            local __aiflags
+            if "`ate'" == "" {
+                local __aiflags clear
+                if `k_outcome' == `: word count `outcome'' local __aiflags clear final
             }
-            if `pscorr' {
-                * Abadie and Imbens (2016): the variances less the part the
-                * estimated score takes away, plus (ATT and ATU) the part
-                * the effect's dependence on the score adds
-                local fixed_att = `att_se'
-                local fixed_atu = `seatu'
-                local fixed_ate = `seate'
-                * The plugin computes the terms over the observations on
-                * support; without ate it then clears the controls' matched
-                * outcome (and after the last outcome _n#, _nn and _weight),
-                * as psmatch2 leaves them when it matched the controls for
-                * the correction alone.
-                local __aiflags
-                if "`ate'" == "" {
-                    local __aiflags clear
-                    if `k_outcome' == `: word count `outcome'' local __aiflags clear final
+            plugin call ctools_plugin _pscore `psdens' `cur_outcome' _self_`cur_outcome' ///
+                _`cur_outcome' _treated _id `n1'-`nk' `psx' `psselfx' _support _weight _nn ///
+                `touse', "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' ai2016 `: word count `psx'' `neighbor' `ai' `=`pscons' > 0' `n0_on' `n1_on' `att' `atu' `psV' `pskeep' `__aiflags'"
+            matrix `psq' = (scalar(_cpsmatch_psq1), scalar(_cpsmatch_psq2), ///
+                scalar(_cpsmatch_psq3), scalar(_cpsmatch_psq4), scalar(_cpsmatch_psq5))
+            local v_ate = `fixed_ate'^2 - `psq'[1, 1]
+            local v_att = `fixed_att'^2 - `psq'[1, 2] + `psq'[1, 3]
+            local v_atu = `fixed_atu'^2 - `psq'[1, 4] + `psq'[1, 5]
+            foreach e in ate att atu {
+                if `v_`e'' >= -1e-10 & `v_`e'' < 0 local v_`e' = 0
+                if `v_`e'' >= 0 local v_`e' = sqrt(`v_`e'')
+                else {
+                    di as text "Warning: corrected `=upper("`e'")' variance < -1e-10 for `cur_outcome'; SE set to missing."
+                    local v_`e' = .
                 }
-                plugin call ctools_plugin _pscore `psdens' `cur_outcome' _self_`cur_outcome' ///
-                    _`cur_outcome' _treated _id `n1'-`nk' `psx' `psselfx' _support _weight _nn ///
-                    `touse', "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' ai2016 `: word count `psx'' `neighbor' `ai' `=`pscons' > 0' `n0_on' `n1_on' `att' `atu' `psV' `pskeep' `__aiflags'"
-                matrix `psq' = (scalar(_cpsmatch_psq1), scalar(_cpsmatch_psq2), ///
-                    scalar(_cpsmatch_psq3), scalar(_cpsmatch_psq4), scalar(_cpsmatch_psq5))
-                local v_ate = `fixed_ate'^2 - `psq'[1, 1]
-                local v_att = `fixed_att'^2 - `psq'[1, 2] + `psq'[1, 3]
-                local v_atu = `fixed_atu'^2 - `psq'[1, 4] + `psq'[1, 5]
-                foreach e in ate att atu {
-                    if `v_`e'' >= -1e-10 & `v_`e'' < 0 local v_`e' = 0
-                    if `v_`e'' >= 0 local v_`e' = sqrt(`v_`e'')
-                    else {
-                        di as text "Warning: corrected `=upper("`e'")' variance < -1e-10 for `cur_outcome'; SE set to missing."
-                        local v_`e' = .
-                    }
-                }
-                local att_se = `v_att'
-                local seatu = `v_atu'
-                local seate = `v_ate'
             }
+            local att_se = `v_att'
+            local seatu = `v_atu'
+            local seate = `v_ate'
         }
         if !missing(`att_se') & `att_se' > 0 local att_t = `att' / `att_se'
         local effects att
@@ -971,6 +934,12 @@ program define cpsmatch, rclass sortpreserve
         if `pscorr' & "`debug'" != "" {
             local parts "seatt_ai_fixed qTminus qTplus"
             if "`ate'" != "" local parts "`parts' seate_ai_fixed seatu_ai_fixed qA qUminus qUplus"
+            local row 0
+            if `k_outcome' == 1 {
+                matrix `ai_parts' = J(`: word count `parts'', `: word count `outcome'', .)
+                matrix rownames `ai_parts' = `parts'
+                matrix colnames `ai_parts' = `outcome'
+            }
             foreach r of local parts {
                 if "`r'" == "seatt_ai_fixed" local value = `fixed_att'
                 else if "`r'" == "seate_ai_fixed" local value = `fixed_ate'
@@ -980,6 +949,12 @@ program define cpsmatch, rclass sortpreserve
                 else if "`r'" == "qTplus" local value = `psq'[1, 3]
                 else if "`r'" == "qUminus" local value = `psq'[1, 4]
                 else local value = `psq'[1, 5]
+                local ++row
+                matrix `ai_parts'[`row', `k_outcome'] = `value'
+                * seatt_ai_fixed_y is the corrected SE for an outcome
+                * called ai_fixed_y. Keep that scalar for the outcome.
+                local reserved ai_fixed_`cur_outcome'
+                if strpos("`r'", "_ai_fixed") & `: list reserved in outcome' continue
                 if strlen("`r'_`cur_outcome'") <= 32 return scalar `r'_`cur_outcome' = `value'
             }
         }
@@ -990,6 +965,7 @@ program define cpsmatch, rclass sortpreserve
         matrix coleq `rtable' = `rtable_eq'
         matrix colnames `rtable' = `rtable_names'
         return matrix table = `rtable'
+        if `pscorr' & "`debug'" != "" return matrix ai_parts = `ai_parts'
     }
     if `shown_header' {
         if `ai' == 0 {
@@ -1087,14 +1063,14 @@ program define cpsmatch, rclass sortpreserve
         di as text "{hline 55}"
         if "`engine'" == "plugin" {
             di as text "  C plugin internals:"
-            di as text "    Load data:              " as result %8.4f _cpsmatch_time_load " sec"
-            di as text "    Group separation:       " as result %8.4f _cpsmatch_time_setup " sec"
-            di as text "    Sort/index build:       " as result %8.4f _cpsmatch_time_sort " sec"
-            di as text "    Matching:               " as result %8.4f _cpsmatch_time_match " sec"
-            di as text "    Outcome statistics:     " as result %8.4f _cpsmatch_time_stats " sec"
-            di as text "    Store results:          " as result %8.4f _cpsmatch_time_store " sec"
+            di as text "    Load data:              " as result %8.4f scalar(_cpsmatch_time_load) " sec"
+            di as text "    Group separation:       " as result %8.4f scalar(_cpsmatch_time_setup) " sec"
+            di as text "    Sort/index build:       " as result %8.4f scalar(_cpsmatch_time_sort) " sec"
+            di as text "    Matching:               " as result %8.4f scalar(_cpsmatch_time_match) " sec"
+            di as text "    Outcome statistics:     " as result %8.4f scalar(_cpsmatch_time_stats) " sec"
+            di as text "    Store results:          " as result %8.4f scalar(_cpsmatch_time_store) " sec"
             di as text "  {hline 53}"
-            di as text "    C plugin total:         " as result %8.4f _cpsmatch_time_total " sec"
+            di as text "    C plugin total:         " as result %8.4f scalar(_cpsmatch_time_total) " sec"
             di as text ""
         }
         else {
@@ -1110,9 +1086,9 @@ program define cpsmatch, rclass sortpreserve
         di as text "    Wall clock total:       " as result %8.4f `__time_total' " sec"
         di as text "{hline 55}"
 
-        capture local __threads_max = _cpsmatch_threads_max
+        capture local __threads_max = scalar(_cpsmatch_threads_max)
         if _rc == 0 & "`engine'" == "plugin" {
-            capture local __openmp_enabled = _cpsmatch_openmp_enabled
+            capture local __openmp_enabled = scalar(_cpsmatch_openmp_enabled)
             if _rc != 0 local __openmp_enabled = 0
             di as text ""
             di as text "  Thread diagnostics:"
@@ -1287,7 +1263,12 @@ program define _cpsmatch_effects, rclass
         }
         else {
             replace _`v' = . if _support == 0
-            capture replace _self_`v' = . if _support == 0
+            * Only ai() creates a within-treatment match. Otherwise even an
+            * exact _self_<outcome> belongs to the caller.
+            if `ai' > 0 {
+                confirm variable _self_`v', exact
+                replace _self_`v' = . if _support == 0
+            }
 
             summarize `v' if _treated == 1
             local u1u = r(mean)
@@ -1655,7 +1636,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

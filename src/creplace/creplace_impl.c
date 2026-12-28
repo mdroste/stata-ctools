@@ -6,6 +6,7 @@
 #include "creplace_impl.h"
 #include "ctools_config.h"
 #include "ctools_expr.h"
+#include "ctools_transport_internal.h"
 #include "ctools_version.h"
 #include "cgenerate/cgenerate_impl.h"
 #include <ctype.h>
@@ -50,6 +51,7 @@ enum
     CR_LEFT_DIV,
     CR_SELF_DIV
 };
+
 static cr_stream cr_stream_plan(const cr_parser *p, int root, int target)
 {
     const ce_node *n = &p->nodes[root];
@@ -132,37 +134,56 @@ static CTOOLS_INLINE int cr_store_number(ST_IIIDp read_value, ST_IIID write_valu
 #define CR_READ_FN ((_stata_)->vdata)
 #endif
 
-/* sources, olds: the source's and the target's values where the condition has
- * read them already, else NULL. */
-static int cr_stream_store(cr_stream plan, int target, int is_float, const int *rows, int count,
-                           const double *sources, const double *olds, long long *changes,
-                           long long *to_missing)
+/* Specialize for a new variable, an existing one and a selection. With
+ * no row list, the rows are consecutive. Only replace needs the previous
+ * value. Accumulate counts locally, including on a partial write. */
+static CTOOLS_INLINE int cr_stream_rows(cr_stream plan, int target, int is_float, int create,
+                                        const int *rows, int first, int count,
+                                        const double *sources, const double *olds,
+                                        long long *changes, long long *to_missing)
 {
     const double missing = SV_missval;
     const double b = plan.b, c = plan.c;
-    const ST_IIIDp read_value = CR_READ_FN;
+    /* For |a|, |b| and |c| below 2^511, both a*b and a*b+c are finite
+     * and strictly smaller in magnitude than Stata's 2^1023 missing.
+     * Check the constants once. A zero bound forces full scalar checks. */
+    const double limit = fabs(b) < 0x1p511 && fabs(c) < 0x1p511 ? 0x1p511 : 0;
+    /* Consecutive ranges are bounded by the caller and the plan has
+     * validated the columns. Keep checked stores for varlist mapping. */
+    const ST_IIIDp read_value = rows ? CR_READ_FN : IO_VDATA_FN;
     const ST_IIID write_value = (_stata_)->safestore;
-    int rc;
+    long long changed = 0, misses = 0;
+    int rc = 0;
 #define CR_STREAM_TYPED(expression, float_target)                                                  \
     do                                                                                             \
     {                                                                                              \
         for (int i = 0; i < count; i++)                                                            \
         {                                                                                          \
+            const int row = rows ? rows[i] : first + i;                                            \
             double a = 0, old;                                                                     \
             if (sources)                                                                           \
                 a = sources[i];                                                                    \
-            else if (plan.source && (rc = read_value(plan.source, rows[i], &a)))                   \
-                return rc;                                                                         \
-            if (plan.source == target)                                                             \
+            else if (plan.op != CE_CONST && (rc = read_value(plan.source, row, &a)))               \
+                goto finish;                                                                       \
+            if (create)                                                                            \
+                old = 0;                                                                           \
+            else if (plan.source == target)                                                        \
                 old = a;                                                                           \
             else if (olds)                                                                         \
                 old = olds[i];                                                                     \
-            else if ((rc = read_value(target, rows[i], &old)))                                     \
-                return rc;                                                                         \
+            else if ((rc = read_value(target, row, &old)))                                         \
+                goto finish;                                                                       \
             double value = (expression);                                                           \
-            if ((rc = cr_store_number(read_value, write_value, target, rows[i], float_target, old, \
-                                      value, missing, changes, to_missing)))                       \
-                return rc;                                                                         \
+            if (create)                                                                            \
+            {                                                                                      \
+                misses += value >= missing;                                                        \
+                rc = write_value(target, row, value);                                              \
+            }                                                                                      \
+            else                                                                                   \
+                rc = cr_store_number(read_value, write_value, target, row, float_target, old,      \
+                                     value, missing, &changed, &misses);                           \
+            if (rc)                                                                                \
+                goto finish;                                                                       \
         }                                                                                          \
     } while (0)
 #define CR_STREAM(expression)                                                                      \
@@ -230,16 +251,16 @@ static int cr_stream_store(cr_stream plan, int target, int is_float, const int *
     /* Keep both operations and missing propagation exactly as the AST orders
      * them. No multiply-add contraction or algebraic rewriting is permitted. */
     case CR_AFFINE:
-        CR_STREAM(ce_add(ce_mul(a, b, missing), c, missing));
+        CR_STREAM(fabs(a) < limit ? a * b + c : ce_add(ce_mul(a, b, missing), c, missing));
         break;
     case CR_AFFINE_LADD:
-        CR_STREAM(ce_add(c, ce_mul(a, b, missing), missing));
+        CR_STREAM(fabs(a) < limit ? c + a * b : ce_add(c, ce_mul(a, b, missing), missing));
         break;
     case CR_AFFINE_LMUL:
-        CR_STREAM(ce_add(ce_mul(b, a, missing), c, missing));
+        CR_STREAM(fabs(a) < limit ? b * a + c : ce_add(ce_mul(b, a, missing), c, missing));
         break;
     case CR_AFFINE_LBOTH:
-        CR_STREAM(ce_add(c, ce_mul(b, a, missing), missing));
+        CR_STREAM(fabs(a) < limit ? c + b * a : ce_add(c, ce_mul(b, a, missing), missing));
         break;
     case CR_LEFT_ADD:
         CR_STREAM(ce_add(b, a, missing));
@@ -261,7 +282,26 @@ static int cr_stream_store(cr_stream plan, int target, int is_float, const int *
     }
 #undef CR_STREAM
 #undef CR_STREAM_TYPED
-    return 0;
+finish:
+    if (!create)
+        *changes += changed;
+    *to_missing += misses;
+    return rc;
+}
+
+int cgenerate_stream(cr_stream plan, int first, int last, long long *misses)
+{
+    return cr_stream_rows(plan, 1, 0, 1, NULL, first, last - first + 1, NULL, NULL, NULL, misses);
+}
+
+int creplace_stream_store(cr_stream plan, int target, int is_float, const int *rows, int count,
+                          const double *sources, const double *olds, long long *changes,
+                          long long *to_missing)
+{
+    if (!rows && count > 0)
+        return 198;
+    return cr_stream_rows(plan, target, is_float, 0, rows, 0, count, sources, olds, changes,
+                          to_missing);
 }
 
 cr_stream creplace_stream_plan(const ce_parser *p, int root, int target)
@@ -270,27 +310,27 @@ cr_stream creplace_stream_plan(const ce_parser *p, int root, int target)
     /* (cr_stream_plan looks at the operands of every operation it knows) */
     if (n->op > CE_INRANGE)
         return (cr_stream){-1, 0, 0, 0};
-    return cr_stream_plan(p, root, target);
+    cr_stream stream = cr_stream_plan(p, root, target);
+    if (stream.op >= 0)
+    {
+        int nvars = SF_nvars();
+        if (nvars < 1 || target > nvars || stream.source > nvars)
+            stream.op = -1;
+    }
+    return stream;
 }
 
 int creplace_stream(cr_stream plan, int target, int is_float, int first, int last,
                     long long *changes, long long *to_missing)
 {
-    int rows[CR_TILE], rc = 0;
     if (is_float && plan.op == CE_CONST &&
         (plan.b == 0 || (fabs(plan.b) >= 0x1p-126 && fabs(plan.b) <= 0x1.fffffep+126)))
     {
         plan.b = (double)(float)plan.b;
         is_float = 0;
     }
-    for (int start = first; start <= last && !rc; start += CR_TILE)
-    {
-        int count = last - start + 1 < CR_TILE ? last - start + 1 : CR_TILE;
-        for (int i = 0; i < count; i++)
-            rows[i] = start + i;
-        rc = cr_stream_store(plan, target, is_float, rows, count, NULL, NULL, changes, to_missing);
-    }
-    return rc;
+    return cr_stream_rows(plan, target, is_float, 0, NULL, first, last - first + 1, NULL, NULL,
+                          changes, to_missing);
 }
 
 /* ---- scan: one pass over the statement ----------------------------------
@@ -860,8 +900,8 @@ ST_retcode creplace_main(const char *args)
             }
             else if (stream.op >= 0)
             {
-                rc = cr_stream_store(stream, target, stream_float, rows, count, sources, known,
-                                     &changes, &missing);
+                rc = creplace_stream_store(stream, target, stream_float, rows, count, sources,
+                                           known, &changes, &missing);
                 if (rc > error)
                     error = rc;
             }

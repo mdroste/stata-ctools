@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "ctsfill##syntax"}{...}
 {viewerjumpto "Description" "ctsfill##description"}{...}
 {viewerjumpto "Options" "ctsfill##options"}{...}
@@ -120,7 +120,9 @@ as {cmd:tsfill} does (data already sorted that way are left alone), so
 memory runs out), it puts the original data back, sort order included. If even
 that fails, the data are still held by {cmd:ctsfill}: free memory if you can
 and type {cmd:ctsfill, restore} before running any other ctools command, or
-reload the data from disk.
+reload the data from disk. Retry in the original frame with the empty
+dataset that {cmd:ctsfill} left there. Replacing that dataset, adding rows
+or changing variable names, order or storage types prevents recovery.
 
 {pstd}As with {cmd:tsfill}, the order of observations with the same missing
 time value in a panel is not fixed: it can depend on the data size and on

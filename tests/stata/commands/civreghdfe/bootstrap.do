@@ -10,7 +10,7 @@ do "tests/stata/lib/bootstrap_reference.do"
 
 capture program drop _civbs_data
 program define _civbs_data
-    webuse nlswork, clear
+    ctools_fixture nlswork, clear
     xtset, clear
     keep if inrange(idcode, 1, 300) & !missing(ln_wage, tenure, ttl_exp, hours, union, wks_ue, age)
     gen w = 0.5 + mod(idcode, 7) / 5
@@ -159,7 +159,8 @@ matrix A = e(V)
 civreghdfe `s1', absorb(idcode) vce(bootstrap, reps(20) seed(10) draws(fast) nodots)
 matrix B = e(V)
 civreghdfe `s1', absorb(idcode) vce(bootstrap, reps(20) seed(11) draws(fast) nodots)
-if mreldif(A, B) == 0 & mreldif(A, e(V)) > 0 test_pass "draws(fast): reproducible from the seed"
+capture bsref_seed_check A B e(V)
+if !_rc test_pass "draws(fast): reproducible from the seed"
 else test_fail "draws(fast) seed" "same-seed reldif `=mreldif(A, B)'"
 
 * what vce(bootstrap) posts; the base VCE's covariance in e(V_modelbased)

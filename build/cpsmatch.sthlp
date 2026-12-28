@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cpsmatch##syntax"}{...}
 {viewerjumpto "Description" "cpsmatch##description"}{...}
 {viewerjumpto "Options" "cpsmatch##options"}{...}
@@ -567,8 +567,11 @@ score model or of an earlier estimation remain), and stores the following in
 {synopt:{cmd:r(ai_pscorr)}}1 if the {opt ai()} standard errors are corrected for the estimated score, 0 if not (with {opt ai()}){p_end}
 
 {pstd}
-With {opt debug}, when the correction applies, for each outcome (when the
-name fits in 32 characters):
+With {opt debug}, when the correction applies, {cmd:r(ai_parts)} holds one
+column per outcome and one row per diagnostic below. The corresponding
+scalars are also returned when their names fit in 32 characters and do
+not coincide with another outcome's result. For long or overlapping names,
+read the corrected estimates and standard errors from {cmd:r(table)}.
 
 {synoptset 24 tabbed}{...}
 {synopt:{cmd:r(seatt_ai_fixed_}{it:outcome}{cmd:)}}ATT standard error before the correction{p_end}

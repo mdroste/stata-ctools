@@ -1,9 +1,20 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: binscatter 7.02 (November 24, 2013) by Michael Stepner
 *! original: binsreg 2.2 (August 20, 2026) by Matias D. Cattaneo, Richard K. Crump, Max H. Farrell, and Yingjie Feng
 *! original: see help cbinscatter for details
 
 program define cbinscatter, eclass
+    version 14.1
+    _ctools_protect cbinscatter
+    nobreak {
+        capture noisily break version `=_caller()': _cbinscatter_run `macval(0)'
+        local __ct_rc = _rc
+        if "`__ct_saved'" != "" _ctools_protect restore `__ct_saved'
+    }
+    exit `__ct_rc'
+end
+
+program define _cbinscatter_run, eclass
     version 14.1
     * binsreg takes positional controls and a different grammar for
     * absorb(), nbins(), etc. Dispatch before parsing classic syntax.
@@ -317,6 +328,20 @@ program define _cbinscatter_impl, eclass
 
     local num_absorb : word count `absorb'
 
+    * marksample itself evaluates weights. Freeze an expression before
+    * marking, and pass its variable to every outcome and report regression.
+    if "`weight'" != "" {
+        local wsource = strtrim(substr(`"`macval(exp)'"',2,.))
+        capture confirm numeric variable `macval(wsource)', exact
+        if _rc | `: word count `macval(wsource)'' != 1 {
+            tempvar selected frozen
+            mark `selected' `macval(if)' `in'
+            quietly generate double `frozen' `macval(exp)' if `selected'
+            local exp = "=`frozen'"
+            local if if `selected'
+            local in
+        }
+    }
     * Count the requested sample before excluding incomplete observations
     marksample touse, novarlist
 
@@ -506,22 +531,21 @@ program define _cbinscatter_impl, eclass
 
     * Create matrices for C plugin to fill
     local bin_rows = `nquantiles' * `num_by_groups'
+    local bin_probe
     if "`xq'" != "" {
         * One bin per (group, xq() value)
-        tempvar bin_group
-        quietly _ctools_group `by' `xq' if `touse', generate(`bin_group')
+        quietly _ctools_group `by' `xq' if `touse', count
         local bin_rows = max(1, min(r(N_groups), c(max_matdim)))
     }
     else if "`discrete'" != "" {
-        * One bin per (group, value): counted exactly for a raw x, bounded by
-        * the sample for a residualized x and trimmed after the plugin. Both
-        * are capped at the largest matrix; the plugin reports more bins.
+        * A residualized x can have more levels than the raw x. Start with
+        * a small matrix and let the plugin report the exact size if needed.
         if `method_num' == 0 & `num_controls' + `num_absorb' > 0 {
-            local bin_rows = `nobs'
+            local bin_rows = min(256, `nobs')
+            if `bin_rows' < min(`nobs', c(max_matdim)) local bin_probe " maxbins=`c(max_matdim)'"
         }
         else {
-            tempvar bin_group
-            quietly _ctools_group `by' `xvar' if `touse', generate(`bin_group')
+            quietly _ctools_group `by' `xvar' if `touse', count
             local bin_rows = r(N_groups)
         }
         local bin_rows = max(1, min(`bin_rows', c(max_matdim)))
@@ -586,14 +610,28 @@ program define _cbinscatter_impl, eclass
         capture scalar drop __cbinscatter_hdfe_iterations
         quietly _ctools_clock __ct_call
     }
+    local __cbinscatter_retry 0
     capture noisily plugin call ctools_plugin `plugin_varlist', ///
-        "cbinscatter `threads_code' compute_bins"
+        "cbinscatter `threads_code' compute_bins`bin_probe'"
 
     local plugin_rc = _rc
+    if !`plugin_rc' & `__cbinscatter_retry' > 0 {
+        * No matrices have been written. Reuse the marked sample once,
+        * enforcing the exact capacity on this call.
+        if `__timing' {
+            foreach __t in load resid bins fit total {
+                local __first_`__t' = scalar(__cbinscatter_time_`__t')
+            }
+        }
+        matrix __cbinscatter_bins = J(`__cbinscatter_retry', 5, .)
+        capture noisily plugin call ctools_plugin `plugin_varlist', ///
+            "cbinscatter `threads_code' compute_bins"
+        local plugin_rc = _rc
+    }
     if `__timing' quietly _ctools_clock __ct_called
     if `plugin_rc' {
         * The plugin itself reports an empty sample and invalid weights
-        capture local reported = __cbinscatter_reported
+        capture local reported = scalar(__cbinscatter_reported)
         if _rc local reported = 0
         _ctools_cleanup cbinscatter
         if "`genxq'" != "" {
@@ -607,10 +645,10 @@ program define _cbinscatter_impl, eclass
         }
         exit `plugin_rc'
     }
-    if !`stata_sample' local nobs = __cbinscatter_N_touse
+    if !`stata_sample' local nobs = scalar(__cbinscatter_N_touse)
     * An x with no more values than nquantiles() is binned as discrete: as
     * binscatter, no random subsample is drawn and genxq() is not made then
-    local discrete_used = __cbinscatter_discrete_used
+    local discrete_used = scalar(__cbinscatter_discrete_used)
     if `rand_mode' == 2 & `discrete_used' set rngstate `rand_state'
     if "`genxq'" != "" {
         if `discrete_used' {
@@ -620,16 +658,16 @@ program define _cbinscatter_impl, eclass
         else label variable `genxq' "`nquantiles' quantiles of `xvar'"
     }
     if "`discrete'" != "" {
-        local bins_used = __cbinscatter_bins_used
+        local bins_used = scalar(__cbinscatter_bins_used)
         if `bins_used' >= 1 & `bins_used' < rowsof(__cbinscatter_bins) {
             matrix __cbinscatter_bins = __cbinscatter_bins[1..`bins_used', 1...]
         }
     }
 
     * Retrieve results from scalars
-    local N_used = __cbinscatter_N
+    local N_used = scalar(__cbinscatter_N)
     local N_dropped = `nobs' - `N_used'
-    local actual_num_groups = __cbinscatter_num_groups
+    local actual_num_groups = scalar(__cbinscatter_num_groups)
 
     * reportreg prints the underlying fit regressions, as binscatter does.
     * Compute these only on request; plotted estimates remain the plugin's.
@@ -949,6 +987,7 @@ program define _cbinscatter_impl, eclass
             local __cb_`__t' 0
             capture confirm scalar __cbinscatter_time_`__t'
             if !_rc local __cb_`__t' = scalar(__cbinscatter_time_`__t')
+            if `__cbinscatter_retry' > 0 local __cb_`__t' = `__cb_`__t'' + `__first_`__t''
         }
         local __cb_threads
         local __cb_openmp
@@ -1030,15 +1069,20 @@ program define _cbinscatter_ycoefs
             matrix `out' = nullmat(`out') \ `row'
         }
     }
-    if `linetype' == 1 matrix colnames `out' = "`xvar'" "_cons"
-    else if `linetype' == 2 matrix colnames `out' = "`xvar'^2" "`xvar'" "_cons"
-    else matrix colnames `out' = "`xvar'^3" "`xvar'^2" "`xvar'" "_cons"
+    local terms `xvar' _cons
+    local polynomial c.`xvar'
+    forvalues power=2/`linetype' {
+        local polynomial `polynomial'#c.`xvar'
+        if ustrlen("`xvar'") <= 30 local terms `xvar'^`power' `terms'
+        else local terms `polynomial' `terms'
+    }
+    matrix colnames `out' = `terms'
     matrix `dst' = `out'
 end
 
 * reportreg: the fit regressions binscatter prints, on cbinscatter's sample.
 * Leaves their coefficients, one row per group, in __cbinscatter_reportreg_b.
-program define _cbinscatter_reportreg
+program define _cbinscatter_reportreg, eclass
     version 14.1
     syntax, depvar(varname) xvar(varname) touse(varname) method(integer) ///
         linetype(integer) groups(integer) [weight(string) weightvar(string) ///
@@ -1058,10 +1102,19 @@ program define _cbinscatter_reportreg
     local report_absorb
     local report_fe
     foreach fe of local absorb {
-        tempvar report_group
-        quietly _ctools_group `fe' if `touse', generate(`report_group')
-        if "`report_absorb'" == "" & "`weight'" != "iweight" local report_absorb `report_group'
-        else local report_fe `report_fe' i.`report_group'
+        local code `fe'
+        capture confirm numeric variable `fe'
+        if !_rc capture assert inrange(`fe',0,2147483620) & `fe'==int(`fe') if `touse'
+        if _rc {
+            tempvar report_group
+            quietly _ctools_group `fe' if `touse', generate(`report_group')
+            local code `report_group'
+            local id_`report_group' `fe'
+            local codes `codes' `report_group'
+            di as text "`report_group' identifies levels of `fe' in ascending order, starting at 1"
+        }
+        if "`report_absorb'" == "" & "`weight'" != "iweight" local report_absorb `code'
+        else local report_fe `report_fe' i.`code'
     }
     if `method' == 0 & "`controls'`absorb'" != "" {
         foreach role in ry rx {
@@ -1081,18 +1134,22 @@ program define _cbinscatter_reportreg
             local `role' `resid'
         }
     }
-    local fitvars `rx'
-    if `linetype' >= 2 {
-        tempvar quadratic
-        quietly gen double `quadratic' = `rx'^2 if `touse'
-        local fitvars `quadratic' `fitvars'
+    * Fit the same centered powers as the plotted line, separately for
+    * each group and RD interval. Only the report is converted to raw x.
+    local fitvars
+    local terms
+    local polynomial c.`xvar'
+    forvalues power = 1/`linetype' {
+        if `power'==1 local terms `xvar'
+        else {
+            local polynomial `polynomial'#c.`xvar'
+            local terms `polynomial' `terms'
+        }
+        tempvar z`power'
+        quietly generate double `z`power'' = .
+        local fitvars `z`power'' `fitvars'
     }
-    if `linetype' == 3 {
-        tempvar cubic
-        quietly gen double `cubic' = `rx'^3 if `touse'
-        local fitvars `cubic' `fitvars'
-    }
-    tempname coefs
+    tempname coefs row covariance center scale
     local nrd : word count `rd'
     forvalues g=1/`groups' {
         local group_if
@@ -1120,34 +1177,143 @@ program define _cbinscatter_reportreg
                 }
             }
             di as text "Fit regression: `depvar' on `xvar' (group `g'`rd_text')"
-            if `method' == 1 & "`report_absorb'" != "" {
-                areg `ry' `fitvars' `controls' `report_fe' `wt' if `touse' `group_if', absorb(`report_absorb')
+            local index = (`g'-1)*(`nrd'+1)+`r'
+            scalar `center' = __cbinscatter_fit_basis[`index',5]
+            scalar `scale' = __cbinscatter_fit_basis[`index',6]
+            if missing(`center',`scale') | `scale'<=0 {
+                scalar `center' = 0
+                scalar `scale' = 1
+            }
+            quietly replace `z1' = (`rx'-`center')/`scale' if `touse' `group_if' `rd_if'
+            forvalues power = 2/`linetype' {
+                quietly replace `z`power'' = `z1'^`power' if `touse' `group_if' `rd_if'
+            }
+            local cmd regress
+            local extra
+            local fitcontrols
+            if `method' == 1 {
+                local fitcontrols `controls' `report_fe'
+                if "`report_absorb'" != "" {
+                    local cmd areg
+                    local extra , absorb(`report_absorb')
+                }
+            }
+            capture quietly `cmd' `ry' `fitvars' `fitcontrols' `wt' if `touse' `group_if' `rd_if' `extra'
+            local rc = _rc
+            if `rc' == 2000 & `nrd' > 0 {
+                matrix `row' = J(1, `linetype' + 1, .)
+                matrix colnames `row' = `terms' _cons
             }
             else {
-                local fitcontrols
-                if `method' == 1 local fitcontrols `controls' `report_fe'
-                capture noisily regress `ry' `fitvars' `fitcontrols' `wt' if `touse' `group_if' `rd_if'
-                * A side without observations has no line (binscatter
-                * goes on); other errors stop
-                if _rc == 2000 & `nrd' > 0 {
-                    tempname empty
-                    matrix `empty' = J(1, `linetype' + 1, .)
-                    matrix colnames `empty' = `fitvars' _cons
-                    matrix `coefs' = nullmat(`coefs') \ `empty'
-                    continue
-                }
-                if _rc exit _rc
+                if `rc' exit `rc'
+                mata: _cbinscatter_rawfit("`row'", "`covariance'", `linetype', ///
+                    st_numscalar("`center'"), st_numscalar("`scale'"), "`terms'")
+                ereturn repost b=`row' V=`covariance', rename buildfvinfo
+                di as text "Estimated in centered, scaled `xvar'. Reported in raw powers."
+                `cmd'
+                matrix `row' = e(b)
             }
-            matrix `coefs' = nullmat(`coefs') \ e(b)
+            * A group's indicators can differ from the preceding group's
+            * in both count and level. Pad absent columns with missing.
+            mata: _cbinscatter_addfit("`coefs'", "`row'")
         }
     }
-    * Name the x terms x, x^2 and x^3 rather than their temporary variables
     local names : colfullnames `coefs'
-    if "`rx'" != "`xvar'" local names : subinstr local names "`rx'" "`xvar'", all
-    if `linetype' >= 2 local names : subinstr local names "`quadratic'" "`xvar'^2", all
-    if `linetype' == 3 local names : subinstr local names "`cubic'" "`xvar'^3", all
+    * Keep factor notation when appending ^2 or ^3 would exceed the
+    * length limit for a single Stata name.
+    if ustrlen("`xvar'") <= 30 {
+        forvalues power = `linetype'(-1)2 {
+            local term : word `=`linetype'-`power'+1' of `terms'
+            local names : subinstr local names "`term'" "`xvar'^`power'", all word
+        }
+    }
+    foreach code of local codes {
+        local names : subinstr local names ".`code'" ".`id_`code''", all
+    }
     matrix colnames `coefs' = `names'
     matrix __cbinscatter_reportreg_b = `coefs'
+end
+
+version 14.1
+mata:
+/* T maps coefficients in z=(x-center)/scale to coefficients in x.
+   Only the p powers and the constant change. Apply the same map to the
+   cross-covariances with all controls, without a full matrix product. */
+void _cbinscatter_rawfit(string scalar row, string scalar covariance,
+    real scalar p, real scalar center, real scalar scale, string scalar terms)
+{
+    real matrix T, V
+    real rowvector b, ix
+    real scalar j, k
+    string matrix stripe
+    b = st_matrix("e(b)")
+    V = st_matrix("e(V)")
+    stripe = st_matrixcolstripe("e(b)")
+    stripe[1..p,2] = tokens(terms)'
+    ix = (1..p, cols(b))
+    T = I(p+1)
+    /* For k up to three every interior binomial coefficient equals k. */
+    for (k=1; k<=p; k++)
+        for (j=0; j<=k; j++)
+            T[p+1-k,p+1-j] = (j==0 | j==k ? 1 : k) * (-center/scale)^(k-j) / scale^j
+    b[ix] = b[ix]*T
+    V[.,ix] = V[.,ix]*T
+    V[ix,.] = T'*V[ix,.]
+    st_matrix(row,b)
+    st_matrixcolstripe(row,stripe)
+    st_matrix(covariance,makesymmetric(V))
+    st_matrixcolstripe(covariance,stripe)
+    st_matrixrowstripe(covariance,stripe)
+}
+
+/* A level can be the base in one group and estimated in another.
+   Stata accepts only one base, and colnumb() ignores omission flags.
+   Store a single column per level, zero for the base.
+   Strip any "bn" Stata inserted when saving the preceding stripe. */
+string matrix _cbinscatter_fitnames(string scalar m)
+{
+    string matrix names
+    real scalar j
+    names = st_matrixcolstripe(m)
+    for (j=1; j<=rows(names); j++) {
+        names[j,2] = regexr(names[j,2], "[bo]n?\.", ".")
+        if (substr(names[j,2],1,1)==".")
+            names[j,2] = substr(names[j,2],2,.)
+    }
+    return(names)
+}
+
+void _cbinscatter_addfit(string scalar dest, string scalar row)
+{
+    real matrix prior, values, fresh
+    string matrix names, incoming
+    real rowvector match
+    real scalar j
+    prior = st_matrix(dest)
+    incoming = _cbinscatter_fitnames(row)
+    values = st_matrix(row)
+    if (!rows(prior)) names = incoming
+    else {
+        names = _cbinscatter_fitnames(dest)
+        if (names != incoming) {
+            fresh = values
+            values = J(1,cols(prior),.)
+            for (j=1; j<=rows(incoming); j++) {
+                match = selectindex(names[.,2]:==incoming[j,2])'
+                if (!cols(match)) {
+                    names = names \ incoming[j,.]
+                    prior = prior,J(rows(prior),1,.)
+                    values = values,.
+                    match = cols(values)
+                }
+                values[match[1]] = fresh[j]
+            }
+        }
+        values = prior \ values
+    }
+    st_matrix(dest,values)
+    st_matrixcolstripe(dest,names)
+}
 end
 
 * Return binscatter's replace (s(replace), which lets savedata() and
@@ -1297,7 +1463,7 @@ program define _cbinscatter_savebins
     args savedata replace
     quietly {
         clear
-        svmat __cbinscatter_bins, names(col)
+        svmat double __cbinscatter_bins, names(col)
         rename c1 by_group
         rename c2 bin_id
         rename c3 x_mean
@@ -1346,17 +1512,33 @@ program define _cbinscatter_savecsv
     if "`by'" != "" & "`discrete'`xq'" == "" local nq = `nquantiles'
     local nq = max(`nq', rowsof(`pts1'))
 
+    * Share each column name between the CSV and its replay script.
+    * Switch the whole layout to short names when any suffix would overflow.
+    local short 0
+    if "`by'" != "" {
+        foreach v in `x_var' `y_vars' {
+            if ustrlen("`v'_by`bynum'") > 32 local short 1
+        }
+    }
+    local j 0
+    foreach v in `x_var' `y_vars' {
+        forvalues g=1/`bynum' {
+            local col`j'_`g' `v'
+            if "`by'" != "" local col`j'_`g' `v'_by`g'
+            if `short' local col`j'_`g' bin`j'_by`g'
+        }
+        local ++j
+    }
     * The CSV, as binscatter writes it
     tempname fh
     file open `fh' using `"`file'.csv"', write text `replace'
     forvalues row = 0/`nq' {
         forvalues counter_by = 1/`bynum' {
             if `row' == 0 {
-                if "`by'" != "" local bynlabel _by`counter_by'
-                file write `fh' "`x_var'`bynlabel',"
+                file write `fh' "`col0_`counter_by'',"
             }
             else {
-                if `row' <= `=rowsof(`pts1')' file write `fh' (`pts1'[`row', `counter_by'*2-1]) ","
+                if `row' <= `=rowsof(`pts1')' file write `fh' (strtrim(strofreal(`pts1'[`row', `counter_by'*2-1], "%24.17g"))) ","
                 else file write `fh' ".,"
             }
         }
@@ -1365,11 +1547,10 @@ program define _cbinscatter_savecsv
             local ++counter_depvar
             forvalues counter_by = 1/`bynum' {
                 if `row' == 0 {
-                    if "`by'" != "" local bynlabel _by`counter_by'
-                    file write `fh' "`depvar'`bynlabel'"
+                    file write `fh' "`col`counter_depvar'_`counter_by''"
                 }
                 else {
-                    if `row' <= `=rowsof(`pts`counter_depvar'')' file write `fh' (`pts`counter_depvar''[`row', `counter_by'*2])
+                    if `row' <= `=rowsof(`pts`counter_depvar'')' file write `fh' (strtrim(strofreal(`pts`counter_depvar''[`row', `counter_by'*2], "%24.17g")))
                     else file write `fh' "."
                 }
                 if !(`counter_depvar' == `ynum' & `counter_by' == `bynum') file write `fh' ","
@@ -1415,8 +1596,7 @@ program define _cbinscatter_savecsv
             local yval = `pts`counter_depvar''[1, `yind']
             if missing(`xval', `yval') continue
             local ++counter_series
-            if ("`by'" == "") local savedata_scatters `savedata_scatters' (scatter `depvar' `x_var'
-            else local savedata_scatters `savedata_scatters' (scatter `depvar'_by`counter_by' `x_var'_by`counter_by'
+            local savedata_scatters `savedata_scatters' (scatter `col`counter_depvar'_`counter_by'' `col0_`counter_by''
             local scatter_options `connect_opt' mcolor(`: word `c' of `mcolors'') lcolor(`: word `c' of `lcolors'') `symbol_prefix'`: word `c' of `msymbols''`symbol_suffix'
             local savedata_scatters `savedata_scatters', `scatter_options')
             if "`by'" == "" {
@@ -1473,11 +1653,13 @@ program define _cbinscatter_savecsv
 
     * The do-file, as binscatter writes it
     file open `fh' using `"`file'.do"', write text `replace'
-    file write `fh' `"insheet using `file'.csv"' _n _n
+    file write `fh' `"import delimited using "`macval(file)'.csv", varnames(1) case(preserve) asdouble"' _n _n
     if "`by'" != "" {
+        local j -1
         foreach var in `x_var' `y_vars' {
+            local ++j
             forvalues counter_by = 1/`bynum' {
-                file write `fh' `"label variable `var'_by`counter_by' "`var'; `by'==`byvalname`counter_by''""' _n
+                file write `fh' `"label variable `col`j'_`counter_by'' "`var'; `by'==`byvalname`counter_by''""' _n
             }
         }
         file write `fh' _n
@@ -1558,6 +1740,20 @@ program define _cbinscatter_multi, eclass
     }
     if "`method'" != "" local method method(`method')
 
+    * marksample itself evaluates weights. Freeze an expression before
+    * marking, and pass its variable to every outcome and report regression.
+    if "`weight'" != "" {
+        local wsource = strtrim(substr(`"`macval(exp)'"',2,.))
+        capture confirm numeric variable `macval(wsource)', exact
+        if _rc | `: word count `macval(wsource)'' != 1 {
+            tempvar selected frozen
+            mark `selected' `macval(if)' `in'
+            quietly generate double `frozen' `macval(exp)' if `selected'
+            local exp = "=`frozen'"
+            local if if `selected'
+            local in
+        }
+    }
     * The common sample: the qualifiers, every y and x, and what each run
     * marks out itself (controls, absorbed and by variables, weights)
     marksample touse
@@ -1571,9 +1767,7 @@ program define _cbinscatter_multi, eclass
     local wgt
     if "`weight'" != "" {
         local wgt [`weight'`exp']
-        tempvar wcheck
-        quietly generate double `wcheck' = `=substr(`"`exp'"', 2, .)' if `touse'
-        markout `touse' `wcheck'
+        * marksample has already excluded invalid weights.
     }
     quietly count if `touse'
     if r(N) == 0 {
@@ -1834,7 +2028,7 @@ program define _cbinscatter_multi, eclass
             preserve
             quietly {
                 clear
-                svmat `allbins'
+                svmat double `allbins'
                 rename (`allbins'1 `allbins'2 `allbins'3 `allbins'4 `allbins'5 `allbins'6) ///
                     (y_index by_group bin_id x_mean y_mean n_obs)
                 drop if missing(bin_id)
@@ -2256,7 +2450,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -2314,12 +2508,90 @@ program define _ctools_load
     capture confirm number 0
 end
 
+* Protect caller scalars and matrices while the fixed-name plugin interface runs.
+* The saved objects live only until the
+* matching restore, including across nested invocations of the same command.
+program define _ctools_protect
+    version 14.1
+    args command holder
+    if "`command'" == "restore" {
+        if "`holder'" == "" exit
+        mata: _ctools_putback(`holder')
+        mata: mata drop `holder'
+        exit
+    }
+    local scalars
+    local matrices
+    foreach prefix in _`command'_ __`command'_ {
+        local ss : all scalars "`prefix'*"
+        local mm : all matrices "`prefix'*"
+        local scalars `scalars' `ss'
+        local matrices `matrices' `mm'
+    }
+    if "`scalars'`matrices'" == "" {
+        c_local __ct_saved
+        exit
+    }
+    * Only allocate storage on collisions. Reserve a distinct Mata name even
+    * when a nested command has the same Stata temporary name.
+    local i 0
+    local busy 1
+    while `busy' {
+        local ++i
+        local holder _ctools_backup_`i'
+        mata: st_local("busy", strofreal(findexternal(st_local("holder")) != NULL))
+    }
+    mata: `holder' = _ctools_getbackup(tokens(st_local("scalars")), tokens(st_local("matrices")))
+    c_local __ct_saved `holder'
+end
+
+capture mata: mata drop _ctools_getbackup()
+capture mata: mata drop _ctools_putback()
+mata:
+transmorphic scalar _ctools_getbackup(string rowvector ss, string rowvector mm)
+{
+    transmorphic scalar saved
+    real scalar i
+    saved = asarray_create()
+    asarray(saved, "scalars", ss)
+    asarray(saved, "matrices", mm)
+    for (i=1; i<=cols(ss); i++) {
+        if (length(st_numscalar(ss[i]))) asarray(saved, "s"+ss[i], st_numscalar(ss[i]))
+        else asarray(saved, "s"+ss[i], st_strscalar(ss[i]))
+    }
+    for (i=1; i<=cols(mm); i++) {
+        asarray(saved, "m"+mm[i], st_matrix(mm[i]))
+        asarray(saved, "r"+mm[i], st_matrixrowstripe(mm[i]))
+        asarray(saved, "c"+mm[i], st_matrixcolstripe(mm[i]))
+    }
+    return(saved)
+}
+void _ctools_putback(transmorphic scalar saved)
+{
+    string rowvector ss, mm
+    real scalar i
+    transmorphic matrix value
+    ss = asarray(saved, "scalars")
+    mm = asarray(saved, "matrices")
+    for (i=1; i<=cols(ss); i++) {
+        value = asarray(saved, "s"+ss[i])
+        if (eltype(value) == "real") st_numscalar(ss[i], value)
+        else st_strscalar(ss[i], value)
+    }
+    for (i=1; i<=cols(mm); i++) {
+        st_matrix(mm[i], asarray(saved, "m"+mm[i]))
+        st_matrixrowstripe(mm[i], asarray(saved, "r"+mm[i]))
+        st_matrixcolstripe(mm[i], asarray(saved, "c"+mm[i]))
+    }
+}
+end
+
 * _ctools_strw — set string width metadata for ctools flat buffer optimization
 * 
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -2329,23 +2601,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 

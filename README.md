@@ -9,7 +9,7 @@
 ```
 
 [![Build](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml/badge.svg)](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-1.7.0-blue)
+![Version](https://img.shields.io/badge/version-1.7.1-blue)
 
 **Please report problems and suggestions on [Issues](https://github.com/mdroste/stata-ctools/issues).**
 
@@ -47,8 +47,9 @@ Restart Stata after installation. See [installation and upgrades](docs/INSTALLAT
 
 ## Commands
 
-The table lists the original commands and alternatives marked †.
-See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
+Short names in parentheses run the same command. A dagger (†) marks an alternative.
+See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions and
+[timings by command and dataset size](docs/benchmarks/readme_profile/results.md) for speedups.
 
 | ctools | Replaces | What it does |
 | :--- | :--- | :--- |
@@ -63,10 +64,10 @@ See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
 | [`ccollapse`](docs/commands/ccollapse.md) | `collapse`<br>[`gcollapse`](https://github.com/mcaceresb/stata-gtools)† | Dataset of summary statistics |
 | [`cstatsby`](docs/commands/cstatsby.md) | `statsby` | Collect a command's results for each group |
 | [`cegen`](docs/commands/cegen.md) | `egen`<br>[`gegen`](https://github.com/mcaceresb/stata-gtools)† | Extensions to `generate` |
-| [`cgenerate`](docs/commands/cgenerate.md) | `generate` | Create a variable from an expression (`cgen`) |
+| [`cgenerate`](docs/commands/cgenerate.md) (`cgen`) | `generate` | Create a variable from an expression |
 | [`creplace`](docs/commands/creplace.md) | `replace` | Replace values of a variable |
 | [`crangestat`](docs/commands/crangestat.md) | [`rangestat`](https://ideas.repec.org/c/boc/bocode/s458161.html) | Statistics over ranges of observations |
-| [`csummarize`](docs/commands/csummarize.md) | `summarize` | Summary statistics (`csu`) |
+| [`csummarize`](docs/commands/csummarize.md) (`csu`, `csum`, `csumm`) | `summarize` | Summary statistics, including `detail` |
 | [`cdistinct`](docs/commands/cdistinct.md) | [`distinct`](https://doi.org/10.1177/1536867X231212454)<br>[`gdistinct`](https://github.com/mcaceresb/stata-gtools)† | Report distinct values |
 | [`cencode`](docs/commands/cencode.md) | `encode` | String to labeled numeric |
 | [`cdecode`](docs/commands/cdecode.md) | `decode` | Labeled numeric to string |
@@ -80,7 +81,7 @@ See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
 | [`cineq`](docs/commands/cineq.md) | [`ineqdeco`](https://ideas.repec.org/c/boc/bocode/s366002.html)<br>[`ineqdec0`](https://ideas.repec.org/c/boc/bocode/s366007.html) | Inequality measures, shares, Lorenz ordinates, decompositions |
 | [`cbinscatter`](docs/commands/cbinscatter.md) | [`binscatter`](https://github.com/michaelstepner/binscatter)<br>`binscatter2`†<br>[`binsreg`](https://github.com/nppackages/binsreg) | Binned scatter plots |
 | [`cqreg`](docs/commands/cqreg.md) | `qreg` | Quantile regression |
-| [`cregress`](docs/commands/cregress.md) | `regress`<br>`areg` | Linear regression (`creg`) |
+| [`cregress`](docs/commands/cregress.md) (`creg`) | `regress`<br>`areg` | Linear regression with optional absorbed fixed effects |
 | [`clogistic`](docs/commands/clogistic.md) | `logit` | Logistic regression |
 | [`cprobit`](docs/commands/cprobit.md) | `probit` | Probit regression |
 | [`creghdfe`](docs/commands/creghdfe.md) | [`reghdfe`](https://github.com/sergiocorreia/reghdfe)<br>`fereg`†<br>[`xhdfe`](https://github.com/reisportela/xhdfe-xfe)† | OLS with multi-way fixed effects |
@@ -97,9 +98,14 @@ See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
 
 ## Speed Improvements
 
-<p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
+<p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup ranges for ctools commands relative to each benchmark comparison" width="760"></p>
 
-<sub>These represent speedups on a handful of synthetic benchmarks for each command. Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
+Each bar spans the smallest and largest ratios of reference time to ctools time across the
+synthetic workloads. Labels round the endpoints outward. Below 1× the reference command
+was faster. The `csql` comparison counts
+nonmissing values by firm using SQL and Stata’s `collapse (count)`.
+See the [full speedup table](docs/benchmarks/readme_profile/results.md) and
+[benchmark methods](docs/performance/README.md).
 
 
 ## Documentation

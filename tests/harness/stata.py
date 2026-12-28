@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -68,10 +69,56 @@ def stata_command(driver):
     return ["/bin/zsh", "-lic", "stata -q -b do " + shlex.quote(driver)]
 
 
+class CaseFailure(ValueError):
+    """The driver finished with its documented case-failure code."""
+
+
 def validate_completion(text, nonce):
-    matches = re.findall(r"^CTOOLS_LAUNCH=" + re.escape(nonce) + r" RC=(\d+)$", text, re.M)
-    if matches != ["0"]:
-        raise ValueError("Stata failed or did not finish this driver: " + repr(matches))
+    markers = [line for line in text.splitlines() if line.startswith("CTOOLS_LAUNCH=")]
+    if markers == [f"CTOOLS_LAUNCH={nonce} RC=9"]:
+        raise CaseFailure("Stata reported failed checks")
+    if markers != [f"CTOOLS_LAUNCH={nonce} RC=0"]:
+        raise ValueError(f"Stata failed or did not finish this driver: {markers}")
+
+
+def candidate_path():
+    """Resolve before a fixture changes cwd. The override can contain just the plugin."""
+    from scripts.stage_package import native_platform
+
+    folder = (ROOT / (os.getenv("CTOOLS_TEST_PLUGIN_DIR") or "build")).resolve()
+    plugin = folder / f"ctools_{native_platform()}.plugin"
+    if not plugin.is_file():
+        raise ValueError(f"Missing candidate plugin: {plugin}")
+    return plugin
+
+
+def setup_paths():
+    plugin = candidate_path()
+    lines = [f"adopath ++ {quote(ROOT / 'src/ado')}", f"adopath ++ {quote(ROOT / 'build')}"]
+    if plugin.parent != ROOT / "build":
+        lines.append(f"adopath ++ {quote(plugin.parent)}")
+    lines += [
+        "quietly mata: mata mlib index",
+        f"findfile {plugin.name}",
+        f"""assert subinstr(`"`r(fn)'"', char(92), "/", .) == {quote(plugin.as_posix())}""",
+    ]
+    revision = os.environ.get("CTOOLS_EXPECTED_REVISION", "")
+    expected_platform = os.environ.get("CTOOLS_EXPECTED_PLATFORM", "")
+    if expected_platform:
+        from scripts.stage_package import native_platform
+
+        if native_platform() != expected_platform or not os.environ.get("CTOOLS_STATA_EXECUTABLE"):
+            raise ValueError(
+                "Licensed runner platform/executable does not match the candidate artifact"
+            )
+    if revision:
+        if not re.fullmatch("[0-9a-f]{40}", revision):
+            raise ValueError("Expected revision must be a full commit SHA")
+        lines += [
+            "ctools, version",
+            f'assert "`r(plugin_revision)\'" == "{revision}"',
+        ]
+    return lines
 
 
 def quote(value):
@@ -82,7 +129,7 @@ def quote(value):
     return '`"' + value + "\"'"
 
 
-def launch_driver(driver, log, *, rc_local="rc", cwd=ROOT):
+def launch_driver(driver, log, *, rc_local="rc", cwd=ROOT, settings_home=None):
     source = Path(driver).read_text()
     if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", rc_local):
         raise ValueError("invalid return-code local")
@@ -101,7 +148,25 @@ def launch_driver(driver, log, *, rc_local="rc", cwd=ROOT):
         # Stata opens driver.log before reading the do-file. Start in scratch
         # space, then restore the requested working directory for suite paths.
         executable.write_text(f"cd {quote(Path(cwd).resolve())}\n" + source)
-        subprocess.run(stata_command(executable), cwd=tmp, check=True)
+        cmd = stata_command(executable)
+        env = os.environ.copy()
+        if env.get("CTOOLS_TEST_PLUGIN_DIR"):
+            env["CTOOLS_TEST_PLUGIN_DIR"] = str(candidate_path().parent)
+        if env.get("CSQL_DUCKDB"):
+            env["CSQL_DUCKDB"] = str((ROOT / env["CSQL_DUCKDB"]).resolve())
+        if settings_home is not None:
+            # Keep the real login profile for the alias. Change HOME only after
+            # shell initialization, before Stata loads its first plugin.
+            home = str(settings_home.resolve())
+            overrides = dict(HOME=home, APPDATA=home, XDG_CONFIG_HOME=home,
+                             CTOOLS_TEST_SETTINGS_HOME=home, CTOOLS_NUM_THREADS="")
+            if cmd[:2] == ["/bin/zsh", "-lic"]:
+                cmd[-1] = "export " + " ".join(
+                    f"{key}={shlex.quote(value)}" for key, value in overrides.items()
+                ) + "; " + cmd[-1]
+            else:
+                env.update(overrides)
+        subprocess.run(cmd, cwd=tmp, check=True, env=env)
     text = log.read_text(errors="replace") if log.exists() else ""
     try:
         validate_completion(text, nonce)
@@ -254,29 +319,9 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
         f"log using {quote(log)}, text replace",
         "local rc = 0",
     ]
-    revision = os.environ.get("CTOOLS_EXPECTED_REVISION", "")
-    expected_platform = os.environ.get("CTOOLS_EXPECTED_PLATFORM", "")
-    if expected_platform:
-        from scripts.stage_package import native_platform
-
-        if native_platform() != expected_platform or not os.environ.get("CTOOLS_STATA_EXECUTABLE"):
-            raise ValueError(
-                "Licensed runner platform/executable does not match the candidate artifact"
-            )
-    if revision:
-        if not re.fullmatch("[0-9a-f]{40}", revision):
-            raise ValueError("Expected revision must be a full commit SHA")
-        lines += [
-            "adopath ++ build",
-            "ctools, version",
-            f'assert "`r(plugin_revision)\'" == "{revision}"',
-        ]
+    lines += setup_paths()
     # Every case starts from this search path and working directory, and they
     # are put back after it, so one case cannot change what the next one runs.
-    lines += ['adopath ++ "src/ado"', 'adopath ++ "build"']
-    candidate = os.environ.get("CTOOLS_TEST_PLUGIN_DIR", "")
-    if candidate:
-        lines += [f"adopath ++ {quote(candidate)}"]
     lines += [
         "local __plus : sysdir PLUS",
         "local __personal : sysdir PERSONAL",
@@ -325,11 +370,33 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
         driver = Path(temporary) / "run.do"
         driver.write_text("\n".join(lines) + "\n")
         try:
-            text = launch_driver(driver, log, cwd=cwd)
+            if names == ["commands/ctools/threads"]:
+                home = Path(temporary) / "settings home"
+                home.mkdir()
+                # Read in the test session what a separate process saved.
+                seed = Path(temporary) / "save.do"
+                seed_log = out.resolve() / "save_threads.log"
+                seed.write_text("\n".join([
+                    "clear all", "set linesize 255", "capture log close _all",
+                    f"log using {quote(seed_log)}, text replace", *setup_paths(),
+                    "quietly ctools, environment_check",
+                    f"""assert strpos(subinstr(`"`r(threads_file)'"', char(92), "/", .), {quote(home.resolve().as_posix() + "/")}) == 1""",
+                    "capture noisily ctools, threads(4) permanently",
+                    "local rc = _rc", "log close", "exit, clear", "",
+                ]))
+                launch_driver(seed, seed_log, cwd=cwd, settings_home=home)
+                text = launch_driver(driver, log, cwd=cwd, settings_home=home)
+            else:
+                text = launch_driver(driver, log, cwd=cwd)
         except (ValueError, subprocess.CalledProcessError) as error:
             if check:
                 raise
             text = log.read_text(errors="replace") if log.exists() else str(error)
+            problems = case_problems(text, expected)
+            if isinstance(error, CaseFailure) and any(problems.values()):
+                return problems
+            return {name: f"Stata launch failed: {error}\n{detail or ''}"
+                    for name, detail in problems.items()}
     if not check:
         return case_problems(text, expected)
     results = validate_results(text, expected)
@@ -358,7 +425,7 @@ def run_fixture(name, out, *, check=True):
     with io_workspace() as workspace:
         folder = workspace / "temp" / {"io_formats": "io_allformats"}.get(kind, kind)
         folder.mkdir(parents=True, exist_ok=True)
-        plugin = os.environ.get("CTOOLS_TEST_PLUGIN_DIR", "")
+        plugin = str(candidate_path().parent) if os.getenv("CTOOLS_TEST_PLUGIN_DIR") else ""
         if kind == "io_parity":
             fixtures.parity_fixtures(folder)
             args = [plugin]
@@ -400,6 +467,12 @@ def run_fixture(name, out, *, check=True):
         return result
 
 
+def log_directory(root):
+    """Keep logs separate even when parallel pytest sessions start in the same second."""
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=time.strftime("stata-%Y%m%d-%H%M%S-"), dir=root))
+
+
 def run_session(names, out):
     """Run the selected cases and return {name: None or what went wrong}.
 
@@ -415,7 +488,12 @@ def run_session(names, out):
         [sys.executable, "scripts/fetch_test_data.py", "--check-only"], cwd=ROOT, check=True
     )
     # strl_transfer takes its transport fixture as an argument, so it runs alone
-    shared = [n for n in names if available[n][1] and n not in FIXTURE_CASES and n != "shared/strl_transfer"]
+    isolated = {"shared/strl_transfer", "commands/ctools/threads", "commands/cfuzzyjoin/options",
+                "shared/io/frame_native", "shared/io/frame_ccollapse", "shared/io/frame_cgeonear"}
+    # The forced-kernel tests assume the normal generator of a fresh
+    # session. A versioned set seed in another case can change it.
+    isolated.update(n for n in names if n.startswith("commands/cgenerate/"))
+    shared = [n for n in names if available[n][1] and n not in FIXTURE_CASES and n not in isolated]
     groups = ([shared] if shared else []) + [[n] for n in names if n not in shared]
     problems = {}
     for group in groups:
@@ -425,6 +503,18 @@ def run_session(names, out):
                 problems.update(run_fixture(first, out, check=False))
                 continue
             fixture_args = {}
+            if first.startswith("shared/io/frame_"):
+                from tests.harness.io_encoding_fixtures import make
+
+                fixture_args = {first: [make(out / first.split("/")[-1])]}
+            if first == "commands/cfuzzyjoin/options":
+                children = out.resolve() / "empty inputs"
+                children.mkdir(exist_ok=True)
+                for mode in ("group", "columns", "match_master", "match_using", "link_master", "link_using"):
+                    result = children / (mode + ".txt")
+                    result.unlink(missing_ok=True)
+                    run_do(available[first][0], children / (mode + ".log"), ("child", mode, result))
+                fixture_args = {first: [children]}
             if first == "shared/strl_transfer":
                 from benchmarks.bench import transport_fixture
 

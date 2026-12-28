@@ -6,8 +6,8 @@
 
 /*
     Write the results in observation order. inv_perm[i] is the sorted
-    position of loaded row i, and obs_map is increasing, so each worker
-    writes a contiguous range of observations, every statistic of a tile of
+    position of loaded row i (NULL for identity). Each worker writes a
+    contiguous range of observations in obs_map order, every statistic of a tile of
     rows before the next tile: Stata's records are written in order, each
     one fetched once for all statistics, while the reads from the result
     arrays (C memory) follow the sort. Writing in sorted order instead
@@ -49,10 +49,11 @@ static int crangestat_store_results(const stat_spec *specs, double *const *resul
                 const double *data = result_data[s];
                 for (size_t i = tile; i < tile_end; i++) {
                     #if defined(__GNUC__) || defined(__clang__)
-                    if (i + 16 < tile_end) __builtin_prefetch(data + inv_perm[i + 16], 0, 0);
+                    if (inv_perm && i + 16 < tile_end) __builtin_prefetch(data + inv_perm[i + 16], 0, 0);
                     #endif
+                    size_t pos = inv_perm ? inv_perm[i] : i;
                     ST_retcode rc = SF_vstore(result_idx, (ST_int)obs_map[i],
-                                              crangestat_stata_value(type, data[inv_perm[i]]));
+                                              crangestat_stata_value(type, data[pos]));
                     if (rc) {
                         store_rc = rc;
                         #ifdef _OPENMP
@@ -119,7 +120,6 @@ ST_retcode crangestat_main(const char *args)
     stat_spec *specs = NULL;
     group_info *groups = NULL;
     size_t *inv_perm = NULL;
-    perm_idx_t *fwd_perm = NULL;
     ctools_filtered_data filtered;
     perm_idx_t *obs_map = NULL;
     int num_threads = 1;
@@ -433,12 +433,13 @@ ST_retcode crangestat_main(const char *args)
         load_indices[idx++] = source_indices[v];
     }
 
-    /* Load data using filtered loading (handles if/in at load time) */
+    /* The wrapper masks excluded rows through the interval key and passes
+     * skipif on its unqualified calls. Other callers retain SPI selection. */
     ctools_filtered_data_init(&filtered);
-
-    stata_retcode rc = ctools_data_load(&filtered, load_indices, nvars_to_load, 0, 0, 0);
+    int load_flags = ctools_parse_bool_option(args, "skipif") ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_CHECK_IF;
+    stata_retcode rc = ctools_data_load(&filtered, load_indices, nvars_to_load, 0, 0, load_flags);
     if (rc != STATA_OK) {
-            ctools_filtered_data_free(&filtered);
+        ctools_filtered_data_free(&filtered);
         free(load_indices);
         free(source_indices);
         free(result_indices);
@@ -465,7 +466,7 @@ ST_retcode crangestat_main(const char *args)
 
     /* rangestat's r(2000): no observation of the sample has a key (the ado
      * file gives the rows outside if/in a missing key) */
-    {
+    if (filtered.data.vars[nby].missing_state != CTOOLS_MISSING_NONE) {
         const double *keys = filtered.data.vars[nby].data.dbl;
         size_t keyed = 0;
         #ifdef _OPENMP
@@ -524,12 +525,8 @@ ST_retcode crangestat_main(const char *args)
      * sort would leave them where they are. Otherwise counting sort (with
      * LSD radix fallback for large ranges). */
     int presorted = crangestat_rows_presorted(&filtered.data, nsort);
-    if (presorted) {
-        for (size_t i = 0; i < nobs; i++) filtered.data.sort_order[i] = (perm_idx_t)i;
-        rc = STATA_OK;
-    } else {
+    if (!presorted)
         rc = ctools_sort_dispatch(&filtered.data, sort_vars, nsort, SORT_ALG_COUNTING);
-    }
     if (rc != STATA_OK) {
         free(sort_vars);
         ctools_filtered_data_free(&filtered);
@@ -542,29 +539,23 @@ ST_retcode crangestat_main(const char *args)
         return ctools_stata_rc(rc);
     }
 
-    /*
-     * Compute inverse permutation before applying.
-     * sort_order[sorted_idx] = original_idx
-     * inv_perm[original_idx] = sorted_idx
-     *
-     * This lets us map results (in sorted order) back to original observation order.
-     */
-    inv_perm = (size_t *)malloc(nobs * sizeof(size_t));
-    if (!inv_perm) {
-        free(sort_vars);
-        ctools_filtered_data_free(&filtered);
-        free(load_indices);
-        free(source_indices);
-        free(result_indices);
-        free(specs);
-        if (by_indices) free(by_indices);
-        ctools_error_alloc(CRANGESTAT_MODULE);
-        return 920;
-    }
+    /* The loader has already initialized the forward order (also used
+     * by excludeby). For ordered input the store can read directly. */
+    if (!presorted) {
+        inv_perm = (size_t *)malloc(nobs * sizeof(size_t));
+        if (!inv_perm) {
+            free(sort_vars);
+            ctools_filtered_data_free(&filtered);
+            free(load_indices);
+            free(source_indices);
+            free(result_indices);
+            free(specs);
+            if (by_indices) free(by_indices);
+            ctools_error_alloc(CRANGESTAT_MODULE);
+            return 920;
+        }
 
-    /* Compute inverse: inv_perm[original_idx] = sorted_idx (a permutation:
-     * the writes are distinct) */
-    {
+        /* Each original row occurs once, so these writes are disjoint. */
         const perm_idx_t *order = filtered.data.sort_order;
         #ifdef _OPENMP
         #pragma omp parallel for schedule(static) if (nobs >= 2 * MIN_OBS_PER_THREAD)
@@ -574,13 +565,9 @@ ST_retcode crangestat_main(const char *args)
         }
     }
 
-    /* The store reads the results through inv_perm, in observation order
-     * (crangestat_store_results) */
-
     /* Apply permutation to sort data in place */
     rc = presorted ? STATA_OK : ctools_apply_permutation(&filtered.data);
     if (rc != STATA_OK) {
-        free(fwd_perm);
         free(inv_perm);
         free(sort_vars);
         ctools_filtered_data_free(&filtered);
@@ -609,7 +596,6 @@ ST_retcode crangestat_main(const char *args)
     /* Set up source_data pointers (don't allocate, just point into stata_data) */
     source_data = (double **)malloc(nsource * sizeof(double *));
     if (!source_data) {
-        free(fwd_perm);
         free(inv_perm);
         ctools_filtered_data_free(&filtered);
         free(load_indices);
@@ -628,7 +614,6 @@ ST_retcode crangestat_main(const char *args)
     result_data = (double **)malloc(nstats * sizeof(double *));
     if (!result_data) {
         free(source_data);
-        free(fwd_perm);
         free(inv_perm);
         ctools_filtered_data_free(&filtered);
         free(load_indices);
@@ -646,7 +631,6 @@ ST_retcode crangestat_main(const char *args)
             for (size_t j = 0; j < s; j++) free(result_data[j]);
             free(result_data);
             free(source_data);
-            free(fwd_perm);
             free(inv_perm);
             ctools_filtered_data_free(&filtered);
             free(load_indices);
@@ -674,7 +658,6 @@ ST_retcode crangestat_main(const char *args)
         free(groups);
         free(group_starts);
         free(group_keys);
-        free(fwd_perm);
         free(inv_perm);
         for (size_t s = 0; s < nstats; s++) free(result_data[s]);
         free(result_data);
@@ -742,6 +725,13 @@ ST_retcode crangestat_main(const char *args)
                                      ((max_group_size < CRANGESTAT_PARALLEL_THRESHOLD ||
                                        max_group_size * 4 * (size_t)(num_threads > 0 ? num_threads : 1) <= nobs) &&
                                       nsource <= 16)));
+    /* A doubly unbounded fixed interval selects the same valid rows for
+     * every key in the group. Exclusions and weights have separate rules. */
+    const int whole_window = config.low_is_missing && config.high_is_missing &&
+                             !config.exclude_self && !config.var_bounds && !general && !multi;
+    /* A single run needs one workspace even for a very large group.
+     * Different groups can still use separate workspaces concurrently. */
+    if (whole_window && !use_cross_group_parallel) num_threads = 1;
     int needs_work = 0;
     for (size_t s = 0; s < nstats && !general; s++)
         needs_work |= crangestat_stat_needs_work_array(specs[s].type);
@@ -753,7 +743,6 @@ ST_retcode crangestat_main(const char *args)
     work_arrays = (double **)calloc((size_t)num_threads, sizeof(double *));
     if (!work_arrays) {
         free(groups);
-        free(fwd_perm);
         free(inv_perm);
         for (size_t s = 0; s < nstats; s++) free(result_data[s]);
         free(result_data);
@@ -774,7 +763,6 @@ ST_retcode crangestat_main(const char *args)
             for (int j = 0; j < t; j++) free(work_arrays[j]);
             free(work_arrays);
             free(groups);
-            free(fwd_perm);
             free(inv_perm);
             for (size_t s = 0; s < nstats; s++) free(result_data[s]);
             free(result_data);
@@ -797,8 +785,6 @@ ST_retcode crangestat_main(const char *args)
      * across groups is more efficient than parallelizing within each group.
      * This avoids OpenMP region setup/teardown overhead per group.
      */
-
-
     int general_rc = 0;
     crangestat_multi_status multi_status = CRS_MULTI_OK;
     if (multi || general) {
@@ -971,11 +957,11 @@ ST_retcode crangestat_main(const char *args)
                 /* Missing keys sort to end — stop processing */
                 if (key_val >= SV_missval) break;
 
-                /* Without excludeself, equal keys have identical windows and
-                 * results, including order statistics and first/last values.
+                /* Unbounded intervals, or equal keys, give identical windows
+                 * and results, including order statistics and first/last.
                  * Reuse only within this group; missing keys stay untouched. */
                 if (!config.exclude_self && !config.var_bounds && i > g_start &&
-                    key_val == key_data[i - 1]) {
+                    (whole_window || key_val == key_data[i - 1])) {
                     for (size_t s = 0; s < nstats; s++)
                         result_data[s][i] = result_data[s][i - 1];
                     continue;
@@ -1200,50 +1186,28 @@ ST_retcode crangestat_main(const char *args)
             g_count = g_end - g_start;
             if (g_count == 0) continue;
 
-            /*
-             * OPTIMIZATION: When excludeself is false, observations with the same
-             * key value get the same window and same result. We process in "runs"
-             * of same-key observations, computing once per unique key.
-             *
-             * This can provide massive speedups when there are many duplicate keys.
-             * For example, panel data with 100K IDs and 20 time periods:
-             * - Without optimization: 2M window computations
-             * - With optimization: 20 window computations
-             *
-             * For small groups (< 1000 obs), skip run detection as overhead exceeds benefit.
-             */
+            /* Equal keys have equal windows. With two unbounded endpoints
+             * every valid key belongs to the same run, even in a small group. */
             if (!config.exclude_self && !config.var_bounds &&
-                g_count >= CRANGESTAT_RUN_OPT_THRESHOLD) {
-                /* First pass: identify run boundaries (starts of each unique key) */
-                size_t *run_starts = (size_t *)malloc((g_count + 1) * sizeof(size_t));
-                if (!run_starts) {
-                    /* Fall back to standard path on allocation failure */
-                    goto standard_obs_loop;
-                }
-
-                size_t num_runs = 0;
-                run_starts[num_runs++] = g_start;
-
-                for (size_t i = g_start + 1; i < g_end; i++) {
-                    double prev_key = key_data[i - 1];
-                    double curr_key = key_data[i];
-
-                    /* Check for run boundary (different key or missing) */
-                    int prev_miss = (prev_key >= SV_missval);
-                    int curr_miss = (curr_key >= SV_missval);
-
-                    if (prev_miss != curr_miss || (!prev_miss && prev_key != curr_key)) {
-                        run_starts[num_runs++] = i;
+                (whole_window || g_count >= CRANGESTAT_RUN_OPT_THRESHOLD)) {
+                size_t whole_span[2] = {g_start, g_end};
+                size_t *run_starts = whole_span;
+                size_t num_runs = 1;
+                if (!whole_window) {
+                    run_starts = (size_t *)malloc((g_count + 1) * sizeof(size_t));
+                    if (!run_starts) goto standard_obs_loop;
+                    run_starts[0] = g_start;
+                    for (size_t i = g_start + 1; i < g_end; i++) {
+                        if (key_data[i - 1] != key_data[i])
+                            run_starts[num_runs++] = i;
                     }
-                }
-                run_starts[num_runs] = g_end;  /* Sentinel */
+                    run_starts[num_runs] = g_end;
 
-                /* Mostly distinct keys benefit from the linear sliding scan,
-                 * rather than two binary searches and one scheduled task for
-                 * almost every row. No arithmetic or window definition changes. */
-                if (num_runs > g_count / 2) {
-                    free(run_starts);
-                    goto standard_obs_loop;
+                    /* Mostly distinct keys benefit from the linear sliding scan. */
+                    if (num_runs > g_count / 2) {
+                        free(run_starts);
+                        goto standard_obs_loop;
+                    }
                 }
 
                 /* Build O(1) structures for this group (reuse pre-allocated buffers) */
@@ -1265,7 +1229,7 @@ ST_retcode crangestat_main(const char *args)
 
                 /* Process runs in parallel */
                 #ifdef _OPENMP
-                #pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
+                #pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads) if (num_runs > 1)
                 #endif
                 for (size_t r = 0; r < num_runs; r++) {
                     #ifdef _OPENMP
@@ -1352,7 +1316,7 @@ ST_retcode crangestat_main(const char *args)
                     }
                 }
 
-                free(run_starts);
+                if (!whole_window) free(run_starts);
             } else {
 standard_obs_loop:;
                 /* Rebuild O(1) structures for this group (reuse pre-allocated buffers) */
@@ -1543,7 +1507,6 @@ standard_obs_loop:;
     free(work_arrays);
     free(groups);
     free(inv_perm);
-    if (fwd_perm) free(fwd_perm);
 
     /* Free result arrays (allocated separately from stata_data) */
     for (size_t s = 0; s < nstats; s++) free(result_data[s]);

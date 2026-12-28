@@ -161,60 +161,70 @@ static int unit_key_cmp(const void *a, const void *b)
 static ST_retcode build_frame(boot_model *m, const creghdfe_boot_source *src)
 {
     ST_int N = m->N;
-    unit_key *keys = malloc((size_t)N * sizeof(*keys));
     m->unit_of_row = malloc((size_t)N * sizeof(ST_int));
-    if (!keys || !m->unit_of_row)
-    {
-        free(keys);
+    if (!m->unit_of_row)
         return 920;
-    }
-    ST_int idx = 0;
-    for (ST_int row = 0; row < src->N_orig; row++)
+    ST_int U = N, S = 1;
+    if (N > 0 && src->unit_var <= 0 && src->strata_var <= 0)
     {
-        if (!src->mask[row])
-            continue;
-        double s = 0.0, c = 0.0;
-        ST_retcode rc = 0;
-        if (src->strata_var > 0)
-            rc = SF_vdata(src->strata_var, (ST_int)src->obs_map[row], &s);
-        if (!rc && src->unit_var > 0)
-            rc = SF_vdata(src->unit_var, (ST_int)src->obs_map[row], &c);
-        if (rc)
+        m->cluster_mode = 0;
+        m->stratum_start = NULL;
+        hdfe_boot_row_units(m->unit_of_row, N);
+    }
+    else
+    {
+        unit_key *keys = malloc((size_t)N * sizeof(*keys));
+        if (!keys)
+            return 920;
+        ST_int idx = 0;
+        for (ST_int row = 0; row < src->N_orig; row++)
+        {
+            if (!src->mask[row])
+                continue;
+            double s = 0.0, c = 0.0;
+            ST_retcode rc = 0;
+            if (src->strata_var > 0)
+                rc = SF_vdata(src->strata_var, (ST_int)src->obs_map[row], &s);
+            if (!rc && src->unit_var > 0)
+                rc = SF_vdata(src->unit_var, (ST_int)src->obs_map[row], &c);
+            if (rc)
+            {
+                free(keys);
+                return rc;
+            }
+            keys[idx].stratum = s;
+            keys[idx].cluster = src->unit_var > 0 ? c : 0.0;
+            keys[idx].row = idx;
+            idx++;
+        }
+        /* A cluster that spans strata is a separate unit in each stratum, as
+         * bsample numbers clusters within strata */
+        m->cluster_mode = src->unit_var > 0;
+        qsort(keys, (size_t)N, sizeof(*keys), unit_key_cmp);
+        U = S = 0;
+        for (ST_int i = 0; i < N; i++)
+        {
+            int new_stratum = i == 0 || keys[i].stratum != keys[i - 1].stratum;
+            int new_unit = !m->cluster_mode || new_stratum || keys[i].cluster != keys[i - 1].cluster;
+            S += new_stratum;
+            U += new_unit;
+            m->unit_of_row[keys[i].row] = U - 1;
+        }
+        m->stratum_start = malloc((size_t)(S + 1) * sizeof(ST_int));
+        if (!m->stratum_start)
         {
             free(keys);
-            return rc;
+            return 920;
         }
-        keys[idx].stratum = s;
-        keys[idx].cluster = src->unit_var > 0 ? c : 0.0;
-        keys[idx].row = idx;
-        idx++;
-    }
-    /* A cluster that spans strata is a separate unit in each stratum, as
-     * bsample numbers clusters within strata */
-    m->cluster_mode = src->unit_var > 0;
-    qsort(keys, (size_t)N, sizeof(*keys), unit_key_cmp);
-    ST_int U = 0, S = 0;
-    for (ST_int i = 0; i < N; i++)
-    {
-        int new_stratum = i == 0 || keys[i].stratum != keys[i - 1].stratum;
-        int new_unit = !m->cluster_mode || new_stratum || keys[i].cluster != keys[i - 1].cluster;
-        S += new_stratum;
-        U += new_unit;
-        m->unit_of_row[keys[i].row] = U - 1;
-    }
-    m->stratum_start = malloc((size_t)(S + 1) * sizeof(ST_int));
-    if (!m->stratum_start)
-    {
+        S = 0;
+        for (ST_int i = 0; i < N; i++)
+        {
+            if (i == 0 || keys[i].stratum != keys[i - 1].stratum)
+                m->stratum_start[S++] = m->unit_of_row[keys[i].row];
+        }
+        m->stratum_start[S] = U;
         free(keys);
-        return 920;
     }
-    S = 0;
-    for (ST_int i = 0; i < N; i++)
-    {
-        if (i == 0 || keys[i].stratum != keys[i - 1].stratum)
-            m->stratum_start[S++] = m->unit_of_row[keys[i].row];
-    }
-    m->stratum_start[S] = U;
     /* Frequency-weighted rows stand for fw observations each: resample those
      * (observation-level resampling only) */
     if (m->weights && m->weight_type == 2 && !m->cluster_mode)
@@ -222,13 +232,11 @@ static ST_retcode build_frame(boot_model *m, const creghdfe_boot_source *src)
         m->unit_freq = malloc((size_t)U * sizeof(ST_double));
         if (!m->unit_freq)
         {
-            free(keys);
             return 920;
         }
         for (ST_int i = 0; i < N; i++)
             m->unit_freq[m->unit_of_row[i]] = m->weights[i];
     }
-    free(keys);
     m->design.U = U;
     m->design.S = S;
     m->design.stratum_start = m->stratum_start;

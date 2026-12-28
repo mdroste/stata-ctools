@@ -31,7 +31,8 @@ program define _civwb_data
     gen uu = rnormal()
     gen ff = rnormal()
     gen yy = rnormal() * .5
-    bysort year: replace yy = yy[1]
+    sort year, stable
+    by year: replace yy = yy[1]
     gen z1 = rnormal() + .3 * ff
     gen z2 = rnormal()
     gen z3 = rnormal()
@@ -45,6 +46,19 @@ program define _civwb_data
     sort firm year, stable
     drop uu ff yy
 end
+
+local oldsort = c(sortseed)
+set sortseed 1101
+_civwb_data
+datasignature
+local first `r(datasignature)'
+set sortseed 1102
+_civwb_data
+datasignature
+local second `r(datasignature)'
+set sortseed `oldsort'
+if "`first'" == "`second'" test_pass "IV bootstrap fixture is invariant to the sort seed"
+else test_fail "IV bootstrap fixture is invariant to the sort seed" "data signatures differ"
 
 * One design: civreghdfe against boottest after the reference fit. Returns
 * r(bad) (empty when every p-value and bound agrees) and r(path).

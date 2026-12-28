@@ -696,6 +696,12 @@ ST_retcode hc2_system_build_levels(hc2_system *M, ST_int N, const ST_int *lvB, S
                                    const ST_int *lvS, ST_int nS, const ST_double *w,
                                    int allow_twopass);
 void hc2_system_free(hc2_system *M);
+/* Refresh a reduced system's weights. The plan owns M, *perm and scratch,
+ * initially zeroed. Supply the same distinct (B,S) cells in the same order
+ * on each call. The level and weight arrays remain owned by the plan. */
+ST_retcode hc2_refresh_cells(hc2_system *M, ST_int N, const ST_int *lvB, ST_int nB,
+                             const ST_int *lvS, ST_int nS, const ST_double *w, ST_int **perm,
+                             hdfe_coef_buf *scratch);
 /* Doubles of scratch a hc2_sweep of K columns needs (tB or buf, as M->twopass;
  * K that are not used when S is written out) */
 size_t hc2_sweep_doubles(const hc2_system *M, int K);

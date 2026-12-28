@@ -521,7 +521,7 @@ save `tmp2', replace
 cgeonear bid blat blon using `tmp', n(nid nlat nlon) ellipsoid near(5)
 capture assert nid1 == 4 & !missing(km_to_nid1) & nid2 == 1 & nid3 == 2 & nid4 == 3 & nid5 == 5
 local ok = !_rc
-capture assert missing(km_to_nid2, km_to_nid3, km_to_nid4, km_to_nid5)
+capture assert missing(km_to_nid2) & missing(km_to_nid3) & missing(km_to_nid4) & missing(km_to_nid5)
 if `ok' & !_rc test_pass "extra documented: unconverged distances rank last (wide)"
 else test_fail "extra documented: unconverged distances rank last (wide)" "order or distances wrong"
 use `tmp2', clear

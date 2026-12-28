@@ -2193,7 +2193,6 @@ ST_retcode cpsmatch_main(const char *args)
 
     {
         double started = ctools_timer_seconds();
-        int skip_last = 0;
         if (opts.statistics) {
             cpsmatch_statistics statistics;
             const double *y = ny ? ycol[ny - 1] : NULL;
@@ -2210,9 +2209,6 @@ ST_retcode cpsmatch_main(const char *args)
                 }
                 statistics.weight_squared = sum.hi + sum.lo;
             }
-            /* the ado file takes these for the last outcome when no control
-             * is off support */
-            skip_last = statistics.n0_off == 0.0;
             if ((rc = cpsmatch_save_statistics(&statistics))) goto cleanup;
         }
         if (opts.effects && ny) {
@@ -2227,7 +2223,8 @@ ST_retcode cpsmatch_main(const char *args)
                 rc = SF_scal_save(name, wv[j]);
             }
             for (int k = 0; k < ny && !rc; k++) {
-                if (skip_last && k == ny - 1) break;
+                /* Every reported effect uses the same exact sums. The
+                 * separate diagnostics above describe the last outcome. */
                 cpsmatch_effects e;
                 cpsmatch_compute_effects(n_rows, arm, out.support, out.weight, yeff[k],
                                          out.matched[k], with_self ? out.self[k] : NULL, opts.ai,

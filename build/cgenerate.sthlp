@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "cgenerate##syntax"}{...}
 {viewerjumpto "Description" "cgenerate##description"}{...}
 {viewerjumpto "Options" "cgenerate##options"}{...}
@@ -123,8 +123,8 @@ to {cmd:.z}; {cmd:_n}, {cmd:_N} and {cmd:_pi}; quoted strings;{p_end}
 {cmd:ltrim()} and {cmd:rtrim()}, and their {cmd:str*()} names;{p_end}
 {p 8 12 2}o the random-number functions {cmd:runiform()},
 {cmd:runiform(}{it:a}{cmd:,}{it:b}{cmd:)},
-{cmd:runiformint(}{it:a}{cmd:,}{it:b}{cmd:)}, {cmd:rnormal()} with up to two
-arguments, {cmd:rexponential(}{it:b}{cmd:)} and {cmd:rlogistic()} with up to
+{cmd:runiformint(}{it:a}{cmd:,}{it:b}{cmd:)},
+{cmd:rexponential(}{it:b}{cmd:)} and {cmd:rlogistic()} with up to
 two arguments, whose arguments contain neither random-number functions nor
 {cmd:sum()}.{p_end}
 
@@ -146,6 +146,8 @@ This holds for Stata's default generator, the 64-bit Mersenne Twister
 ({cmd:set rng default} or {cmd:mt64}); with {cmd:kiss32} or {cmd:mt64s},
 before the first {cmd:set seed} or random draw of a session, or when both the expression and
 the {cmd:if} condition draw, {cmd:cgenerate} runs {cmd:generate}.
+It also runs {cmd:generate} whenever the expression or the {cmd:if} condition
+uses {cmd:rnormal()}, so draws respect the version used to set the seed.
 
 {marker math}{...}
 {pstd}

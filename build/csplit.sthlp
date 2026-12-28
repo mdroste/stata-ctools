@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.0 20261216}{...}
+{* *! version 1.7.1 20261227}{...}
 {viewerjumpto "Syntax" "csplit##syntax"}{...}
 {viewerjumpto "Description" "csplit##description"}{...}
 {viewerjumpto "Options" "csplit##options"}{...}

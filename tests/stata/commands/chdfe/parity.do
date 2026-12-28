@@ -15,6 +15,25 @@ gen str8 s="a"+string(a)
 replace y=. if mod(_n,53)==0
 replace a=. if mod(_n,59)==0
 replace a=999 if _n==7
+foreach mode in "gen(h_)" "clear" {
+    foreach effects in "a" "a#c.t" "a#c.t b" "a##c.t" {
+        preserve
+        capture noisily {
+            char _dta[has_intercept] stale
+            hdfe y, absorb(`effects') `mode'
+            local expected : char _dta[has_intercept]
+            assert inlist("`expected'", "0", "1")
+            restore, preserve
+            char _dta[has_intercept] stale
+            chdfe y, absorb(`effects') `mode'
+            assert "`: char _dta[has_intercept]'" == "`expected'"
+        }
+        local rc = _rc
+        restore
+        if `rc' test_fail "has_intercept with `effects' and `mode'" "r(`rc')"
+        else test_pass "has_intercept with `effects' and `mode'"
+    }
+}
 capture noisily {
     foreach absorb in "a" "a b" "a#b" "a##c.t b" "a#c.t b" "a##c.(t u) b" {
         foreach wt in "" "[aw=w]" "[fw=w]" "[pw=w]" {

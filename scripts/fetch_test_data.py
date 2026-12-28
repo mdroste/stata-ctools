@@ -15,6 +15,7 @@ COLLECTIONS = {
     'examples': {
         'manifest': FIXTURES / 'manifest.json', 'directory': FIXTURES / 'cache',
         'base': 'https://www.stata-press.com/data/r18/', 'max_time': '90',
+        'r19': 'cattaneo2 child parent reshape1 reshape3 reshape4 reshape6'.split(),
         'names': '''airline auto2 bdesop cancer countxmpl grunfeld lutkepohl2 klein
 sysdsn1 lbw nhanes2 nhanes2f nlsw88 nlswork pig bplong ships lifeexp union
 uslifeexp2 wpi1 census lifeexp educ99gdp bplong census voter ships'''.split()},
@@ -41,7 +42,8 @@ def main():
 
     def fetch(name):
         target = args.directory / (name + '.dta')
-        entry = manifest.get(name, {'url': BASE + name + '.dta'})
+        base = 'https://www.stata-press.com/data/r19/' if name in collection.get('r19', ()) else BASE
+        entry = manifest.get(name, {'url': base + name + '.dta'})
         if not target.exists():
             if args.check_only: raise RuntimeError(f'missing fixture: {name}; run scripts/fetch_test_data.py --collection {args.collection}')
             partial = target.with_suffix('.part')
@@ -56,7 +58,7 @@ def main():
             raise RuntimeError(f'checksum mismatch: {name}; remove cached file and retry')
         return name, {'url': entry['url'], 'sha256': digest}
 
-    names = sorted(set(collection['names'])) if args.record else sorted(manifest)
+    names = sorted(set(collection['names']).union(collection.get('r19', ()))) if args.record else sorted(manifest)
     with ThreadPoolExecutor(max_workers=4) as pool:
         records = {}
         errors = []

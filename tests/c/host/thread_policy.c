@@ -177,6 +177,17 @@ static void settings(const char *expected)
     assert(strcmp(text, CTOOLS_SETTINGS_HEADER "future = 1\n# note\n") == 0);
     assert(read_thread_setting(path) == 0 && p->saved == 0);
 
+    /* An unterminated line must not swallow the new setting. */
+    put(path, "future=retain");
+    assert(ctools_save_thread_setting(3) == 0 && read_thread_setting(path) == 3);
+    get(path, text, sizeof(text));
+    assert(strcmp(text, CTOOLS_SETTINGS_HEADER "future=retain\nthreads=3\n") == 0);
+    put(path, "# retained comment");
+    assert(ctools_save_thread_setting(3) == 0 && read_thread_setting(path) == 3);
+    assert(ctools_save_thread_setting(0) == 0);
+    get(path, text, sizeof(text));
+    assert(strcmp(text, CTOOLS_SETTINGS_HEADER "# retained comment\n") == 0);
+
     /* Hand-edited files: BOM and CRLF are accepted, bad values are invalid. */
     put(path, "\xEF\xBB\xBFthreads=5\r\n");
     assert(read_thread_setting(path) == 5);

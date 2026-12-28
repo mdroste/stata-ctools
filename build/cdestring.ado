@@ -1,4 +1,4 @@
-*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
+*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
 *! original: Stata's destring (destring.ado 2.4.4, September 15, 2016), originally written by Nicholas J. Cox
 *! original: see help cdestring for details
 
@@ -110,6 +110,7 @@ program define cdestring
     * Already-numeric variables are skipped (reported in the message loop)
     local string_vars ""
     local string_gen ""
+    local has_strl 0
     local numeric_vars ""
     local _var_idx = 0
     foreach v of local varlist {
@@ -120,6 +121,7 @@ program define cdestring
         }
         else {
             local string_vars "`string_vars' `v'"
+            if "`: type `v''" == "strL" local has_strl 1
             if "`generate'" != "" {
                 local gv : word `_var_idx' of `generate'
                 local string_gen "`string_gen' `gv'"
@@ -161,12 +163,15 @@ program define cdestring
         quietly _ctools_clock __ct_start91
     }
 
-    * Load the platform-appropriate ctools plugin (cached after first call)
-    _ctools_load
-    * Stata scopes plugin registrations to the calling ado program.
-    capture program ctools_plugin, plugin using("`__ctools_plugin'")
-    if _rc != 0 & _rc != 110 exit 601
-    capture confirm number 0
+    * A loaded plugin can identify itself without another ado-path lookup.
+    local __ado_protocol "11"
+    capture plugin call ctools_plugin, "version"
+    if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
+        _ctools_load
+        capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        if _rc != 0 & _rc != 110 exit 601
+        capture confirm number 0
+    }
 
     * Both modes stage values and metadata in temporary variables. A plugin
     * error or Break then removes only those, without publishing partial
@@ -231,28 +236,30 @@ program define cdestring
 
     * strL variables holding values the plugin cannot read (binary, or text
     * over 2,045 bytes) are converted in Stata below; the plugin takes the rest
-    _ctools_strlkey `varlist', check
-    local stata_vars `__ctools_strl_bad'
-    * Paired by position: generate() may convert one source twice
-    local plugin_vars
-    local stata_dest
-    local stata_src
-    local i = 0
-    foreach v of local varlist {
-        local ++i
-        if `: list v in stata_vars' {
-            local stata_src `stata_src' `v'
-            local stata_dest `stata_dest' `: word `i' of `dest_varlist''
+    local stata_vars
+    local plugin_vars `varlist'
+    local plugin_nvars `nvars'
+    if `has_strl' {
+        _ctools_strlkey `varlist', check
+        local stata_vars `__ctools_strl_bad'
+        * Paired by position: generate() may convert one source twice.
+        local plugin_vars
+        local i = 0
+        foreach v of local varlist {
+            local ++i
+            if `: list v in stata_vars' {
+                local stata_src `stata_src' `v'
+                local stata_dest `stata_dest' `: word `i' of `dest_varlist''
+            }
+            else {
+                local plugin_vars `plugin_vars' `v'
+            }
         }
-        else {
-            local plugin_vars `plugin_vars' `v'
-        }
+        local plugin_nvars : word count `plugin_vars'
+        * Only the strL loader uses width hints. Fixed strings stream
+        * directly from Stata into the parser.
+        if `plugin_nvars' _ctools_strw `plugin_vars'
     }
-    local plugin_nvars : word count `plugin_vars'
-
-    * The plugin varlist holds the sources, in order: an index list in the
-    * argument exceeds Stata's plugin-call argument length on wide data
-    if `plugin_nvars' _ctools_strw `plugin_vars'
 
     * Stata answers an if one observation at a time. Without one the plugin
     * skips the check; the if marked after syntax is passed last, as a
@@ -593,9 +600,18 @@ program define cdestring
     * validates its whole mapping; nobreak prevents interruption mid-commit.
     if "`publish'" != "" {
         nobreak {
-            if "`replace'" != "" rename (`final_names') (`backups')
-            capture rename (`publish') (`final_names')
-            local publish_rc = _rc
+            * The built-in st_varrename() handles a single name without
+            * loading rename. Keep group validation for multiple outputs.
+            if `: word count `publish'' == 1 {
+                if "`replace'" != "" mata: st_varrename("`final_names'", "`backups'")
+                capture mata: st_varrename("`publish'", "`final_names'")
+                local publish_rc = _rc
+            }
+            else {
+                if "`replace'" != "" rename (`final_names') (`backups')
+                capture rename (`publish') (`final_names')
+                local publish_rc = _rc
+            }
             if `publish_rc' {
                 if "`replace'" != "" rename (`backups') (`final_names')
                 exit `publish_rc'
@@ -636,6 +652,7 @@ program define cdestring
                 }
                 local target_order : list retokenize target_order
                 unab current_order : _all
+                local current_order : list current_order - iftouse
                 if "`current_order'" != "`target_order'" order `target_order'
             }
         }
@@ -784,7 +801,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "9"
+    local __ado_protocol "11"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -853,19 +870,24 @@ end
 * quotes in its string literals survive.
 program define _ctools_mark
     version 14.1
+    if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
+        capture program list ctools_plugin
+        if _rc {
+            capture _ctools_load
+            if !_rc capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        }
+    }
+    _ctools_mark_loaded `macval(0)'
+end
+
+* Evaluate a qualifier after the caller has registered the plugin.
+program define _ctools_mark_loaded
+    version 14.1
     gettoken touse 0 : 0
     local _ctm_ok
     if _N >= 100000 & c(k) & "$CTOOLS_mark" != "stata" {
         capture plugin call ctools_plugin, "mark scan"
-        if _rc {
-            * the plugin's first use; the command reports a load that fails
-            capture _ctools_load
-            if !_rc {
-                capture program ctools_plugin, plugin using("`__ctools_plugin'")
-                capture plugin call ctools_plugin, "mark scan"
-            }
-            if _rc local _ctm_ok
-        }
+        if _rc local _ctm_ok
     }
     local names
     local __ctools_strw
@@ -924,7 +946,9 @@ program define _ctools_mark
             }
         }
     }
-    if "`_ctm_done'" == "" mark `touse' `macval(0)'
+    if "`_ctm_done'" == "" {
+        mark `touse' `macval(0)'
+    }
 end
 
 * _ctools_strlkey — numeric stand-ins for strL keys the plugin cannot read
@@ -1027,7 +1051,7 @@ end
 * Usage:  _ctools_strw varlist
 * 
 * Sets local __ctools_strw in CALLER's scope containing comma-separated
-* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* string variable widths (0 = numeric or strL, >0 = str width e.g. 17 for str17).
 * The ctools C plugin reads this local automatically via SF_macro_use
 * to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
 * and arena atomic CAS overhead).
@@ -1037,23 +1061,28 @@ end
 * plugin call ctools_plugin `allvars', "mycommand args"
 * * C plugin automatically detects __ctools_strw local
 
+capture mata: mata drop _ctools_strw_list()
+mata:
+void _ctools_strw_list()
+{
+    string rowvector names, widths
+    string scalar type
+    real scalar j
+
+    names = tokens(st_local("varlist"))
+    widths = J(1, cols(names), "0")
+    for (j = 1; j <= cols(names); j++) {
+        type = st_vartype(names[j])
+        if (substr(type, 1, 3) == "str" & type != "strL")
+            widths[j] = substr(type, 4, .)
+    }
+    st_local("__strw", invtokens(widths, ","))
+}
+end
+
 program define _ctools_strw
     syntax varlist
-
-    local __strw ""
-    local __sep ""
-    foreach v of local varlist {
-        local __type : type `v'
-        if substr("`__type'", 1, 3) == "str" {
-            local __w = real(substr("`__type'", 4, .))
-            if missing(`__w') local __w = 0
-        }
-        else {
-            local __w = 0
-        }
-        local __strw "`__strw'`__sep'`__w'"
-        local __sep ","
-    }
+    mata: _ctools_strw_list()
     c_local __ctools_strw `__strw'
 end
 * ctools-helpers:end
