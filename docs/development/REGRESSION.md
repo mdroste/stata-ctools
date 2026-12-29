@@ -174,9 +174,22 @@ sample that loses few rows is not numbered twice:
    ends the sparse attempt early. For uniform independent draws the
    expected counts are 963 with 8,192 labels and 1,014 with 50,000.
    The prefix covers at most one twelfth of the rows, capped at 262,144.
+   At 4,194,304 rows or more the early stop also requires at least 16
+   rows per distinct code seen. In the 25 million row draw in
+   `benchmarks/hdfe_random.do`, 998 of the 1,000 labels of the third
+   effect have occurred twice before the remaining two appear.
    Workers share a queue of 16,384-row blocks across effects, checking
    runs even when they cross block boundaries. Only a column that fails
    a check or lacks a table needs the ordinary remap on its original values.
+   For large columns with nonnegative integer labels, the ordinary remap
+   can validate codes and mark first sightings in one pass. A sample
+   selects a power-of-two bound up to 4,194,304 codes. Extending the
+   usual 262,144-code bound requires at least four rows per possible
+   code and enough space in the bitset budget. An out-of-range value
+   restarts the range check. When blocks exchange the new level numbers
+   by ranges of codes, the block that first saw each singleton records
+   its row while numbering. The final lookup can then run in independent
+   blocks of 16,384 rows.
 2. **Select.** `hdfe_drop_singletons()` removes singletons until none is left,
    starting from those rows (`HDFE_Singletons`). With fweights a level is a
    singleton only when its total weight is 1, as in `reghdfe`. `cppmlhdfe`
@@ -437,9 +450,14 @@ At 25 million rows, six columns of terms occupy about 1.2 GB. Reusing
 the bins halfway through the sweep cuts this to about 600 MB. When the
 grouped read jumps more than 4,096 rows in a majority of sampled steps,
 the solver transposes complete six-row tiles in place. The six values
-for one observation then lie together in memory. Repeating the transpose
-restores the input columns before processing singletons. Already grouped
-rows skip both passes.
+for one observation then lie together in memory. Workers gather up to
+512 rows at a time, prefetching 64 rows ahead. Each group is summed in
+order. If a window ends inside a group, the next window begins at the
+start of that group. With singletons, the solver restores the columns
+before reading their values. Otherwise it transposes back in blocks of
+3,072 rows and computes residuals while each block is still in cache.
+An early exit restores the columns without subtracting the fit. Already
+grouped rows skip the transposes and the windowed gather.
 
 On Apple silicon, the conjugate-gradient sweep buffers 16 six-column
 terms per bin and writes each full run with non-temporal stores. The
@@ -449,6 +467,13 @@ of additions. For a single projection that needs two groups of chunks,
 the solver halves the block size from 8,192 to 4,096 levels when all
 blocks still fit the buffer. This gives 25 independent reductions for
 100,000 levels, up from 13. Reusable plans retain the default layout.
+
+For three effects on scattered rows with 4,096-level bins, each worker
+saves a 32-bit destination alongside each row's six direction values.
+The low 12 bits hold the small effect's zero-based level and the high
+bits hold the bin. After computing the group mean, the worker reads
+those destinations instead of looking up both level arrays again.
+With at most 64 rows in the group, this takes 256 bytes per worker.
 
 Once a column converges, the solver sets its search direction to zero.
 The sweep checks every entry before omitting a direction. If
@@ -460,10 +485,13 @@ more live columns, the second group still needs the original directions.
 
 In the three-effect design in `benchmarks/hdfe_random.do` at 25 million
 rows and 12 threads on Apple silicon, all five regressors converge in
-six iterations. Only the outcome needs the seventh. With 8,192 levels
-per block, skipping zero directions reduced the median time for the
-seven iterations from 192 to 172 ms. Using 4,096 levels per block as
-well brought it to 160 ms. The last sweep fell from 28 to 10 ms.
+six iterations. Only the outcome needs the seventh. The gather and
+accumulation take about 49 ms with 512-row windows and 70 ms when
+interleaved with group sums. Including the transpose, initial reduction
+and residuals, the work takes about 109 ms versus 138 ms with a separate
+restore and group-by-group reads. The first six sweeps take about
+139–145 ms in total. Skipping zero directions cuts the last sweep from
+28 ms to about 10 ms.
 
 For pairwise degrees of freedom with two to ten effects and at least
 100,000 rows, `ctools_hdfe_redundant_intercepts()` probes nonnested

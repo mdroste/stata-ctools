@@ -128,6 +128,8 @@
 #define HCM_STREAM_SHIFT 12
 #define HCM_STREAM_ROWS 16
 #define HCM_STREAM_BINS 32
+#define HCM_GATHER_ROWS 512
+#define HCM_GATHER_AHEAD 64
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
 #define HCM_STREAM_STORES 1
 #else
@@ -455,6 +457,7 @@ typedef struct
     /* Nonzero step selects two groups of chunks. The offsets translate
      * each block's full positions into this group's scratch storage. */
     int step, lo, hi;
+    int scattered; /* use windows for scattered rows in a two-wave solve */
     ST_int bias[256];
     ST_double *buf;                         /* ench * stride: the chunks' private sums */
     ST_double *bins[HDFE_COEF_MAX_EFFECTS]; /* nnz_act * width each, or one group of chunks */
@@ -463,7 +466,7 @@ typedef struct
     hcm_pair *pairs;                        /* ench * maxrows when maxrows > HCM_DISTINCT_SCAN */
     ST_double *du;                          /* ench * hcm_du_stride() */
     size_t stride;                          /* of buf, per chunk */
-    ST_double *keep;                        /* ench * kstride: a level's rows between two loops */
+    ST_double *keep;                        /* ench * kstride: grouped rows between two loops */
     size_t kstride;
     ST_int keep_values;                     /* values a chunk's part of keep holds */
     ST_double *cells;                       /* msweep * width: the cell tables, all chunks' */
@@ -875,6 +878,22 @@ static ST_retcode hcm_bins_build(hcm_system *M, int split_six)
     return 0;
 }
 
+/* Skip the two sequential passes when the grouped rows are already
+ * local. Sample adjacent rows at regular intervals through the gather. */
+static int hcm_rhs_scattered(const hcm_system *M)
+{
+    if (!M->order)
+        return 0;
+    const size_t N = M->D.N, step = N / 1024 + 1;
+    int far = 0, seen = 0;
+    for (size_t i = 1; i < N; i += step)
+    {
+        far += abs(M->order[i] - M->order[i - 1]) > 4096;
+        seen++;
+    }
+    return 2 * far > seen;
+}
+
 /* The scratch of the sweeps for batches of up to width columns, from the
  * buffers bufs: private sums, cursors, du, pairs, tables, kept rows, cell
  * tables, then the bins */
@@ -905,6 +924,10 @@ static ST_retcode hcm_sweep_open(hcm_sweep *W, const hcm_system *M, int width, h
     W->keep_values = HCM_KEEP_VALUES;
     if ((long long)M->maxrows * width < W->keep_values)
         W->keep_values = M->maxrows * width;
+    /* The two-wave gather also holds several consecutive groups. */
+    W->scattered = wave_rows && hcm_rhs_scattered(M);
+    if (W->scattered && W->keep_values < 6 * HCM_GATHER_ROWS)
+        W->keep_values = 6 * HCM_GATHER_ROWS;
     W->kstride = (size_t)W->keep_values + 8 * HDFE_COEF_PAD;
     W->keep = (ST_double *)hdfe_coef_buf_get(&bufs[5], (size_t)nch * W->kstride * sizeof(ST_double));
     W->cells = (ST_double *)hdfe_coef_buf_get(&bufs[6], ((size_t)M->msweep * (size_t)width + 1) *
@@ -2562,7 +2585,8 @@ HDFE_COEF_KERNEL void hcm_stream_bin(ST_double *RESTRICT dst, const ST_double *R
 /* One binned first effect and up to three kept effects with private
  * sums. The order of additions for each entry stays that of hcm_apply_chunk. */
 HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_double *p, const int nk,
-                                       const int K, ST_double (*batch)[HCM_STREAM_ROWS * 6])
+                                       const int K, ST_double (*batch)[HCM_STREAM_ROWS * 6],
+                                       const int compact)
 {
     const hcm_system *M = W->M;
     ST_double *RESTRICT sums = W->buf + (size_t)c * W->stride;
@@ -2572,6 +2596,10 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
     ST_double *RESTRICT bins = W->bins[0];
     const ST_int stop = M->ch_eng[c + 1];
     ST_double keep[64 * 6];
+    /* A single private effect has at most 4096 levels. Save the
+     * destination and bin while reading the direction, so emission
+     * needs just one local code per row. */
+    uint32_t dest[64];
     int used[HCM_STREAM_BINS];
     if (batch)
         memset(used, 0, sizeof(used));
@@ -2594,6 +2622,8 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
             for (int h = 1; h < nk; h++)
             {
                 const ST_int j = M->soff[h] + (M->gk[h][i] - 1);
+                if (compact)
+                    dest[i - start] = ((uint32_t)(l >> HCM_STREAM_SHIFT) << 12) | (uint32_t)j;
                 const ST_double *y = small + (size_t)j * K;
                 for (int k = 0; k < K; ++k)
                     v[k] += y[k];
@@ -2608,8 +2638,8 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
             avg[k] *= M->invB[f];
         for (ST_int i = start; i < end; ++i)
         {
-            const ST_int l = first[i] - 1;
-            const ST_int b = l >> M->bin_shift;
+            const ST_int b = compact ? (ST_int)(dest[i - start] >> 12)
+                                     : (first[i] - 1) >> M->bin_shift;
             ST_double *x = batch ? batch[b] + used[b] * 6 : bins + (size_t)cur[b]++ * K;
             ST_double v[6];
             for (int k = 0; k < K; ++k)
@@ -2625,7 +2655,8 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
             }
             for (int h = 1; h < nk; h++)
             {
-                const ST_int j = M->soff[h] + (M->gk[h][i] - 1);
+                const ST_int j = compact ? (ST_int)(dest[i - start] & 4095)
+                                         : M->soff[h] + (M->gk[h][i] - 1);
                 ST_double *y = sums + (size_t)j * K;
                 for (int k = 0; k < K; ++k)
                     y[k] += v[k];
@@ -2642,12 +2673,14 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
 static void hcm_apply_streamed(const hcm_sweep *W, int c, const ST_double *p)
 {
     ST_double batch[HCM_STREAM_BINS][HCM_STREAM_ROWS * 6];
-    if (W->M->nk == 2)
-        hcm_apply_binned(W, c, p, 2, 6, batch);
+    if (W->M->nk == 2 && W->M->bin_shift == HCM_STREAM_SHIFT && W->scattered)
+        hcm_apply_binned(W, c, p, 2, 6, batch, 1);
+    else if (W->M->nk == 2)
+        hcm_apply_binned(W, c, p, 2, 6, batch, 0);
     else if (W->M->nk == 3)
-        hcm_apply_binned(W, c, p, 3, 6, batch);
+        hcm_apply_binned(W, c, p, 3, 6, batch, 0);
     else
-        hcm_apply_binned(W, c, p, 4, 6, batch);
+        hcm_apply_binned(W, c, p, 4, 6, batch, 0);
 }
 
 HDFE_COEF_KERNEL void hcm_apply_shape(const hcm_sweep *W, int c, const ST_double *p, const int K)
@@ -2659,11 +2692,11 @@ HDFE_COEF_KERNEL void hcm_apply_shape(const hcm_sweep *W, int c, const ST_double
         if (HCM_STREAM_STORES && K == 6 && W->step && M->nblk[0] <= HCM_STREAM_BINS)
             hcm_apply_streamed(W, c, p);
         else if (M->nk == 2)
-            hcm_apply_binned(W, c, p, 2, K, NULL);
+            hcm_apply_binned(W, c, p, 2, K, NULL, 0);
         else if (M->nk == 3)
-            hcm_apply_binned(W, c, p, 3, K, NULL);
+            hcm_apply_binned(W, c, p, 3, K, NULL, 0);
         else
-            hcm_apply_binned(W, c, p, 4, K, NULL);
+            hcm_apply_binned(W, c, p, 4, K, NULL, 0);
     }
     else if (K <= 5 && (M->nct == 2 || M->nct == 3) && M->maxrows == 20 &&
              M->nnz_act == 20LL * M->nact && !W->ahead)
@@ -2769,11 +2802,9 @@ static void hcm_apply(void *ctx, const ST_double *p, ST_double *q)
  * lines for six doubles. Transpose each complete six-row tile in place
  * so those doubles are adjacent. The same operation restores the columns;
  * the last zero to five rows stay column-major throughout. */
-static void hcm_transpose_tiles(ST_double *X, size_t N)
+HDFE_COEF_KERNEL void hcm_transpose_range(ST_double *X, size_t N, size_t lo, size_t hi)
 {
-    const size_t full = N - N % 6;
-#pragma omp parallel for schedule(dynamic, 2048)
-    for (size_t i = 0; i < full; i += 6)
+    for (size_t i = lo; hi - i >= 6; i += 6)
     {
         ST_double tile[6][6];
         for (int k = 0; k < 6; k++)
@@ -2784,25 +2815,59 @@ static void hcm_transpose_tiles(ST_double *X, size_t N)
     }
 }
 
+/* On the return pass, consume each block while its columns are hot.
+ * With no coefficients this is just the transpose, also used on error. */
+static void hcm_transpose_tiles(const hdfe_coef_rows *D, ST_double *X, const ST_double *a,
+                                const ST_double *beta)
+{
+    const ST_int N = D->N, rows = 6 * HCM_GATHER_ROWS;
+    const ST_int blocks = 1 + (N - 1) / rows;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (ST_int b = 0; b < blocks; ++b)
+    {
+        const ST_int lo = b * rows, hi = N - lo > rows ? lo + rows : N;
+        hcm_transpose_range(X, N, lo, hi);
+        if (a)
+        {
+            if (D->nk == 2)
+                hdfe_coef_residual_block(D, X, lo, hi, a, beta, 2, 6);
+            else if (D->nk == 3)
+                hdfe_coef_residual_block(D, X, lo, hi, a, beta, 3, 6);
+            else
+                hdfe_coef_residual_block(D, X, lo, hi, a, beta, D->nk, 6);
+        }
+    }
+}
+
 HDFE_COEF_KERNEL size_t hcm_tile_row(size_t i, size_t N)
 {
     return (i % 6) * N + (i - i % 6);
 }
 
-/* Skip the two sequential passes when the grouped rows are already
- * local. Sample adjacent rows at regular intervals through the gather. */
-static int hcm_rhs_scattered(const hcm_system *M)
+/* Gather a window independently of the group lengths so many random
+ * reads can be outstanding together. Only the incomplete tile at the end
+ * still needs six separate loads. */
+HDFE_COEF_KERNEL void hcm_gather6(const ST_double *RESTRICT X, size_t N,
+                                  const ST_int *RESTRICT order, ST_int lo, ST_int hi,
+                                  ST_int stop, ST_double *RESTRICT keep)
 {
-    if (!M->order)
-        return 0;
-    const size_t N = M->D.N, step = N / 1024 + 1;
-    int far = 0, seen = 0;
-    for (size_t i = 1; i < N; i += step)
+    const size_t full = N - N % 6;
+    for (ST_int e = lo; e < hi; e++)
     {
-        far += abs(M->order[i] - M->order[i - 1]) > 4096;
-        seen++;
+        if (stop - e > HCM_GATHER_AHEAD)
+        {
+            const size_t next = (size_t)order[e + HCM_GATHER_AHEAD];
+            if (next < full)
+                HDFE_COEF_PREFETCH_READ(X + hcm_tile_row(next, N));
+        }
+        const size_t i = (size_t)order[e];
+        ST_double *row = keep + (e - lo) * 6;
+        if (i < full)
+            memcpy(row, X + hcm_tile_row(i, N), 6 * sizeof(*row));
+        else
+            for (int k = 0; k < 6; k++)
+                row[k] = X[(size_t)k * N + i];
     }
-    return 2 * far > seen;
 }
 
 /* Chunk c's part of the right-hand side: the means a0 of the K columns X
@@ -2820,7 +2885,6 @@ HDFE_COEF_KERNEL void hcm_rhs_chunk(const hcm_sweep *W, int c, const ST_double *
     const ST_double *RESTRICT gw = M->gw, *RESTRICT invB = M->invB;
     const uint16_t *RESTRICT code = M->code;
     const size_t N = (size_t)M->D.N;
-    const size_t full = N - N % 6;
     ST_double *RESTRICT sums = W->buf + (size_t)c * W->stride;
     ST_double *RESTRICT keep = W->keep + (size_t)c * W->kstride;
     ST_int *RESTRICT cur = W->cur + (size_t)c * W->cstride;
@@ -2833,6 +2897,7 @@ HDFE_COEF_KERNEL void hcm_rhs_chunk(const hcm_sweep *W, int c, const ST_double *
     hcm_wave_cursors(W, c, cur);
     const ST_int ch0 = M->ch_eng[c], ch1 = M->ch_eng[c + 1];
     const ST_int elast = ch1 > ch0 ? rowptr[M->act[ch1 - 1] + 1] : 0;
+    ST_int lo = 0, hi = 0;
     for (ST_int a = ch0; a < ch1; a++)
     {
         const ST_int f = M->act[a];
@@ -2840,8 +2905,23 @@ HDFE_COEF_KERNEL void hcm_rhs_chunk(const hcm_sweep *W, int c, const ST_double *
         const int small = short_groups || e1 - e0 <= keeps;
         for (int k = 0; k < K; k++)
             s[k] = 0.0;
+        /* Start a fresh window at a group boundary. A partial group
+         * from the preceding window has not yet contributed to any sum. */
+        if (packed && e1 > hi)
+        {
+            lo = e0;
+            hi = elast - lo > HCM_GATHER_ROWS ? lo + HCM_GATHER_ROWS : elast;
+            hcm_gather6(X, N, order, lo, hi, elast, keep);
+        }
+        ST_double *rows = packed ? keep + (e0 - lo) * 6 : keep;
         for (ST_int e = e0; e < e1; e++)
         {
+            if (packed)
+            {
+                for (int k = 0; k < K; k++)
+                    s[k] += rows[(e - e0) * K + k];
+                continue;
+            }
             const size_t i = order ? (size_t)order[e] : (size_t)e;
             const ST_double we = wt ? gw[e] : 1.0;
             if (e + HCM_PREFETCH < elast)
@@ -2853,17 +2933,13 @@ HDFE_COEF_KERNEL void hcm_rhs_chunk(const hcm_sweep *W, int c, const ST_double *
                 {
                     /* the columns in the rows' own order: read in no order */
                     const size_t ia = (size_t)order[e + HCM_PREFETCH];
-                    if (packed && ia < full)
-                        HDFE_COEF_PREFETCH_READ(X + hcm_tile_row(ia, N));
-                    else
-                        for (int k = 0; k < K; k++)
-                            HDFE_COEF_PREFETCH_READ(X + (size_t)k * N + ia);
+                    for (int k = 0; k < K; k++)
+                        HDFE_COEF_PREFETCH_READ(X + (size_t)k * N + ia);
                 }
             }
             for (int k = 0; k < K; k++)
             {
-                const ST_double x = packed && i < full ? X[hcm_tile_row(i, N) + k]
-                                                       : X[(size_t)k * N + i];
+                const ST_double x = X[(size_t)k * N + i];
                 s[k] += we * x;
                 if (small)
                     keep[(size_t)(e - e0) * K + k] = x;
@@ -2879,7 +2955,7 @@ HDFE_COEF_KERNEL void hcm_rhs_chunk(const hcm_sweep *W, int c, const ST_double *
             const ST_double we = wt ? gw[e] : 1.0;
             for (int k = 0; k < K; k++)
             {
-                const ST_double x = small ? keep[(size_t)(e - e0) * K + k] : X[(size_t)k * N + i];
+                const ST_double x = small ? rows[(size_t)(e - e0) * K + k] : X[(size_t)k * N + i];
                 const ST_double d = x - af[k];
                 t[k] = we * d;
                 ss[k] += t[k] * d;
@@ -2970,8 +3046,9 @@ HDFE_COEF_KERNEL void hcm_rhs_single(const hcm_system *M, ST_int f0, ST_int f1,
 /* The right-hand side of the K columns X (column-major, rows in their own
  * order): a0 (nB x K) the levels' means of B, g (m x K) = Dk' W M_B X, f0
  * the sums of squares of the B-demeaned columns and scale those of the raw
- * ones. part: (ench + single blocks) x 2K doubles of scratch. */
-static void hcm_rhs(hcm_sweep *W, ST_double *X, int K, ST_double *a0, ST_double *g,
+ * ones. part: (ench + single blocks) x 2K doubles of scratch. Returns
+ * one when the caller must restore the six-column tiles. */
+static int hcm_rhs(hcm_sweep *W, ST_double *X, int K, ST_double *a0, ST_double *g,
                     ST_double *f0, ST_double *scale, ST_double *part)
 {
     const hcm_system *M = W->M;
@@ -2983,10 +3060,9 @@ static void hcm_rhs(hcm_sweep *W, ST_double *X, int K, ST_double *a0, ST_double 
     /* The two-wave setup guarantees one binned effect, no cell tables
      * and unit weights. Every active group must fit in keep so the
      * second loop never rereads X in column order. */
-    const int packed = W->step && K == 6 && M->maxrows <= W->keep_values / K &&
-                       hcm_rhs_scattered(M);
+    const int packed = W->scattered && K == 6 && M->maxrows <= W->keep_values / K;
     if (packed)
-        hcm_transpose_tiles(X, M->D.N);
+        hcm_transpose_tiles(&M->D, X, NULL, NULL);
     for (int lo = 0; lo < nch;)
     {
         hcm_sweep wave = *W;
@@ -3003,9 +3079,11 @@ static void hcm_rhs(hcm_sweep *W, ST_double *X, int K, ST_double *a0, ST_double 
         hcm_sweep_sums(&wave, g, K, par, 1, 0);
         lo = wave.hi;
     }
-    /* Restore before singletons, cancellation checks or any return. */
-    if (packed)
-        hcm_transpose_tiles(X, M->D.N);
+    /* Singletons still read X in column order. Otherwise the solver
+     * needs only the means and right-hand side until the residual. */
+    const int deferred = packed && M->nnz_act == M->D.N;
+    if (packed && !deferred)
+        hcm_transpose_tiles(&M->D, X, NULL, NULL);
 #pragma omp parallel for schedule(dynamic, 1) if (par && nsb > 1)
     for (ST_int b = 0; b < nsb; b++)
     {
@@ -3026,6 +3104,7 @@ static void hcm_rhs(hcm_sweep *W, ST_double *X, int K, ST_double *a0, ST_double 
         f0[k] = centred;
         scale[k] = raw;
     }
+    return deferred;
 }
 
 /* a[f] -= (sum over the rows of level f of w * the row's coefficients) / n_f:
@@ -4146,6 +4225,7 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
     const ST_int m = M->m;
     const int KB = X->KB;
     ST_retcode rc = 0;
+    ST_double *tiled = NULL;
 
     for (ST_int k0 = 0; k0 < K; k0 += KB)
     {
@@ -4162,7 +4242,10 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
             W->K = kb;
             HDFE_TRACE_T0();
             if (X->grouped_rhs)
-                hcm_rhs(W, col, kb, a0, g, f0, scale, X->part);
+            {
+                if (hcm_rhs(W, col, kb, a0, g, f0, scale, X->part))
+                    tiled = col;
+            }
             else
                 hdfe_coef_rows_rhs(&M->D, R, col, kb, a0, g, f0, scale);
             HDFE_TRACE("hcm rhs round %d kb=%d", round, kb);
@@ -4298,7 +4381,13 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
             }
             hcm_eliminated(W, kb, a0, beta);
             HDFE_TRACE("hcm eliminated");
-            hdfe_coef_rows_residual(&M->D, col, kb, a0, beta);
+            if (tiled)
+            {
+                hcm_transpose_tiles(&M->D, tiled, a0, beta);
+                tiled = NULL;
+            }
+            else
+                hdfe_coef_rows_residual(&M->D, col, kb, a0, beta);
             HDFE_TRACE("hcm residual");
             if (!hdfe_coef_refine_span(state, kb, &first, &kb))
                 break;
@@ -4308,6 +4397,8 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
     }
 
 done:
+    if (tiled)
+        hcm_transpose_tiles(&M->D, tiled, NULL, NULL);
     if (rc)
     {
         result.status = rc;

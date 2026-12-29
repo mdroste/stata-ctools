@@ -1503,14 +1503,17 @@ static void dense_level_masks(void)
 /* Force two groups of chunks on a small design. Compare both the initial
  * gather and a sweep against all chunks at once, including singletons, a
  * partial six-row tile and partial runs at the ends of bins. */
-static void binned_waves(void)
+static void binned_waves(int whole)
 {
     enum { K = 6, N = 199997 };
-    const int levels[] = {120000, 100000, 97};
+    const int levels[] = {whole ? 98000 : 120000, whole ? 90000 : 100000, whole ? 4096 : 97};
     design d;
     HDFE_State S;
     hcm_context C;
     design_make(&d, N, 3, levels, 0, 0);
+    if (whole)
+        for (int i = 0; i < N; i++)
+            d.lv[0][i] = i % levels[0];
     state_open(&S, &d, K, 1e-9, 10000);
     assert(!hcm_setup(&C, &S, NULL, K, HDFE_COEF_PCG));
     hcm_system *M = &C.M;
@@ -1524,7 +1527,7 @@ static void binned_waves(void)
     double f[K], scale[K], f2[K], scale2[K];
     assert(copy && a && g && q);
     memcpy(copy, x, nx);
-    hcm_rhs(&C.W, x, K, a, g, f, scale, C.part);
+    assert(!hcm_rhs(&C.W, x, K, a, g, f, scale, C.part));
     /* Build the split layout with exactly enough bin space for the
      * larger wave. Its level indices also serve the diagonal. */
     hcm_system split;
@@ -1544,7 +1547,29 @@ static void binned_waves(void)
     assert(!hcm_sweep_open(&W, &split, K, bufs, left > right ? left : right));
     assert(!hcm_diag(&split, &W, C.beta));
     assert(!memcmp(split.minv, M->minv, (size_t)M->m * sizeof(double)));
-    hcm_rhs(&W, x, K, C.a0, C.g, f2, scale2, C.part);
+    assert(hcm_rhs(&W, x, K, C.a0, C.g, f2, scale2, C.part) == whole);
+    if (whole)
+    {
+        /* Restore the shuffled columns a block at a time during residual
+         * computation, including the incomplete six-row tile. */
+        hcm_transpose_tiles(&split.D, x, C.a0, C.g);
+        hdfe_coef_rows_residual(&M->D, copy, K, a, g);
+        assert(!memcmp(x, copy, nx));
+
+        /* A break after the gather must also undo the transpose. */
+        hcm_context trial = C;
+        trial.W = W;
+        trial.grouped_rhs = 1;
+        polls = 0;
+        cancel_after = 1;
+        ctools_cancel_begin(poll_host);
+        const HDFE_SolveResult stopped = hcm_solve(&trial, &S, x, N, K);
+        ctools_cancel_end();
+        assert(stopped.status == 1 && !memcmp(x, copy, nx));
+        assert(hcm_rhs(&W, x, K, C.a0, C.g, f2, scale2, C.part));
+        hcm_transpose_tiles(&split.D, x, NULL, NULL);
+        assert(!hcm_rhs(&C.W, copy, K, a, g, f, scale, C.part));
+    }
     assert(!memcmp(x, copy, nx) && !memcmp(a, C.a0, na) && !memcmp(g, C.g, ng));
     assert(!memcmp(f, f2, sizeof(f)) && !memcmp(scale, scale2, sizeof(scale)));
     /* Nonadjacent live directions, including a column with only its
@@ -1611,7 +1636,8 @@ int main(void)
     panel_recovery(0);
     shuffled_fields();
     dense_level_masks();
-    binned_waves();
+    binned_waves(0);
+    binned_waves(1);
     assert(!live);
     puts("PASS HDFE coefficient-space methods, dispatch, limits, Break, threads, allocation "
          "failures and kept plans");

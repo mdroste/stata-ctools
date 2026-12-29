@@ -612,6 +612,10 @@ static int remap_levels_impl(const double *values, ST_int N, ST_int *levels_out,
  * Levels in order of first appearance, in parallel
  * ======================================================================== */
 
+#ifndef REMAP_WIDE_ROWS
+#define REMAP_WIDE_ROWS (1 << 22)
+#endif
+
 /* Per-block bitsets of remap_first_order may take this much, or two bytes a
  * row when that is more */
 #define REMAP_ORDER_MIN_BUDGET ((size_t)64 << 20)
@@ -820,6 +824,7 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
      * range, and steps down its rows without branches (most of the rows
      * where it first meets a code are not that code's first) */
     const int scatter = L >= REMAP_SCATTER_CODES && mixed > L / 8;
+    const int list_first = scatter && N >= REMAP_WIDE_ROWS;
     first_row = (ST_int *)malloc((size_t)(L > 0 ? L : 1) * sizeof(ST_int));
     single_rows = (ST_int *)malloc((size_t)(singles > 0 ? singles : 1) * sizeof(ST_int));
     if (scatter)
@@ -845,7 +850,7 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
         ctools_hdfe_block_range(N, B, b, &i0, &i1);
         const uint64_t *fr = fresh + ((size_t)i0 >> 6) + (size_t)b;
         const size_t fresh_words = ((size_t)(i1 - i0) + 63) / 64;
-        if (scatter)
+        if (scatter && !list_first)
         {
             /* a row whose code another block met first writes to the spare
              * entries instead */
@@ -876,6 +881,11 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
             (void)spare_pair;
             continue;
         }
+        /* Most flags in later blocks belong to an earlier block.
+         * On large scatters only write new levels. Listing singleton
+         * rows here keeps the final lookup independent of block state. */
+        ST_int *place = list_first ? places + (size_t)b * place_stride : NULL;
+        ST_int s = sbase[b];
         for (size_t k = 0; k < fresh_words; k++)
         {
             uint64_t rows = fr[k];
@@ -888,9 +898,16 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
                 const uint64_t bit = (uint64_t)1 << (c & 63);
                 if (!(slot[0] & bit))
                     continue;
-                first_row[next] = i;
-                ++next;
-                id[c] = (slot[1] & bit) ? (ST_int)((uint32_t)next | 0x80000000u) : next;
+                first_row[next++] = i;
+                if (list_first)
+                {
+                    if (slot[1] & bit)
+                        single_rows[s++] = i;
+                    const size_t p = ((uint64_t)(c >> 6) * part_mult) >> 32;
+                    pairs[place[p]++] = (remap_code_id){c, next};
+                }
+                else
+                    id[c] = (slot[1] & bit) ? (ST_int)((uint32_t)next | 0x80000000u) : next;
             }
         }
     }
@@ -915,7 +932,13 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
      * numbered the level. Without such rows and with every level's code equal
      * to its number (ids 1, 2, ... in rows in their order) the codes are the
      * levels already: every row of a level holds the code of its first row */
-    if (singles == 0)
+    if (list_first)
+    {
+#pragma omp parallel for schedule(dynamic, 16384)
+        for (ST_int i = 0; i < N; i++)
+            levels_out[i] = id[(uint32_t)levels_out[i] - lo];
+    }
+    else if (singles == 0)
     {
         int identity = 1;
         ST_int l;
@@ -977,33 +1000,44 @@ done:
 #ifndef REMAP_SPEC_CODES /* tests set a small one */
 #define REMAP_SPEC_CODES 262144
 #endif
-#define REMAP_SPEC_STRIDE (2 * ((size_t)REMAP_SPEC_CODES / 64 + 1))
+/* On large inputs, try a wider bitset only if the sample needs it.
+ * Limit its cost for sparse labels and keep the normal bitset budget. */
+#define REMAP_WIDE_CODES (1 << 22)
+#define REMAP_SPEC_STRIDE(limit) (2 * (((size_t)(limit) + 63) / 64))
 
-/* Whether a sample of the values are integers in 0..REMAP_SPEC_CODES-1, with
- * some above 63 (a single word of codes has its own faster step 1) */
-static int remap_spec_likely(const double *values, ST_int N)
+/* Exclusive bound for the sampled integer codes, or zero to use the
+ * ordinary range pass. A single word of codes has its own faster step 1. */
+static uint32_t remap_spec_bound(const double *values, ST_int N, int B)
 {
+    const uint32_t cap = N >= REMAP_WIDE_ROWS ? REMAP_WIDE_CODES : REMAP_SPEC_CODES;
     double most = 0.0;
     for (int s = 0; s < 64; s++)
     {
         const double v = values[(size_t)((long long)(N - 1) * s / 63)];
-        if (!(v >= 0.0 && v < (double)REMAP_SPEC_CODES) || (double)(uint32_t)v != v)
+        if (!(v >= 0.0 && v < (double)cap) || (double)(uint32_t)v != v)
             return 0;
         if (v > most)
             most = v;
     }
-    return most >= 64.0;
+    if (most < 64.0)
+        return 0;
+    uint32_t limit = REMAP_SPEC_CODES;
+    while (limit <= most)
+        limit *= 2;
+    if (limit > REMAP_SPEC_CODES && limit > (uint32_t)N / 4)
+        return 0;
+    return remap_order_fits(limit, N, B) ? limit : 0;
 }
 
 /* The two passes in one: the code of every row into code[], and the marks
  * and fresh bits of step 1 of remap_first_order() for codes 0.. (lo = 0),
  * which it takes as done. Returns 1, freeing both, when a value is not an
- * integer in 0..REMAP_SPEC_CODES-1 or memory is short. */
+ * integer in 0..limit-1 or memory is short. */
 static int remap_spec_codes(const double *values, ST_int N, uint32_t *code, int B,
-                            uint64_t **marks_out, uint64_t **fresh_out, uint32_t *vmin_out,
-                            uint32_t *vmax_out)
+                            uint32_t limit, uint64_t **marks_out, uint64_t **fresh_out,
+                            uint32_t *vmin_out, uint32_t *vmax_out)
 {
-    const size_t stride = REMAP_SPEC_STRIDE;
+    const size_t stride = REMAP_SPEC_STRIDE(limit);
     uint64_t *marks = (uint64_t *)calloc((size_t)B * stride, sizeof(uint64_t));
     uint64_t *fresh = (uint64_t *)malloc(((size_t)N / 64 + (size_t)B + 1) * sizeof(uint64_t));
     int failed = !marks || !fresh, b;
@@ -1023,7 +1057,7 @@ static int remap_spec_codes(const double *values, ST_int N, uint32_t *code, int 
             {
                 const double v = values[i0 + r];
                 uint32_t c;
-                if (!(v >= 0.0 && v < (double)REMAP_SPEC_CODES) ||
+                if (!(v >= 0.0 && v < (double)limit) ||
                     (double)(c = (uint32_t)v) != v)
                 {
                     CTOOLS_HDFE_STORE(&failed, 1);
@@ -1162,7 +1196,10 @@ static void remap_find_prefix(remap_prefix *q, const HDFE_RemapColumn *col, ST_i
         /* Nearly unique labels are unlikely to fit the sparse table. */
         if (q->keys && i == 1023 && L > 1000)
             return;
-        if (!single && (i & 1023) == 1023)
+        /* Two sightings of every known code can still leave unseen
+         * codes. A longer prefix is cheap relative to restarting a large
+         * column. Always verify the rest, including late singletons. */
+        if (!single && (i & 1023) == 1023 && (N < REMAP_WIDE_ROWS || i + 1 >= 16 * L))
         {
             i++;
             break;
@@ -1321,12 +1358,12 @@ static int remap_ordered(const double *values, ST_int N, ST_int *levels_out,
     int64_t vmin = 0, range = 0;
     uint64_t *marks = NULL, *fresh = NULL;
     uint32_t spec_min = 0, spec_max = 0;
-    if (remap_order_fits(REMAP_SPEC_CODES, N, B) && remap_spec_likely(values, N) &&
-        remap_spec_codes(values, N, (uint32_t *)levels_out, B, &marks, &fresh, &spec_min,
-                         &spec_max) == 0)
+    const uint32_t limit = remap_spec_bound(values, N, B);
+    if (limit && remap_spec_codes(values, N, (uint32_t *)levels_out, B, limit, &marks, &fresh,
+                                  &spec_min, &spec_max) == 0)
     {
         if (remap_first_order(levels_out, N, 0, (size_t)spec_max + 1, B, &L, order, marks,
-                              REMAP_SPEC_STRIDE, fresh) == 0)
+                              REMAP_SPEC_STRIDE(limit), fresh) == 0)
         {
             *num_levels = L;
             return 0;

@@ -2365,30 +2365,6 @@ HDFE_COEF_KERNEL void hcc_rows_rhs_grouped(const hdfe_coef_rows *D, const ST_dou
         memset(a0 + (size_t)lo * K, 0, (size_t)(D->nB - lo) * K * sizeof(ST_double));
 }
 
-/* x -= a[level of B] + the coefficients of the row's kept levels */
-HDFE_COEF_KERNEL void hcc_rows_residual(const hdfe_coef_rows *D, ST_double *RESTRICT X, ST_int i0,
-                                        ST_int i1, const ST_double *RESTRICT a,
-                                        const ST_double *RESTRICT beta, const int nk, const int K)
-{
-    const ST_int *RESTRICT lvB = D->lvB;
-    const size_t N = (size_t)D->N;
-    ST_double s[HDFE_COEF_KMAX];
-    for (ST_int i = i0; i < i1; i++)
-    {
-        const ST_double *af = a + (size_t)(lvB[i] - 1) * K;
-        for (int k = 0; k < K; k++)
-            s[k] = af[k];
-        for (int h = 0; h < nk; h++)
-        {
-            const ST_double *bj = beta + (size_t)(D->off[h] + D->lvk[h][i] - 1) * K;
-            for (int k = 0; k < K; k++)
-                s[k] += bj[k];
-        }
-        for (int k = 0; k < K; k++)
-            X[(size_t)k * N + i] -= s[k];
-    }
-}
-
 void hdfe_coef_rowplan_free(hdfe_coef_rowplan *R)
 {
     free(R->tbuf);
@@ -2629,23 +2605,23 @@ void hdfe_coef_rows_residual(const hdfe_coef_rows *D, ST_double *X, int K, const
         const ST_int i0 = blk * tile, i1 = N - i0 > tile ? i0 + tile : N;
         if (nk == 1)
         {
-            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 1, KK))
+            HDFE_COEF_K_DISPATCH(K, hdfe_coef_residual_block(D, X, i0, i1, a, beta, 1, KK))
         }
         else if (K <= 6 && nk == 2)
         {
-            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 2, KK))
+            HDFE_COEF_K_DISPATCH(K, hdfe_coef_residual_block(D, X, i0, i1, a, beta, 2, KK))
         }
         else if (K <= 6 && nk == 3)
         {
-            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 3, KK))
+            HDFE_COEF_K_DISPATCH(K, hdfe_coef_residual_block(D, X, i0, i1, a, beta, 3, KK))
         }
         else if (K <= 6 && nk == 4)
         {
-            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, 4, KK))
+            HDFE_COEF_K_DISPATCH(K, hdfe_coef_residual_block(D, X, i0, i1, a, beta, 4, KK))
         }
         else
         {
-            HDFE_COEF_K_DISPATCH(K, hcc_rows_residual(D, X, i0, i1, a, beta, nk, KK))
+            HDFE_COEF_K_DISPATCH(K, hdfe_coef_residual_block(D, X, i0, i1, a, beta, nk, KK))
         }
     }
 }

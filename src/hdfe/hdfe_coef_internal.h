@@ -443,6 +443,31 @@ void hdfe_coef_rowplan_free(hdfe_coef_rowplan *R);
 void hdfe_coef_rows_rhs(const hdfe_coef_rows *D, const hdfe_coef_rowplan *R, const ST_double *X,
                         int K, ST_double *a0, ST_double *g, ST_double *f0, ST_double *scale);
 
+/* x -= a[level of B] + the coefficients of the row's kept levels */
+HDFE_COEF_KERNEL void hdfe_coef_residual_block(const hdfe_coef_rows *D, ST_double *RESTRICT X,
+                                               ST_int i0, ST_int i1, const ST_double *RESTRICT a,
+                                               const ST_double *RESTRICT beta, const int nk,
+                                               const int K)
+{
+    const ST_int *RESTRICT lvB = D->lvB;
+    const size_t N = (size_t)D->N;
+    ST_double s[HDFE_COEF_KMAX];
+    for (ST_int i = i0; i < i1; i++)
+    {
+        const ST_double *af = a + (size_t)(lvB[i] - 1) * K;
+        for (int k = 0; k < K; k++)
+            s[k] = af[k];
+        for (int h = 0; h < nk; h++)
+        {
+            const ST_double *bj = beta + (size_t)(D->off[h] + D->lvk[h][i] - 1) * K;
+            for (int k = 0; k < K; k++)
+                s[k] += bj[k];
+        }
+        for (int k = 0; k < K; k++)
+            X[(size_t)k * N + i] -= s[k];
+    }
+}
+
 /* X -= D_B a + Dk beta */
 void hdfe_coef_rows_residual(const hdfe_coef_rows *D, ST_double *X, int K, const ST_double *a,
                              const ST_double *beta);

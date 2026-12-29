@@ -225,6 +225,8 @@ OTHER = (
     "#define HDFE_LISTED_MIN_SEEDS 2\n"
     "#define HDFE_ORDER_RANGE_LEVELS 1000000\n"
     "#define REMAP_SCATTER_CODES 32\n"
+    "#define REMAP_WIDE_ROWS 256\n"
+    "#define REMAP_SPEC_CODES 128\n"
     "#define HDFE_COUNT_FAR_SLOTS 64\n"
     "#define HDFE_COUNT_BLOCK_ENTRIES 4096\n"
     "#define HDFE_SEEDED_TABLE_ENTRIES 1048576\n"

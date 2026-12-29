@@ -498,11 +498,52 @@ static void repeated_columns(void)
     free(x);
 }
 
+/* Interleave the codes owned by four row blocks. The small thresholds
+ * exercise the wider bitset and the scatter of newly numbered levels.
+ * A value outside the sampled range must restart the column cleanly. */
+static void interleaved_codes(void)
+{
+    enum { N = 32768, B = 8192, L = 1024 };
+    double *x = malloc(N * sizeof(*x));
+    ST_int *levels = malloc(N * sizeof(*levels));
+    assert(x && levels);
+    threads(4);
+    for (int late = 0; late <= 1; late++) {
+        for (int i = 0; i < N; i++) x[i] = 4 * (i % L) + i / B;
+        /* Keep just the first copy of the last code in each block. */
+        for (int b = 0; b < 4; b++)
+            for (int i = 2 * L - 1; i < B; i += L) x[b * B + i] = b;
+        if (late) x[N - 2] = 8192;
+        HDFE_RemapOrder o;
+        ST_int count;
+        assert(!hdfe_remap_levels_ordered(x, N, levels, &count, &o));
+        assert(count == 4 * L + late);
+        for (int i = 0; i < N; i++) {
+            const int code = (int)x[i];
+            const int level = code == 8192 ? count : (code % 4) * L + code / 4 + 1;
+            assert(levels[i] == level);
+        }
+        if (o.num_single >= 0) {
+            assert(o.num_single == 4 + late);
+            for (int b = 0; b < 4; b++) {
+                assert(o.single_rows[b] == b * B + L - 1);
+                for (int i = 0; i < L; i++) assert(o.first_row[b * L + i] == b * B + i);
+            }
+            if (late) assert(o.first_row[count - 1] == N - 2 && o.single_rows[4] == N - 2);
+        }
+        free(o.single_rows);
+        free(o.first_row);
+    }
+    free(levels);
+    free(x);
+}
+
 int main(void)
 {
     mock.ismissing = mock_missing;
     mock.spoutsml = mock_out;
     repeated_columns();
+    interleaved_codes();
     int listed = 0, with_drops = 0, listed_drops = 0, fallback = 0, kept_listed = 0, kept_renumbered = 0;
     int counted = 0, kept_counted = 0;
     for (int c = 0; c < 2500; c++) {
