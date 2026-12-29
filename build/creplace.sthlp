@@ -41,8 +41,9 @@ versions of {cmd:replace}.
 {pstd}
 {cmd:creplace} runs a statement in C when the dataset, and the range of
 {cmd:in}, have at least 10,000 observations for an integer or {cmd:str}{it:#}
-target. For a {cmd:float} or {cmd:double} target it takes 50,000 with a function or
-an {cmd:if} condition, 150,000 with plain arithmetic and 20,000 with {cmd:by}.
+target. For a {cmd:float} or {cmd:double} target it takes 20,000 with {cmd:by},
+a subscript or {cmd:sum()}, 50,000 with another function or an {cmd:if}
+condition, and 100,000 with plain arithmetic.
 
 {pstd}
 The expression and the condition may use variables, numbers, scalars, results
@@ -50,8 +51,14 @@ such as {cmd:r(mean)}, operators, subscripts such as {cmd:x[_n-1]}, strings, and
 functions of {helpb cgenerate} except random numbers.
 
 {pstd}
-Stata's {cmd:replace} runs the other statements: a result that needs a wider
-storage type, a {cmd:strL}, random numbers, time-series operators, other functions,
+For some assignments to integer variables over at least 50,000 observations,
+Stata widens the variable at the first value that does not fit and C
+fills it. For example, {cmd:creplace count = count + 0.5} can use this path.
+If the first 256 rows leave the final type uncertain, {cmd:replace} runs
+the statement.
+
+{pstd}
+Stata's {cmd:replace} handles {cmd:strL}, random numbers, time-series operators, other functions,
 and datasets with more than 2,147,483,647 observations. Results are those of
 {cmd:replace} to the last bit.
 One exception: a quotient below about -1.8e308 is missing at once, where

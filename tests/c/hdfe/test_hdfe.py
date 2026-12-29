@@ -207,8 +207,9 @@ def test_hdfe_sample_parallel_native(parallel):
     keep the rows a round-by-round recount keeps, PPML sample selection must remove and classify
     the rows a recount every round does, the renumbered factors (levels, counts and weighted
     counts) must match bit for bit with and without dropped rows, connected components must
-    match a rank-based union-find on disconnected designs, and the nesting check must agree. It
-    also checks that every path runs serially inside a parallel region.
+    match a rank-based union-find on disconnected designs, and the nesting check must agree.
+    Pairwise degrees of freedom are checked before and after adding a last-row bridge.
+    It also checks that every path runs serially inside a parallel region.
     """
     run_program("ctools-hdfe-sample-", "hdfe_sample_parallel", parallel)
 
@@ -248,7 +249,8 @@ def test_hdfe_sample_ordered_native(variant, parallel, thresholds):
     "other" build uses other thresholds. It also drops arbitrary rows through keep flags
     (hdfe_singletons_from_keep, listed and not), compares the factors with hdfe_build_factors on
     the same flags, and checks that ppml_fe_sample_is_whole returns true exactly when PPML
-    sample selection removes no row.
+    sample selection removes no row. Batched columns include sparse fractional labels,
+    both signs of zero and a new singleton after the prefix.
     """
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-ordered-") as tmp:
         run_test(Path(tmp), "hdfe_sample_ordered_" + variant, thresholds + harness("hdfe_sample_ordered"),

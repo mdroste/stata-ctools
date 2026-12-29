@@ -243,8 +243,10 @@ int cio_blob_file(const cio_dataset *dataset)
 
 /* Rows per unit of the parallel store. A unit stores its rows of every
  * column in turn, so the rows' records in Stata's observation-major data
- * stay in cache while each column is written. */
-#define CIO_STORE_ROWS 8192
+ * stay in cache while each column is written. On the 200k-row arm64
+ * benchmarks/profiles.do import_spss case, 1024 vs 8192 rows reduced
+ * the store from 5.5 to 4.7 ms. At 1M both took about 15 ms. */
+#define CIO_STORE_ROWS 1024
 
 int cio_load(cio_dataset *dataset)
 {

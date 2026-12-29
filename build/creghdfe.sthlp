@@ -688,6 +688,9 @@ Stata may write the copy to disk when it exceeds {cmd:c(max_preservemem)}.
 {phang}
 {opt verbose} displays progress and elapsed times. {cmd:reghdfe}'s
 {opt verbose(#)} is accepted: a positive level does the same.
+When Stata posts {cmd:e(sample)} while the fit runs, the timing table
+shows the time to post the sample and the time to wait for and collect
+the fit. Both times are already included in the wall clock total.
 
 {phang}
 {opt level(#)} and the other {help estimation options:display options}

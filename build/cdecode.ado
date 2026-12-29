@@ -107,7 +107,7 @@ program define _cdecode_impl, rclass
     local have_plugin 0
     * Above Stata's plugin limit of 2^31-1 observations Stata decodes everything.
     if !(_N > 2147483647) {
-        local __ado_protocol "11"
+        local __ado_protocol "12"
         capture plugin call ctools_plugin, "version"
         if !_rc & "`ctools_plugin_protocol'" == "`__ado_protocol'" local have_plugin 1
         else {
@@ -640,7 +640,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

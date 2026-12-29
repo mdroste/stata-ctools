@@ -33,6 +33,7 @@
 #include <errno.h>
 
 #include "ctools_threads.h"
+#include "ctools_cancel.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -170,16 +171,13 @@ static size_t compute_adaptive_chunk_size(size_t nobs, bool all_numeric)
         base_chunk_size = base_chunk_size * 5;
     }
 
-    /* Cap at 10% of total rows or 100K rows */
-    size_t max_chunk = nobs / 10;
-    if (max_chunk < CTOOLS_EXPORT_CHUNK_SIZE) {
-        max_chunk = CTOOLS_EXPORT_CHUNK_SIZE;
-    }
-    if (max_chunk > 100000) {
-        max_chunk = 100000;
-    }
-
-    return (base_chunk_size < max_chunk) ? base_chunk_size : max_chunk;
+    /* Round to complete waves so short and numeric files also use the
+     * full team, and the last wave does not leave most workers idle. */
+    size_t threads = (size_t)ctools_get_max_threads();
+    if (threads < 2 || nobs < CTOOLS_EXPORT_CHUNK_SIZE)
+        return base_chunk_size;
+    size_t waves = 1 + (nobs - 1) / (threads * base_chunk_size);
+    return 1 + (nobs - 1) / (waves * threads);
 }
 
 /* ========================================================================
@@ -509,21 +507,20 @@ static ST_retcode export_mmap(size_t nobs, size_t avg_row_size, size_t chunk_siz
     return 0;
 }
 
-/*
-    Parallel pwrite export path.
+/* Submission is all-or-nothing. Keep the same ordering and error checks
+ * if the pool cannot allocate work items for a wave. */
+static void submit_format_wave(ctools_persistent_pool *pool, format_chunk_args_t *args, size_t count)
+{
+    if (ctools_persistent_pool_submit_batch(pool, format_chunk_thread, args, count, sizeof(*args)))
+        for (size_t i = 0; i < count; i++) format_chunk_thread(&args[i]);
+}
 
-    Uses a sliding-window approach: only num_threads buffers are allocated
-    (not num_chunks), and chunks are processed in waves. This dramatically
-    reduces memory for large datasets.
-    Example: 10M rows at 10K/chunk = 1000 chunks * 2.4MB = 2.4GB
-             -> 8 threads * 2.4MB = 19MB
-*/
+/* Parallel pwrite keeps two waves of buffers live, one to format while
+ * the main thread writes the other. */
 static ST_retcode export_pwrite(size_t nobs, size_t mean_row_size, size_t chunk_size,
-                                 size_t num_chunks, size_t chunk_buffer_size,
                                  char *header_buf, size_t header_len,
                                  ctools_persistent_pool *pool)
 {
-    /* mean_row_size only estimates the pre-size; buffers come sized. */
     char msg[512];
     ST_retcode ret = 0;
 
@@ -531,6 +528,20 @@ static ST_retcode export_pwrite(size_t nobs, size_t mean_row_size, size_t chunk_
     size_t max_threads = (size_t)ctools_get_max_threads();
     if (max_threads < 1) max_threads = 1;
     size_t wave_size = max_threads;
+    /* Let faster workers take a second and third task before each write
+     * barrier. On 12 ARM cores the 1M-row benchmarks/profiles.do panel
+     * took 55 ms vs 67 ms with one task per worker. Keep the same rows
+     * per wave, and respect a threads() limit below the pool size. */
+    const size_t reserve = row_reserve_bytes();
+    const size_t row_size = g_ctx.actual_avg_row_size;
+    if (max_threads > 1 && pool->num_workers <= max_threads &&
+        max_threads <= CEXPORT_IO_MAX_BATCH / 3 && chunk_size / 3 * row_size >= reserve) {
+        wave_size *= 3;
+        chunk_size = (chunk_size + 2) / 3;
+    }
+    size_t num_chunks = (nobs + chunk_size - 1) / chunk_size;
+    size_t chunk_buffer_size = chunk_size * row_size * 12 / 10 + 4096;
+    if (chunk_buffer_size < reserve) chunk_buffer_size = reserve;
     if (wave_size > num_chunks) wave_size = num_chunks;
 
     /* Initialize arena for small metadata allocations */
@@ -543,7 +554,7 @@ static ST_retcode export_pwrite(size_t nobs, size_t mean_row_size, size_t chunk_
 
     /* Allocate 2x wave_size buffer pointers for double-buffered pipeline */
     size_t total_buffers = wave_size * 2;
-    if (total_buffers > num_chunks + wave_size) total_buffers = num_chunks + wave_size;
+    if (total_buffers > num_chunks) total_buffers = num_chunks;
     char **wave_buffers = (char **)ctools_arena_alloc(arena, total_buffers * sizeof(char *));
     size_t *wave_sizes = (size_t *)ctools_arena_alloc(arena, total_buffers * sizeof(size_t));
 
@@ -648,9 +659,7 @@ static ST_retcode export_pwrite(size_t nobs, size_t mean_row_size, size_t chunk_
         chunk_args[wave_start + w].bytes_written = 0;
         chunk_args[wave_start + w].success = 0;
     }
-    for (size_t w = 0; w < wave_count; w++) {
-        ctools_persistent_pool_submit(pool, format_chunk_thread, &chunk_args[wave_start + w]);
-    }
+    submit_format_wave(pool, chunk_args, wave_count);
     ctools_persistent_pool_wait(pool);
 
     for (size_t w = 0; w < wave_count; w++) {
@@ -698,9 +707,7 @@ static ST_retcode export_pwrite(size_t nobs, size_t mean_row_size, size_t chunk_
         }
 
         /* Submit format tasks for next wave to pool */
-        for (size_t w = 0; w < next_count; w++) {
-            ctools_persistent_pool_submit(pool, format_chunk_thread, &chunk_args[next_start + w]);
-        }
+        submit_format_wave(pool, chunk_args + next_start, next_count);
 
         /* Write current wave from main thread using batched I/O */
         ssize_t batch_written = cexport_io_write_batch(&outfile, batch_entries, wave_count);
@@ -863,21 +870,39 @@ static ST_retcode cexport_fmtcheck(void)
 /* Validate the complete column before the ado omits its formatted copy. */
 static ST_retcode cexport_datafmtcheck(void)
 {
-    char format[256], cell[CEXPORT_NUMBER_RESERVE];
+    char format[256];
     cexport_numfmt *f = NULL;
     if (!SF_macro_use("___cexport_fmtq", format, sizeof(format)) &&
         strlen(format) < sizeof(format) - 1) f = cexport_numfmt_compile(format);
-    bool ok = f != NULL;
-    const ST_int last = SF_in2();
-    for (size_t i = (size_t)SF_in1(); ok && last > 0 && i <= (size_t)last; i++) {
-        double value;
-        if ((i & 4095) == 0 && SF_poll()) { free(f); return 1; }
-        ST_retcode rc = SF_vdata(1, (ST_int)i, &value);
-        if (rc) { free(f); return rc; }
-        ok = cexport_numfmt_render(f, value, cell) >= 0;
+    if (!f) return SF_macro_save("___cexport_fmtok", "0");
+    const ST_int first = SF_in1(), last = SF_in2();
+    const size_t n = last > 0 && last >= first ? (size_t)(last - first) + 1 : 0;
+    ST_IIIDp read_number = (_stata_)->safevdata;
+    int invalid = 0, read_rc = 0;
+#ifdef _OPENMP
+    int threads = ctools_get_max_threads();
+    if (n / CTOOLS_EXPORT_CHUNK_SIZE < (size_t)threads)
+        threads = (int)(n / CTOOLS_EXPORT_CHUNK_SIZE);
+    if (threads < 1) threads = 1;
+#pragma omp parallel for schedule(static) num_threads(threads) if(threads > 1) reduction(|:invalid) reduction(max:read_rc)
+#endif
+    for (size_t start = 0; start < n; start += 4096) {
+        if (invalid || ctools_cancel_requested()) continue;
+        size_t stop = n - start < 4096 ? n : start + 4096;
+        for (size_t i = start; i < stop; i++) {
+            double value;
+            ST_retcode rc = read_number(1, first + (ST_int)i, &value);
+            if (rc || !cexport_numfmt_fits(f, value)) {
+                read_rc = rc;
+                invalid = 1;
+                break;
+            }
+        }
     }
     free(f);
-    return SF_macro_save("___cexport_fmtok", ok ? "1" : "0");
+    if (ctools_cancel_requested()) return 1;
+    if (read_rc) return read_rc;
+    return SF_macro_save("___cexport_fmtok", invalid ? "0" : "1");
 }
 
 ST_retcode cexport_main(const char *args)
@@ -1026,14 +1051,11 @@ ST_retcode cexport_main(const char *args)
         if (num_threads < 1) num_threads = 1;
     }
 
-    size_t chunk_buffer_size;
     if (avg_row_size > SIZE_MAX / chunk_size) {
         SF_error("cexport: buffer size overflow\n");
         cexport_context_cleanup(&g_ctx);
         return 920;
     }
-    chunk_buffer_size = chunk_size * avg_row_size * 12 / 10 + 4096;
-    if (chunk_buffer_size < row_reserve_bytes()) chunk_buffer_size = row_reserve_bytes();
 
     /* Format header */
     char *header_buf = NULL;
@@ -1105,8 +1127,7 @@ ST_retcode cexport_main(const char *args)
                 if (export_rc == CEXPORT_RETRY_PWRITE) {
                     ctools_arena_free(&g_ctx.chunk_arena);
                     g_ctx.io_backend = CEXPORT_IO_PWRITE;
-                    export_rc = export_pwrite(nobs, mean_row_size, chunk_size, num_chunks,
-                                               chunk_buffer_size, header_copy, header_len, pool);
+                    export_rc = export_pwrite(nobs, mean_row_size, chunk_size, header_copy, header_len, pool);
                 } else {
                     free(header_copy);
                 }
@@ -1115,8 +1136,7 @@ ST_retcode cexport_main(const char *args)
             g_ctx.time_write = ctools_timer_seconds() - t_phase - g_ctx.time_format;
         } else {
             double t_format_start = ctools_timer_seconds();
-            export_rc = export_pwrite(nobs, mean_row_size, chunk_size, num_chunks,
-                                       chunk_buffer_size, header_buf, header_len, pool);
+            export_rc = export_pwrite(nobs, mean_row_size, chunk_size, header_buf, header_len, pool);
             g_ctx.time_format = ctools_timer_seconds() - t_format_start;
             g_ctx.time_write = ctools_timer_seconds() - t_phase - g_ctx.time_format;
         }

@@ -484,16 +484,15 @@ program define _cstatsby_impl, rclass
         c_local __cstatsby_route generic
         c_local __cstatsby_fake 0
         if `fakepost' & "`est_hold'" != "" quietly estimates restore `est_hold'
-        * statsby's touse: 1 for the observations it groups, missing for the
-        * others
-        tempvar stouse
-        _ctools_mark `stouse' `macval(cmdif)' `cmdin'
-        if `"`missing'"' == "" {
-            if `"`by'"' != "" {
-                markout `stouse' `by', strok
-            }
+        * Only the whole-sample retry of a qualified command needs statsby's
+        * stouse (1 for grouped rows, missing otherwise). The plugin handles
+        * missing keys when it forms groups.
+        if `"`basepop'`cmdin'`cmdif'"' != "" {
+            tempvar stouse
+            _ctools_mark `stouse' `macval(cmdif)' `cmdin'
+            if "`missing'" == "" & "`by'" != "" markout `stouse' `by', strok
+            quietly replace `stouse' = . if `stouse' == 0
         }
-        quietly replace `stouse' = . if `stouse' == 0
 
         // run the command using the entire dataset
         _prefix_clear, e r
@@ -800,8 +799,6 @@ program define _cstatsby_impl, rclass
         unab allv : _all
         local mine `touse' `basepvar' `stouse'
         local uvars : list allv - mine
-        frame put `uvars' in 1/1, into(`work')
-        c_local __cstatsby_frames `rframe' `rowsf' `work'
         local scal
         forval i = 1/`K' {
             tempname s`i'
@@ -831,6 +828,32 @@ program define _cstatsby_impl, rclass
                 if !_rc & strpos("`sortvars0' ", "`tskeys' ") == 1 local worksort `sortvars0'
             }
         }
+        * Only copy columns the group command reads. The prefix has already
+        * applied if/in, and expressions are evaluated in the main frame.
+        * Keep the complete frame for user programs and unrestricted syntax.
+        * At 1M rows of benchmarks/profiles.do, statsby_generic (ci means)
+        * takes 106 ms with one column vs 456 ms with all 20.
+        if "`route'" == "fast" & inlist("`fkind'", "mean", "regress") {
+            local needed `fvars' `fwvar'
+            local uvars : list uvars & needed
+        }
+        else if "`route'" == "generic" & inlist("`cmdname'", "ci", "correlate", ///
+            "summarize", "regress", "mean", "logit", "probit") & ///
+            `"`wgt'`rest'"' == "" & ustrregexm(`"`cmdargs'"', "^[A-Za-z0-9_ ]+$") {
+            local needed `cmdargs'
+            local ok 1
+            if "`cmdname'" == "ci" {
+                gettoken sub needed : needed
+                local ok = "`sub'" == "means"
+            }
+            if `ok' & "`needed'" != "" & ustrregexm(`"`cmdopts'"', "^ *(level[(][0-9.]+[)])? *$") {
+                local needed `needed' `worksort'
+                local unknown : list needed - uvars
+                if "`unknown'" == "" local uvars : list uvars & needed
+            }
+        }
+        frame put `uvars' in 1/1, into(`work')
+        c_local __cstatsby_frames `rframe' `rowsf' `work'
         * with saving() the data stay, and e(sample) of the last group's
         * results is marked in them (in a work frame it goes with the frame)
         local esvar
@@ -1806,7 +1829,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

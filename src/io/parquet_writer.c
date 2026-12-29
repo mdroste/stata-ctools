@@ -372,10 +372,10 @@ static inline uint64_t text_hash(const uint8_t *s, size_t n)
  * entries are then merged in row order, which gives every value the code
  * of its first appearance in the column, and the codes are translated part
  * by part. The result is the one a single pass gives, whatever the threads.
- * The first part goes first: when its entries alone are too many, so are the
- * column's, and the other parts only measure their values. */
+ */
 #define PQW_TEXT_PART ((size_t)1 << 16)
 #define PQW_TEXT_PARTS 16
+#define PQW_INITIAL_TABLE 1024
 
 typedef struct
 {
@@ -473,22 +473,50 @@ static int part_add(text_part *p, uint32_t row, uint64_t h)
     return 1;
 }
 
-/* Lengths and local codes of rows p->r0 .. p->r1-1 */
+/* Each occupied bit stands for at least one distinct value. Counting just
+ * the first value to set it gives lower bounds on both dictionary limits.
+ * A collision can only send us to the exact table. Stop trying this shortcut
+ * if the prefix already repeats enough to favor dictionary encoding. */
+static int plain_text(const col_plan *c, size_t n, size_t limit)
+{
+    if (n < PQW_INITIAL_TABLE)
+        return 0;
+    const size_t bits = PQW_DICT_BYTES / 4; /* even an empty entry costs four bytes */
+    uint64_t *seen = calloc(bits / 64, sizeof(*seen));
+    if (!seen)
+        return 0;
+    size_t entries = 0, bytes = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        if (i && entries * 2 < i)
+            break;
+        const char *v = c->data->str[i];
+        size_t l = c->len[i];
+        size_t bit = text_hash((const uint8_t *)(v ? v : ""), l) & (bits - 1);
+        uint64_t mask = UINT64_C(1) << (bit % 64);
+        if (!(seen[bit / 64] & mask))
+        {
+            seen[bit / 64] |= mask;
+            bytes += 4 + l;
+            if (++entries > limit || bytes > PQW_DICT_BYTES)
+                break;
+        }
+    }
+    free(seen);
+    return entries > limit || bytes > PQW_DICT_BYTES;
+}
+
+/* Local codes of rows p->r0 .. p->r1-1 */
 static void part_build(col_plan *c, text_part *p, size_t limit)
 {
     char *const *s = c->data->str;
     text_table t;
-    if (!table_init(&t, 1024))
+    if (!table_init(&t, PQW_INITIAL_TABLE))
         p->nomem = 1;
-    for (size_t i = p->r0; i < p->r1; i++)
+    for (size_t i = p->r0; i < p->r1 && !p->over && !p->nomem; i++)
     {
         const char *v = s[i] ? s[i] : "";
-        size_t l = c->data->len ? c->data->len[i] : strlen(v);
-        if (l > (size_t)INT32_MAX)
-            l = (size_t)INT32_MAX;
-        c->len[i] = (uint32_t)l;
-        if (p->over || p->nomem)
-            continue;
+        size_t l = c->len[i];
         uint64_t h = text_hash((const uint8_t *)v, l);
         size_t at = 0;
         uint32_t e = table_find(&t, c, p->rows, h, v, (uint32_t)l, &at);
@@ -525,13 +553,14 @@ static void part_remap(col_plan *c, const text_part *p, const uint32_t *map)
 
 static int plan_text(col_plan *c, size_t n)
 {
-    c->len = malloc((n ? n : 1) * sizeof(uint32_t));
-    c->idx = malloc((n ? n : 1) * sizeof(uint32_t));
-    if (!c->len || !c->idx)
-        return PQW_ERR_MEMORY;
     size_t limit = n < 64 ? n : n / 2;
     if (limit < 1)
         limit = 1;
+    if (plain_text(c, n, limit))
+        return 0;
+    c->idx = malloc((n ? n : 1) * sizeof(uint32_t));
+    if (!c->idx)
+        return PQW_ERR_MEMORY;
     size_t np = n / PQW_TEXT_PART;
     if (np < 1)
         np = 1;
@@ -544,11 +573,9 @@ static int plan_text(col_plan *c, size_t n)
         parts[q].r0 = n * q / np;
         parts[q].r1 = n * (q + 1) / np;
     }
-    part_build(c, &parts[0], limit);
-    for (size_t q = 1; q < np; q++)
+    for (size_t q = 0; q < np; q++)
     {
         text_part *p = &parts[q];
-        p->over = parts[0].over;
 #pragma omp task firstprivate(p) shared(c, limit)
         part_build(c, p, limit);
     }
@@ -574,7 +601,7 @@ static int plan_text(col_plan *c, size_t n)
         size_t total = 0, bytes = 0;
         for (size_t q = 0; q < np; q++)
             total += parts[q].n;
-        size_t cap = 1024;
+        size_t cap = PQW_INITIAL_TABLE;
         while (cap < 2 * total)
             cap *= 2;
         text_table t;
@@ -1322,14 +1349,17 @@ static inline int text_ok(const char *s, size_t n)
 
 /* Whether rows r0..r1-1 of a column can be written: text must be UTF-8,
  * dates within Parquet's int32 days and timestamps within int64 ms. */
-static int rows_ok(pqw_kind kind, const pqw_column_data *c, size_t r0, size_t r1)
+static int rows_ok(col_plan *plan, size_t r0, size_t r1)
 {
+    pqw_kind kind = plan->kind;
+    const pqw_column_data *c = plan->data;
     if (kind == PQW_STRING)
     {
         for (size_t i = r0; i < r1; i++)
         {
             const char *s = c->str[i];
             size_t n = c->len ? c->len[i] : s ? strlen(s) : 0;
+            plan->len[i] = n > (size_t)INT32_MAX ? INT32_MAX : (uint32_t)n;
             if (!text_ok(s, n))
                 return 0;
         }
@@ -1354,8 +1384,7 @@ static int rows_ok(pqw_kind kind, const pqw_column_data *c, size_t r0, size_t r1
 
 /* The first of the columns first..first+count-1 holding a value that cannot
  * be written, or -1; checked in parallel */
-static int refused_column(const pqw_writer *w, int first, int count, const pqw_column_data *cols,
-                          int threads)
+static int refused_column(const pqw_writer *w, int first, int count, col_plan *plans, int threads)
 {
     const size_t n = w->rows, step = (size_t)1 << 16, units = (n + step - 1) / step;
     int bad = count;
@@ -1366,7 +1395,7 @@ static int refused_column(const pqw_writer *w, int first, int count, const pqw_c
             pqw_kind kind = w->kinds[first + j];
             if (j >= bad || (kind != PQW_STRING && kind != PQW_DATE && kind != PQW_TIMESTAMP))
                 continue;
-            if (!rows_ok(kind, &cols[j], u * step, (u + 1) * step < n ? (u + 1) * step : n))
+            if (!rows_ok(&plans[j], u * step, (u + 1) * step < n ? (u + 1) * step : n))
                 bad = j;
         }
     return bad < count ? first + bad : -1;
@@ -1391,9 +1420,7 @@ int pqw_add_columns(pqw_writer *w, int first, int count, const pqw_column_data *
     if (threads < 1)
         threads = 1;
     double t0 = now();
-    w->bad_column = refused_column(w, first, count, cols, threads);
-    if (w->bad_column >= 0)
-        return 459;
+    w->bad_column = -1;
     size_t n = w->rows;
     encode_job e;
     memset(&e, 0, sizeof(e));
@@ -1428,6 +1455,22 @@ int pqw_add_columns(pqw_writer *w, int first, int count, const pqw_column_data *
     {
         e.plans[j].data = &cols[j];
         e.plans[j].kind = w->kinds[first + j];
+        if (e.plans[j].kind == PQW_STRING)
+        {
+            e.plans[j].len = malloc((n ? n : 1) * sizeof(uint32_t));
+            if (!e.plans[j].len)
+            {
+                encode_fail(&e, PQW_ERR_MEMORY);
+                break;
+            }
+        }
+    }
+    /* Keep the lengths from UTF-8 validation for dictionary and page planning. */
+    if (!atomic_load(&e.failed))
+    {
+        w->bad_column = refused_column(w, first, count, e.plans, threads);
+        if (w->bad_column >= 0)
+            encode_fail(&e, 459);
     }
 
     /* Text columns are measured and dictionary-encoded as tasks of their

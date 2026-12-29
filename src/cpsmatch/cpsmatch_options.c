@@ -255,6 +255,7 @@ int cpsmatch_parse_options(const char *args, cpsmatch_options *opts)
         {"effects", offsetof(cpsmatch_options, effects)},
         {"samplevar", offsetof(cpsmatch_options, samplevar)},
         {"warn", offsetof(cpsmatch_options, warn)},
+        {"checkscores", offsetof(cpsmatch_options, check_scores)},
         {"kdirect", offsetof(cpsmatch_options, kernel_direct)},
         {"radall", offsetof(cpsmatch_options, radius_all)},
     };

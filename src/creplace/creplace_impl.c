@@ -49,29 +49,39 @@ enum
     CR_LEFT_SUB,
     CR_LEFT_MUL,
     CR_LEFT_DIV,
-    CR_SELF_DIV
+    CR_SELF_DIV,
+    CR_PAIR_ADD,
+    CR_PAIR_SUB,
+    CR_PAIR_MUL,
+    CR_PAIR_DIV,
+    CR_PAIR_AFFINE
 };
 
 static cr_stream cr_stream_plan(const cr_parser *p, int root, int target)
 {
     const ce_node *n = &p->nodes[root];
-    cr_stream plan = {-1, 0, 0, 0};
+    cr_stream plan = {-1, 0, 0, 0, 0};
     if (n->op == CE_CONST)
-        return (cr_stream){CE_CONST, 0, n->value, 0};
+        return (cr_stream){CE_CONST, 0, n->value, 0, 0};
     if (n->op == CE_VAR)
-        return (cr_stream){CE_VAR, n->a, 0, 0};
+        return (cr_stream){CE_VAR, n->a, 0, 0, 0};
     const ce_node *a = &p->nodes[n->a], *b = &p->nodes[n->b];
     if (n->op >= CE_ABS && n->op <= CE_MISSING && a->op == CE_VAR)
-        return (cr_stream){n->op, a->a, 0, 0};
+        return (cr_stream){n->op, a->a, 0, 0, 0};
+    if (n->op >= CE_ADD && n->op <= CE_DIV && a->op == CE_VAR && b->op == CE_VAR)
+        return (cr_stream){CR_PAIR_ADD + n->op - CE_ADD, a->a, 0, 0, b->a};
+    if (n->op == CE_ADD && a->op == CE_MUL && b->op == CE_VAR &&
+        p->nodes[a->a].op == CE_VAR && p->nodes[a->b].op == CE_CONST)
+        return (cr_stream){CR_PAIR_AFFINE, p->nodes[a->a].a, p->nodes[a->b].value, 0, b->a};
     if (n->op >= CE_ADD && n->op <= CE_DIV && a->op == CE_VAR && b->op == CE_CONST)
-        return (cr_stream){n->op, a->a, b->value, 0};
+        return (cr_stream){n->op, a->a, b->value, 0, 0};
     if (n->op >= CE_ADD && n->op <= CE_DIV && a->op == CE_CONST && b->op == CE_VAR)
-        return (cr_stream){CR_LEFT_ADD + n->op - CE_ADD, b->a, a->value, 0};
+        return (cr_stream){CR_LEFT_ADD + n->op - CE_ADD, b->a, a->value, 0, 0};
     if ((n->op == CE_MIN || n->op == CE_MAX) && a->op == CE_VAR && b->op == CE_CONST)
-        return (cr_stream){n->op, a->a, b->value, 0};
+        return (cr_stream){n->op, a->a, b->value, 0, 0};
     if (n->op == CE_INRANGE && a->op == CE_VAR && b->op == CE_CONST &&
         p->nodes[n->c].op == CE_CONST)
-        return (cr_stream){n->op, a->a, b->value, p->nodes[n->c].value};
+        return (cr_stream){n->op, a->a, b->value, p->nodes[n->c].value, 0};
     if (n->op == CE_ADD) {
         const int left_add = a->op == CE_CONST;
         const ce_node *mul = left_add ? b : a, *add = left_add ? a : b;
@@ -81,12 +91,12 @@ static cr_stream cr_stream_plan(const cr_parser *p, int root, int target)
             const ce_node *var = left_mul ? mb : ma, *factor = left_mul ? ma : mb;
             if (var->op == CE_VAR && factor->op == CE_CONST)
                 return (cr_stream){CR_AFFINE + left_add + 2 * left_mul,
-                                   var->a, factor->value, add->value};
+                                   var->a, factor->value, add->value, 0};
         }
     }
     if (n->op == CE_ADD && a->op == CE_VAR && a->a == target && b->op == CE_DIV &&
         p->nodes[b->a].op == CE_VAR && p->nodes[b->b].op == CE_CONST)
-        return (cr_stream){CR_SELF_DIV, p->nodes[b->a].a, p->nodes[b->b].value, 0};
+        return (cr_stream){CR_SELF_DIV, p->nodes[b->a].a, p->nodes[b->b].value, 0, 0};
     return plan;
 }
 
@@ -173,6 +183,16 @@ static CTOOLS_INLINE int cr_stream_rows(cr_stream plan, int target, int is_float
                 old = olds[i];                                                                     \
             else if ((rc = read_value(target, row, &old)))                                         \
                 goto finish;                                                                       \
+            double rhs = 0;                                                                        \
+            if (plan.op >= CR_PAIR_ADD)                                                            \
+            {                                                                                      \
+                if (plan.second == plan.source)                                                    \
+                    rhs = a;                                                                       \
+                else if (!create && plan.second == target)                                         \
+                    rhs = old;                                                                     \
+                else if ((rc = read_value(plan.second, row, &rhs)))                                \
+                    goto finish;                                                                   \
+            }                                                                                      \
             double value = (expression);                                                           \
             if (create)                                                                            \
             {                                                                                      \
@@ -274,6 +294,23 @@ static CTOOLS_INLINE int cr_stream_rows(cr_stream plan, int target, int is_float
     case CR_LEFT_DIV:
         CR_STREAM(ce_div(b, a, missing));
         break;
+    case CR_PAIR_ADD:
+        CR_STREAM(ce_add(a, rhs, missing));
+        break;
+    case CR_PAIR_SUB:
+        CR_STREAM(ce_sub(a, rhs, missing));
+        break;
+    case CR_PAIR_MUL:
+        CR_STREAM(ce_mul(a, rhs, missing));
+        break;
+    case CR_PAIR_DIV:
+        CR_STREAM(ce_div(a, rhs, missing));
+        break;
+    case CR_PAIR_AFFINE:
+        CR_STREAM(fabs(a) < limit && fabs(rhs) < 0x1p511
+                      ? a * b + rhs
+                      : ce_add(ce_mul(a, b, missing), rhs, missing));
+        break;
     case CR_SELF_DIV:
         CR_STREAM(ce_add(old, ce_div(a, b, missing), missing));
         break;
@@ -309,12 +346,12 @@ cr_stream creplace_stream_plan(const ce_parser *p, int root, int target)
     const ce_node *n = &p->nodes[root];
     /* (cr_stream_plan looks at the operands of every operation it knows) */
     if (n->op > CE_INRANGE)
-        return (cr_stream){-1, 0, 0, 0};
+        return (cr_stream){-1, 0, 0, 0, 0};
     cr_stream stream = cr_stream_plan(p, root, target);
     if (stream.op >= 0)
     {
         int nvars = SF_nvars();
-        if (nvars < 1 || target > nvars || stream.source > nvars)
+        if (nvars < 1 || target > nvars || stream.source > nvars || stream.second > nvars)
             stream.op = -1;
     }
     return stream;
@@ -328,6 +365,31 @@ int creplace_stream(cr_stream plan, int target, int is_float, int first, int las
     {
         plan.b = (double)(float)plan.b;
         is_float = 0;
+    }
+    /* For a constant already representable in the destination, the only
+     * per-row decision is whether to store. A successful write always
+     * counts, and the missing count follows from a single comparison. */
+    if (plan.op == CE_CONST && !is_float)
+    {
+        const ST_IIIDp read_value = IO_VDATA_FN;
+        const ST_IIID write_value = (_stata_)->safestore;
+        const double value = plan.b;
+        int changed = 0, rc = 0;
+        for (int i = 0; i < last - first + 1; i++)
+        {
+            double old;
+            if ((rc = read_value(target, first + i, &old)))
+                break;
+            if (old == value)
+                continue;
+            if ((rc = write_value(target, first + i, value)))
+                break;
+            changed++;
+        }
+        *changes += changed;
+        if (value >= SV_missval)
+            *to_missing += changed;
+        return rc;
     }
     return cr_stream_rows(plan, target, is_float, 0, NULL, first, last - first + 1, NULL, NULL,
                           changes, to_missing);
@@ -345,6 +407,14 @@ typedef struct
     char names[CR_SCAN], literals[CR_SCAN];
     int function, subscript, quote, count;
 } cr_scan;
+
+static void cr_scan_init(cr_scan *s, const char *text)
+{
+    s->p = text;
+    /* cr_append needs two empty strings, not two zero-filled 16 KiB buffers. */
+    s->names[0] = s->literals[0] = '\0';
+    s->function = s->subscript = s->quote = s->count = 0;
+}
 
 static int cr_listed(const char *list, const char *name, size_t len)
 {
@@ -558,8 +628,7 @@ static ST_retcode cr_scan_statement(void)
     int rc = SF_macro_save("_ctools_plugin_protocol", CTOOLS_PROTOCOL), nobs = SF_nobs();
     if (rc || SF_macro_use("_0", text, sizeof(text) - 1) || strlen(text) > 8000)
         return rc;
-    memset(&s, 0, sizeof(s));
-    s.p = text;
+    cr_scan_init(&s, text);
     while (*s.p == ' ')
         s.p++;
     size_t n = cr_ident(s.p);
@@ -589,8 +658,6 @@ static ST_retcode cr_scan_statement(void)
     if (next == 'n')
     {
         const char *p = s.p;
-        if ((rc = SF_macro_save("___cr_noby", "1"))) /* an error with by: */
-            return rc;
         if (cr_bound(&p, nobs, &first))
             return 0;
         last = first;
@@ -608,6 +675,17 @@ static ST_retcode cr_scan_statement(void)
             next = 0;
         if (first < 1 || last < first || last > nobs)
             return 0;
+        /* Below the smallest creplace crossover the ado will use replace
+         * for every storage type. Skip formatting bounds and exporting the
+         * plan unless the validation hook overrides that crossover. */
+        if (last - first + 1 < 10000)
+        {
+            char minimum[32] = {0};
+            if (!SF_macro_use("CTOOLS_creplace_min", minimum, sizeof(minimum) - 1) && !*minimum)
+                return 0;
+        }
+        if ((rc = SF_macro_save("___cr_noby", "1"))) /* an error with by: */
+            return rc;
     }
     if (next == ',')
     {
@@ -654,8 +732,7 @@ ST_retcode creplace_scan_condition(void)
     int rc = 0;
     if (SF_macro_use("_0", text, sizeof(text) - 1) || strlen(text) > 8000)
         return 0;
-    memset(&s, 0, sizeof(s));
-    s.p = text;
+    cr_scan_init(&s, text);
     while (*s.p == ' ')
         s.p++;
     if (cr_ident(s.p) != 2 || memcmp(s.p, "if", 2))
@@ -780,7 +857,7 @@ ST_retcode creplace_main(const char *args)
     for (int i = 0; i < p.count; i++)
         if (p.nodes[i].op == CE_VAR && p.nodes[i].a == target)
             old_node = i;
-    cr_stream stream = string ? (cr_stream){-1, 0, 0, 0} : cr_stream_plan(&p, root, target);
+    cr_stream stream = string ? (cr_stream){-1, 0, 0, 0, 0} : cr_stream_plan(&p, root, target);
     int is_float = !strcmp(type, "float");
     int stream_float = is_float;
     if (is_float && stream.op == CE_CONST &&

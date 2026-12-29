@@ -76,8 +76,46 @@ static void relu_drops(int n, const double *y, const double *x, const int *first
  for(int i=0;i<n;i++)assert(sep[i]==expected[i] && (z[i]>0)==expected[i]);
  free(sep);free(z);destroy(&s);
 }
+/* The IRLS update and the final refit must reproduce the standalone
+ * deviance, including across a tile boundary and below the weight floor. */
+static void check_means(void) {
+    enum { n = 515 };
+    double y[n], z[n], off[n], w[n], eta[n], mu[n], ref[n], next[n], zero[n] = {0};
+    double x[2 * n] = {0}, beta[] = {1, 1};
+    for (int i = 0; i < n; i++) {
+        y[i] = i % 7;
+        z[i] = (i % 23 - 11) * .12;
+        off[i] = (i % 5 - 2) * .1;
+        w[i] = 1 + i % 3;
+    }
+    z[255] = -80;
+    z[256] = log(y[256]) + 1e-5;
+    z[512] = 1.0;
+    for (int j = 0; j < 4; j++) {
+        const double *o = j & 1 ? off : NULL, *wt = j & 2 ? w : NULL;
+        memset(eta, 0, sizeof(eta));
+        memset(mu, 0, sizeof(mu));
+        ppml_step_means step;
+        ppml_next_weights nw = {next, 1.0, 0, 0, 0};
+        assert(!ppml_irls_step_means(y, z, o, wt, n, eta, mu, &step, &nw));
+        assert(step.floored_positive && !step.eta_not_finite && !step.mu_overflow);
+        assert(step.deviance == ppml_compute_deviance(y, z, o, wt, n));
+        assert(step.deviance == ppml_means_deviance(y, z, o, wt, n, ref));
+        assert(!memcmp(ref, mu, sizeof(mu)) && !memcmp(eta, z, sizeof(eta)));
+    }
+    int bad = 0, overflow = 0;
+    z[255] = 709.5;
+    ppml_irls_step_eta(x, n, 2, beta, z, zero, NULL, eta, &bad, &overflow);
+    assert(!bad && !overflow);
+    z[255] = 710.0;
+    z[256] = NAN;
+    ppml_irls_step_eta(x, n, 2, beta, z, zero, NULL, eta, &bad, &overflow);
+    assert(bad && overflow);
+}
+
 int main(void) {
  mock.spouterr=message;mock.spoutsml=message;
+ check_means();
  for(int run=0;run<30;run++) {
   HDFE_State s;init(&s,60,1);
   double y[60],x[120];int sep[60];

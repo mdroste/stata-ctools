@@ -41,6 +41,38 @@ static int bg_read_keys(const int *vars, int nby, int row, const double *prev, b
     return differs;
 }
 
+/* Stata has checked the sort order. For a single numeric key,
+ * equal endpoints certify all intervening rows. After four equal
+ * neighbors, bracket the run's end within this chunk, then bisect. */
+static int bg_skip_run(int var, double key, int *row, int last)
+{
+    for (int step = 8; *row < last; step *= 2)
+    {
+        int hi = last - *row < step ? last : *row + step;
+        double v;
+        int rc = SF_vdata(var, hi, &v);
+        if (rc)
+            return rc;
+        if (v == key)
+        {
+            *row = hi;
+            continue;
+        }
+        while (hi - *row > 1)
+        {
+            const int mid = *row + (hi - *row) / 2;
+            if ((rc = SF_vdata(var, mid, &v)))
+                return rc;
+            if (v == key)
+                *row = mid;
+            else
+                hi = mid;
+        }
+        break;
+    }
+    return 0;
+}
+
 int ctools_bygroups(const int *vars, int nby, int nobs, int workers, int **first_row, int *ngroups)
 {
     int *starts = NULL;
@@ -78,7 +110,7 @@ int ctools_bygroups(const int *vars, int nby, int nobs, int workers, int **first
             int first = 1 + c * BG_ROWS;
             int last = first + BG_ROWS - 1 < nobs ? first + BG_ROWS - 1 : nobs;
             bg_starts *s = &found[c];
-            int rc = 0, prev = 0;
+            int rc = 0, prev = 0, run = 0;
             /* The row above the chunk, or nothing before row 1. */
             int have = first > 1;
             if (have)
@@ -92,6 +124,7 @@ int ctools_bygroups(const int *vars, int nby, int nobs, int workers, int **first
                     break;
                 if (!have || differs)
                 {
+                    run = 0;
                     if (s->n == s->cap)
                     {
                         int cap = s->cap ? 2 * s->cap : 64;
@@ -106,6 +139,8 @@ int ctools_bygroups(const int *vars, int nby, int nobs, int workers, int **first
                     }
                     s->at[s->n++] = row - 1;
                 }
+                else if (nby == 1 && !strings && ++run == 4)
+                    rc = bg_skip_run(vars[0], keys[cur][0], &row, last);
                 have = 1;
                 prev = cur;
             }

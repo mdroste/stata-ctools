@@ -58,12 +58,28 @@ static inline int cexport_digit_count(uint64_t v)
     return t + (v >= cexport_pow10[t]);
 }
 
+/* Split a group of eight decimal places into independent pairs. */
+static inline void cexport_eight_digits(uint32_t v, char *p)
+{
+    uint32_t hi = v / 10000, lo = v % 10000;
+    memcpy(p,     CTOOLS_DIGIT_PAIRS + 2 * (hi / 100), 2);
+    memcpy(p + 2, CTOOLS_DIGIT_PAIRS + 2 * (hi % 100), 2);
+    memcpy(p + 4, CTOOLS_DIGIT_PAIRS + 2 * (lo / 100), 2);
+    memcpy(p + 6, CTOOLS_DIGIT_PAIRS + 2 * (lo % 100), 2);
+}
+
 /* Write v right to left ending before end, exactly width digits (zero padded
  * when width > 0, otherwise all digits of v > 0); returns the first digit. */
 static inline char *cexport_write_digits(uint64_t v, char *end, int width)
 {
     char *p = end;
     if (width > 0) {
+        if (width >= 8) {
+            p -= 8;
+            cexport_eight_digits((uint32_t)(v % 100000000), p);
+            v /= 100000000;
+            width -= 8;
+        }
         for (; width >= 2; width -= 2) {
             const char *pair = CTOOLS_DIGIT_PAIRS + (v % 100) * 2;
             v /= 100;
@@ -128,12 +144,10 @@ static inline int cexport_decimal_exponent(double m)
     uint64_t bits;
     memcpy(&bits, &m, sizeof(bits));
     int b = (int)((bits >> 52) & 0x7ff) - 1023;
+    /* For b = -17..63 this equals floor(b log10 2), in [-6,18].
+     * The significand in [1,2) can cross at most the next power. */
     int e = (b * 1233) >> 12;
-    if (e < -5) e = -5;
-    if (e > 18) e = 18;
-    while (e > -5 && m < cexport_pow10d[e + 5]) e--;
-    while (e < 18 && m >= cexport_pow10d[e + 6]) e++;
-    return e;
+    return e + (m >= cexport_pow10d[e + 6]);
 }
 
 static int cexport_double_to_str(double val, char *buf, int buf_size,
@@ -229,10 +243,15 @@ static int cexport_double_to_str(double val, char *buf, int buf_size,
         int precise_places = 18 - exponent;
         uint64_t precise = cexport_decimal_integer(magnitude, precise_places);
         int drop = precise_places - decimals;
-        uint64_t divisor = 1;
-        if (drop >= 0 && drop < 20) divisor = cexport_pow10[drop];
-        else for (int i = decimals; i < precise_places; i++) divisor *= 10;
-        uint64_t scaled = (precise + divisor / 2) / divisor;
+        /* Dropping 19 down to 16 or 8 significant digits is the common
+         * case. Keep the same intermediate and rounding at the precision cap. */
+        uint64_t scaled;
+        if (drop == 3) scaled = (precise + 500) / 1000;
+        else if (drop == 11) scaled = (precise + UINT64_C(50000000000)) / UINT64_C(100000000000);
+        else {
+            uint64_t divisor = cexport_pow10[drop];
+            scaled = (precise + divisor / 2) / divisor;
+        }
         /* Stata omits trailing fractional zeros and the leading integer zero
          * (".05"). Strip zeros arithmetically, then write in place. */
         int dec = decimals;
@@ -246,10 +265,12 @@ static int cexport_double_to_str(double val, char *buf, int buf_size,
                 return len;
             }
         } else {
-            while (dec >= 8 && scaled % 100000000 == 0) { scaled /= 100000000; dec -= 8; }
-            if (dec >= 4 && scaled % 10000 == 0) { scaled /= 10000; dec -= 4; }
-            if (dec >= 2 && scaled % 100 == 0) { scaled /= 100; dec -= 2; }
-            if (dec >= 1 && scaled % 10 == 0) { scaled /= 10; dec -= 1; }
+            if (dec && scaled % 10 == 0) {
+                while (dec >= 8 && scaled % 100000000 == 0) { scaled /= 100000000; dec -= 8; }
+                if (dec >= 4 && scaled % 10000 == 0) { scaled /= 10000; dec -= 4; }
+                if (dec >= 2 && scaled % 100 == 0) { scaled /= 100; dec -= 2; }
+                if (dec >= 1 && scaled % 10 == 0) { scaled /= 10; dec -= 1; }
+            }
             uint64_t whole = scaled / cexport_pow10[dec];
             uint64_t frac = scaled - whole * cexport_pow10[dec];
             int len = (val < 0) + (whole ? cexport_digit_count(whole) : 0) + (dec ? dec + 1 : 0);
@@ -280,7 +301,12 @@ static int cexport_double_to_str(double val, char *buf, int buf_size,
 /* Checked fixed-decimal display formats. A column takes this path only after
  * every value passes the renderer, including width/rounding bounds. Other
  * formats, overflow notation and very small/large values stay in Stata. */
-struct cexport_numfmt { int width, decimals; bool zero; uint64_t power5; };
+struct cexport_numfmt {
+    int width, decimals;
+    bool zero;
+    uint64_t power5;
+    double fits[2];
+};
 
 cexport_numfmt *cexport_numfmt_compile(const char *s)
 {
@@ -307,8 +333,26 @@ cexport_numfmt *cexport_numfmt_compile(const char *s)
     cexport_numfmt *f = malloc(sizeof(*f));
     uint64_t power5 = 1;
     for (int i = 0; i < decimals; i++) power5 *= 5;
-    if (f) *f = (cexport_numfmt){width, decimals, zero, power5};
+    if (f) {
+        *f = (cexport_numfmt){.width = width, .decimals = decimals, .zero = zero, .power5 = power5};
+        for (int sign = 0; sign <= 1; sign++) {
+            int digits = width - sign - (decimals ? 1 + decimals : 0);
+            /* Below this limit, even rounding up a whole unit fits the
+             * field and scaling uses at most 19 digits of a uint64_t. */
+            if (digits > 19 - decimals) digits = 19 - decimals;
+            if (digits > 16) digits = 16;
+            if (digits > 0) f->fits[sign] = (double)cexport_pow10[digits] - 1;
+        }
+    }
     return f;
+}
+
+bool cexport_numfmt_fits(const cexport_numfmt *f, double value)
+{
+    double m = fabs(value);
+    if ((m == 0 || m >= 1e-5) && m < f->fits[value < 0]) return true;
+    char cell[CEXPORT_NUMBER_RESERVE];
+    return cexport_numfmt_render(f, value, cell) >= 0;
 }
 
 int cexport_numfmt_render(const cexport_numfmt *f, double value, char *out)
@@ -523,9 +567,9 @@ static int cexport_write_text(const char *str, size_t len, char *buf, size_t cap
     if (len > INT_MAX - 2 || quotes > (size_t)INT_MAX - len - 2) return CEXPORT_ROW_TOO_LONG;
     size_t n = len + quotes + 2;
     if (n + 1 > cap) return -1;
-    if (!quotes && str != buf) {
+    if (!quotes) {
+        memmove(buf + 1, str, len);
         buf[0] = '"';
-        memcpy(buf + 1, str, len);
         buf[n - 1] = '"';
     } else {
         size_t at = n - 1;
@@ -1020,13 +1064,9 @@ int cexport_format_row_stream(const cexport_context *ctx, ST_int obs, size_t sel
             char *dst = buf + pos;
             if (read_string(var, obs, dst)) return -2;
             field_len = (int)strlen(dst);
-            bool need_quote = ctx->vartypes[j] != VARTYPE_FORMATTED &&
-                              (ctx->quote_strings ||
-                               (ctx->quote_if_needed && cexport_string_needs_quoting(dst, delimiter)));
-            if (need_quote) {
-                char value[CEXPORT_STR_READ_SIZE];
-                memcpy(value, dst, (size_t)field_len + 1);
-                field_len = cexport_write_quoted_string(value, dst, buf_size - pos);
+            if (ctx->vartypes[j] != VARTYPE_FORMATTED) {
+                field_len = cexport_write_text(dst, (size_t)field_len, dst, buf_size - pos,
+                                               delimiter, ctx->quote_strings, ctx->quote_if_needed);
                 if (field_len < 0 || pos + (size_t)field_len + 2 + (size_t)line_end_len > buf_size) return -1;
             }
         }

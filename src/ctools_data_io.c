@@ -1,6 +1,33 @@
 #include "ctools_transport_internal.h"
 #include "ctools_release.h"
 
+/* A numeric column or a contiguous slice. Grouping four SPI reads
+ * before the missing-value checks also works for the shorter row tiles.
+ * Stop at the first failed read, including in the tail of a tile. */
+static inline int ctools_io_read_contiguous(ST_IIIDp read_fn, ST_int idx, size_t first, size_t n,
+                                            double *dst, double missing, int *any_missing)
+{
+    int rc, some = 0;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const ST_int r = (ST_int)(first + i);
+        if ((rc = read_fn(idx, r, dst + i)) ||
+            (rc = read_fn(idx, r + 1, dst + i + 1)) ||
+            (rc = read_fn(idx, r + 2, dst + i + 2)) ||
+            (rc = read_fn(idx, r + 3, dst + i + 3)))
+            return ctools_spi_status(rc, STATA_ERR_STATA_READ);
+        some |= !(dst[i] < missing) | !(dst[i + 1] < missing) |
+                !(dst[i + 2] < missing) | !(dst[i + 3] < missing);
+    }
+    for (; i < n; i++) {
+        rc = read_fn(idx, (ST_int)(first + i), dst + i);
+        if (rc) return ctools_spi_status(rc, STATA_ERR_STATA_READ);
+        some |= !(dst[i] < missing);
+    }
+    *any_missing = some;
+    return 0;
+}
+
 int ctools_io_load_single_variable(stata_variable *var, int var_idx, size_t obs1,
                                  size_t nobs, int is_string, int str_width)
 {
@@ -176,26 +203,10 @@ int ctools_io_load_single_variable(stata_variable *var, int var_idx, size_t obs1
             return STATA_ERR_MEMORY;
         }
 
-        double * restrict dbl_ptr = var->data.dbl;
-
-        /* Cache SPI function pointer — avoid reloading _stata_ per iteration */
-        ST_IIIDp vdata_fn = IO_VDATA_FN;
-        /* Each value is compared with the missing values as it arrives
-         * (stata_variable.missing_state) */
-        const double missing = SV_missval;
-        int any_missing = 0;
-        for (i = 0; i + 4 <= nobs; i += 4) {
-            { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)(i + 0 + obs1), &dbl_ptr[i + 0]); if (io_rc) return ctools_spi_status(io_rc, STATA_ERR_STATA_READ); }
-            { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)(i + 1 + obs1), &dbl_ptr[i + 1]); if (io_rc) return ctools_spi_status(io_rc, STATA_ERR_STATA_READ); }
-            { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)(i + 2 + obs1), &dbl_ptr[i + 2]); if (io_rc) return ctools_spi_status(io_rc, STATA_ERR_STATA_READ); }
-            { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)(i + 3 + obs1), &dbl_ptr[i + 3]); if (io_rc) return ctools_spi_status(io_rc, STATA_ERR_STATA_READ); }
-            any_missing |= !(dbl_ptr[i] < missing) | !(dbl_ptr[i + 1] < missing) |
-                           !(dbl_ptr[i + 2] < missing) | !(dbl_ptr[i + 3] < missing);
-        }
-        for (; i < nobs; i++) {
-            { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)(i + 0 + obs1), &dbl_ptr[i + 0]); if (io_rc) return ctools_spi_status(io_rc, STATA_ERR_STATA_READ); }
-            any_missing |= !(dbl_ptr[i] < missing);
-        }
+        int any_missing;
+        int rc = ctools_io_read_contiguous(IO_VDATA_FN, (ST_int)var_idx, obs1, nobs, var->data.dbl,
+                                           SV_missval, &any_missing);
+        if (rc) return rc;
         var->missing_state = any_missing ? CTOOLS_MISSING_SOME : CTOOLS_MISSING_NONE;
     }
 
@@ -797,7 +808,7 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
          * the records in and the reads find them (filling after the reads
          * cost 5-15 ms more of a 10M-row load) */
         for (size_t i = tile; fill && i < end; i++) {
-            int rc = IO_VSTORE_FN(fill, (ST_int)map[i], 1.0);
+            int rc = IO_VSTORE_FN(fill, (ST_int)ctools_stream_obs(map, first, i), 1.0);
             if (rc) {
                 ctools_io_record_io_error(&error, ctools_spi_status(rc, STATA_ERR_STATA_WRITE));
                 break;
@@ -809,14 +820,21 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
             if (v->type == STATA_TYPE_DOUBLE) {
                 ST_IIIDp read_fn = IO_VDATA_FN;
                 int any_missing = 0;
-                for (size_t i = tile; i < end; i++)
-                    { int read_rc = read_fn(idx, (ST_int)ctools_stream_obs(map, first, i), v->data.dbl + i);
-                    if (read_rc) {
-                        ctools_io_record_io_error(&error, ctools_spi_status(read_rc, STATA_ERR_STATA_READ));
-                        break;
+                double *dst = v->data.dbl;
+                if (!map) {
+                    int rc = ctools_io_read_contiguous(read_fn, idx, first + tile, end - tile,
+                                                       dst + tile, missing, &any_missing);
+                    if (rc) ctools_io_record_io_error(&error, rc);
+                } else {
+                    for (size_t i = tile; i < end; i++) {
+                        int rc = read_fn(idx, (ST_int)map[i], dst + i);
+                        if (rc) {
+                            ctools_io_record_io_error(&error, ctools_spi_status(rc, STATA_ERR_STATA_READ));
+                            break;
+                        }
+                        any_missing |= !(dst[i] < missing);
                     }
-                    any_missing |= !(v->data.dbl[i] < missing);
-                    }
+                }
                 /* the tiles of a column all store the same value */
                 if (any_missing)
                     __atomic_store_n(&v->missing_state, CTOOLS_MISSING_SOME, __ATOMIC_RELAXED);
@@ -1196,7 +1214,10 @@ static stata_retcode ctools_io_load(ctools_filtered_data *result, int *var_indic
         ((flags & CTOOLS_LOAD_ROW_TILES) ||
          (n_filtered >= MIN_OBS_PER_THREAD * 2 && string_bytes >= IO_MIN_TILED_STRING_BYTES) ||
          (string_bytes == 0 && nvars >= IO_NUMERIC_TILE_MIN_VARS && n_filtered >= IO_NUMERIC_TILE_MIN_ROWS))) {
-        rc = ctools_io_load_tiled_variables(&result->data, var_indices, obs_map, first, str_widths, fill);
+        /* The selection map is still returned for write-back. Contiguous
+         * tiles can calculate the row directly for every column. */
+        rc = ctools_io_load_tiled_variables(&result->data, var_indices,
+                                             was_filtered ? obs_map : NULL, first, str_widths, fill);
         if (rc != STATA_ERR_MEMORY) {
             if (rc) ctools_filtered_data_free(result);
             free(auto_str_widths); free(auto_indices);

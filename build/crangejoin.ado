@@ -333,7 +333,9 @@ program define _crangejoin_using
             "`ut'" == "strL" | "`mt'" == "strL" local keyerror = 1
         local usingbytypes `usingbytypes' `ut'
     }
-    quietly drop if missing(`key')
+    * Avoid rebuilding the using data when every key is present.
+    quietly count if missing(`key')
+    if r(N) quietly drop if missing(`key')
     if _N == 0 {
         di as error "no observation in using with non-missing values for key variable -`key'-"
         exit 2000
@@ -715,7 +717,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

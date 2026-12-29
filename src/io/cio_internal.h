@@ -120,6 +120,19 @@ static inline int cio_export_nvar(const char *selection)
 }
 int cio_export_rows(cio_rows *rows, const char *selection);
 void cio_rows_free(cio_rows *rows);
+/* A worker owns one slot while encoding. The caller consumes completed
+ * slots in file order, including any SPI or codec error. */
+typedef struct
+{
+    unsigned char *data, *scratch;
+    size_t bytes;
+    int rc;
+    readstat_error_t err;
+} cio_chunk;
+typedef void (*cio_encode_fn)(const void *, const cio_rows *, size_t, size_t, cio_chunk *);
+typedef int (*cio_flush_fn)(void *, const cio_chunk *);
+int cio_write_chunks(const cio_rows *rows, size_t bound, size_t scratch,
+                     const void *writer, cio_encode_fn encode, void *out, cio_flush_fn flush);
 int cio_local_number(const char *key, size_t v);
 
 uint32_t cio_shp_be32(const unsigned char *p);

@@ -2,61 +2,76 @@
 *! Exploratory accelerator; unrecognized expressions run native replace.
 *! original: Stata's replace (built in)
 *! original: see help creplace for details
+
 program define creplace, byable(onecall)
-    * Too few observations for C to pay: before anything else, so that the many
-    * statements on small datasets lose nothing. (CTOOLS_creplace_min: validation
-    * hook, the smallest size for C.)
-    if _N < 10000 & "$CTOOLS_creplace_min" == "" & !_by() {
-        version `=_caller()': replace `macval(0)'
-        exit
-    }
-    * Evaluate _caller() before setting this program's implementation version.
-    local caller = _caller()
-    version 14.1
-    local by
-    if _by() local by "by `_byvars'`_byrc0':"
-    if "$CTOOLS_creplace_min" != "" global CTOOLS_creplace_used replace
-    if `caller' < 14.1 | _N > 2147483647 | _N < 10000 & "$CTOOLS_creplace_min" == "" {
-        version `caller': `by' replace `macval(0)'
-        exit
-    }
-    * The size crossover follows what replace itself costs. It works through
-    * integer and string targets one row at a time (20-40 ns), so C pays from
-    * 10,000 observations; through floats and doubles with all its processors, so
-    * C pays from 50,000 with a condition or function (20,000 with by), from
-    * 150,000 for plain arithmetic.
-    if _N < cond("`by'" != "", 20000, 50000) & "$CTOOLS_creplace_min" == "" {
+    * Until the version statement below, replace inherits the caller's
+    * version. Pass local 0 through macval() so literals stay literal.
+    * On 10,000-19,999 rows only integer and string targets can benefit.
+    if _N < 20000 & "$CTOOLS_creplace_min" == "" & !_by() {
+        if _N < 10000 {
+            replace `macval(0)'
+            exit
+        }
         gettoken target : 0, parse(" =")
         capture local type : type `target'
         if inlist("`type'", "float", "double") {
-            version `caller': `by' replace `macval(0)'
+            replace `macval(0)'
             exit
         }
     }
-    * The statement's string literals can hold a dollar sign or left quote, which
-    * would be expanded again: the plugin reads local 0 itself, and replace gets
-    * it through macval().
-    * One plugin call splits the statement, lists its names and literals and
-    * identifies the plugin; it reads local 0.
-    local __cr_ok
-    local __ado_protocol "11"
+    * Before the plugin is loaded, let syntax resolve even relative
+    * bounds to "in first/last". A short range needs no plugin at all.
+    if "$CTOOLS_PLUGIN_LOADED" == "" {
+        capture syntax anything(equalok) [if] [in] [, NOPromote]
+        if !_rc & "`in'" != "" & !_by() & "$CTOOLS_creplace_min" == "" {
+            tokenize "`in'", parse(" /")
+            if `4' - `2' + 1 < 10000 {
+                replace `macval(0)'
+                exit
+            }
+        }
+    }
+    * Once loaded, the scanner handles ranges and the rest of local 0
+    * together. Short ranges leave __cr_ok empty.
+    local __ado_protocol "12"
     capture plugin call ctools_plugin, "creplace scan"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
         capture plugin call ctools_plugin, "creplace scan"
     }
-    if "`__cr_ok'" == "" | ("`__cr_noby'" != "" & "`by'" != "") {
-        version `caller': `by' replace `macval(0)'
+    if "`__cr_ok'" == "" & !_by() & "$CTOOLS_creplace_min" == "" {
+        replace `macval(0)'
         exit
     }
+    if _by() local by "by `_byvars'`_byrc0':"
+    if "$CTOOLS_creplace_min" != "" global CTOOLS_creplace_used replace
+    if "`__cr_ok'" == "" | ("`__cr_noby'" != "" & "`by'" != "") | _caller() < 14.1 | _N > 2147483647 {
+        `by' replace `macval(0)'
+        exit
+    }
+    * The size crossover follows what replace itself costs. It works through
+    * integer and string targets one row at a time (20-40 ns), so C pays from
+    * 10,000 observations; through floats and doubles with all its processors, so
+    * C pays from 20,000 with by, subscripts or sum(), 50,000 with another
+    * function or condition, 100,000 for arithmetic. At 100,000 rows benchmarks/creplace.do
+    * measures 0.35 ms for arithmetic against replace's 0.44 ms.
     capture local type : type `__cr_target'
-    local minimum = cond(inlist("`type'", "float", "double"), cond("`by'" != "", 20000, ///
-        cond("`__cr_class'" == "plain", 150000, 50000)), 10000)
     if "$CTOOLS_creplace_min" != "" local minimum $CTOOLS_creplace_min
+    else if !inlist("`type'", "float", "double") local minimum 10000
+    else if "`by'" != "" | "`__cr_class'" == "subscript" local minimum 20000
+    else if "`__cr_class'" == "plain" local minimum 100000
+    else {
+        local minimum 50000
+        if "`__cr_class'" == "function" {
+            if strpos("`__cg_expr'", "sum(") local minimum 20000
+        }
+    }
     if `__cr_rows' < `minimum' {
-        version `caller': `by' replace `macval(0)'
+        `by' replace `macval(0)'
         exit
     }
+    local caller = _caller()
+    version 14.1
     capture confirm variable `__cr_target' `__cr_names', exact
     if _rc {
         * An abbreviated target, or names of scalars. Variables come first, also
@@ -125,6 +140,38 @@ program define creplace, byable(onecall)
     nobreak {
         capture noisily plugin call ctools_plugin `__cg_vars', "creplace run `type'"
         local rc = _rc
+        if !`rc' & !`__cr_done' & "`by'" == "" & inlist("`type'", "byte", "int", "long") & ///
+            `__cr_rows' >= 50000 & inlist("`__cr_class'", "plain", "if") {
+            * Commas here mean nopromote. Parentheses include references
+            * to c() whose values could change with a scratch column.
+            if !strpos("`macval(0)'", ",") & !strpos("`macval(0)'", "(") {
+                tempname seed old
+                * Constants need no probe. Load the helper only when
+                * widening depends on the data.
+                if "`__cg_if'" == "" & real("`__cg_expr'") < . {
+                    version `caller': scalar `seed' = `__cg_expr'
+                    local widen `__cg_in1'
+                }
+                else {
+                    local copy = "`__cg_if'" == "" & `: list __cg_expr in __cr_names'
+                    _creplace_probe `type' `caller' `__cg_in1' `__cg_in2' `seed' `copy' ///
+                        "`__cg_expr'" "`__cg_if'"
+                }
+                if "`widen'" != "" {
+                    * Stata counts the first misfit even when conversion to
+                    * float rounds it back to old. Restore it for self-updates.
+                    scalar `old' = `target'[`widen']
+                    quietly version `caller': replace `target' = scalar(`seed') in `widen'
+                    local rounded = `target'[`widen'] == scalar(`old')
+                    quietly replace `target' = scalar(`old') in `widen'
+                    local promoted : type `target'
+                    capture noisily plugin call ctools_plugin `__cg_vars', "creplace run `promoted'"
+                    local rc = _rc
+                    if `rounded' & `__cr_done' local ++__cr_changes
+                    if c(noisily) di as text "variable `target' was `type' now `promoted'"
+                }
+            }
+        }
         if `__cr_changes' > 0 | "`__cr_partial'" == "1" {
             mata: st_updata(1)
             if `: list target in sorted' _creplace_unsort `target'
@@ -136,6 +183,7 @@ program define creplace, byable(onecall)
         exit
     }
     if "$CTOOLS_creplace_min" != "" global CTOOLS_creplace_used c
+    if !c(noisily) exit
     * replace writes the counts of a float or double without commas under by
     local fmt = cond("`by'" != "" & inlist("`type'", "float", "double"), "%12.0f", "%12.0gc")
     local count : display `fmt' `__cr_changes'
@@ -226,7 +274,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

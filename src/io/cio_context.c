@@ -1,5 +1,6 @@
 #include "ctools_file.h"
 #include "cio_internal.h"
+#include "ctools_cancel.h"
 #include "ctools_threads.h"
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -234,6 +235,91 @@ void cio_rows_free(cio_rows *rows)
         ctools_filtered_data_free(&rows->marked);
     free(rows->checked);
     memset(rows, 0, sizeof(*rows));
+}
+
+/* Publish the first error in file order, even when workers finish out of order. */
+static int cio_flush_chunks(const cio_chunk *batch, size_t n, void *out, cio_flush_fn flush)
+{
+    for (size_t j = 0; j < n; j++)
+    {
+        int rc = batch[j].rc ? batch[j].rc : flush(out, &batch[j]);
+        if (rc)
+            return rc;
+    }
+    return 0;
+}
+
+/* Alternate between two bounded batches. While the caller writes the
+ * previous batch, workers encode the next. The caller can then help with
+ * encoding. The end of the parallel region protects reuse of both buffers.
+ * Avoid an ordered section per chunk: on benchmarks/profiles.do export_spss
+ * (1M rows, arm64, 12 threads), that took 93-879 ms vs 39-41 ms here. */
+int cio_write_chunks(const cio_rows *rows, size_t bound, size_t scratch,
+                     const void *writer, cio_encode_fn encode, void *out, cio_flush_fn flush)
+{
+    if (!rows->n)
+        return 0;
+    if (!bound)
+        return 909;
+    const size_t per = bound < (1 << 18) ? (1 << 18) / bound : 1;
+    const size_t chunks = (rows->n + per - 1) / per;
+    const int threads = cio_threads(chunks);
+    const size_t wave = threads > 1 && per > 1 ? 2 * (size_t)threads : (size_t)threads;
+    const int overlap = threads > 1 && per > 1 && chunks > wave;
+    size_t slots = overlap ? 2 * wave : wave;
+    if (slots > chunks)
+        slots = chunks;
+    if (scratch > SIZE_MAX - per * bound)
+        return 909;
+    const size_t stride = per * bound + scratch;
+    cio_chunk *batch = calloc(slots, sizeof(*batch));
+    unsigned char *buffer = cio_realloc(NULL, slots, stride);
+    int rc = batch && buffer ? 0 : 909;
+    size_t next = 0, pending = 0, previous = 0;
+    for (size_t base = 0; !rc && base < chunks; base += wave)
+    {
+        const size_t n = chunks - base < wave ? chunks - base : wave;
+        if (ctools_cancel_requested())
+        {
+            rc = 1;
+            break;
+        }
+#pragma omp parallel num_threads(threads) if (threads > 1)
+        {
+#pragma omp master
+            {
+                if (pending)
+                    rc = cio_flush_chunks(batch + previous, pending, out, flush);
+            }
+#pragma omp for schedule(dynamic, 1)
+            for (size_t j = 0; j < n; j++)
+            {
+                const size_t first = (base + j) * per;
+                const size_t count = rows->n - first < per ? rows->n - first : per;
+                unsigned char *data = buffer + (next + j) * stride;
+                cio_chunk chunk = {.data = data, .scratch = data + per * bound};
+                encode(writer, rows, first, count, &chunk);
+                batch[next + j] = chunk;
+            }
+        }
+        if (rc)
+            break;
+        if (overlap)
+        {
+            previous = next;
+            next = wave - next;
+            pending = n;
+        }
+        else
+            rc = cio_flush_chunks(batch, n, out, flush);
+    }
+    if (!rc && ctools_cancel_requested())
+        rc = 1;
+    if (!rc && pending)
+        rc = cio_flush_chunks(batch + previous, pending, out, flush);
+    free(buffer);
+    free(batch);
+    return rc;
 }
 
 double cio_tagged_missing(char tag)

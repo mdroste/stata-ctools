@@ -90,12 +90,15 @@ static int creghdfe_count_now(void *arg)
     return ctools_hdfe_alloc_buffers(S, 0, c->K) != 0 ? 920 : 0;
 }
 
-/* Values of the regression's matrix (rows times columns) from which the
- * columns are built on the helper threads while the projection is prepared
- * (STEP 5-7). Below it the two take well under a millisecond together, less
- * than handing work to the helper threads can cost when they have to be
- * started for it (the loader starts them only for larger data). */
-#define CREGHDFE_AHEAD_MIN_VALUES ((size_t)1000000)
+/* Overlap column work with indexing and projection setup (STEP 5-7).
+ * On smaller matrices the handoff pays for itself when there is a
+ * worker per column and several effects to index in parallel blocks. */
+static int creghdfe_columns_ahead(ST_int N, ST_int K, ST_int G, ST_int threads)
+{
+    const size_t values = (size_t)N * (size_t)K;
+    return values >= 1000000 ||
+           (G >= 2 && N >= 131072 && values >= 500000 && threads > 1 && K <= threads);
+}
 
 /* One column of the regression's matrix (creghdfe_core.h) as a task: its
  * mean first, from its sum in row order, when the caller has not taken the
@@ -119,6 +122,31 @@ static void *creghdfe_column_job_run(void *arg)
         job->means[job->k] = creghdfe_column_sum(job->columns, job->k) / job->mean_divisor;
     creghdfe_column_build(job->columns, job->opts, job->k, job->data, job->raw, job->tss,
                           job->stdevs, job->norm2);
+    return NULL;
+}
+
+/* A sum needed for a mean, before the selection of singletons. The last
+ * job in a weighted fit sums the weights, in the same order as column_sums. */
+static void *creghdfe_sum_job_run(void *arg)
+{
+    const creghdfe_column_job *job = (const creghdfe_column_job *)arg;
+    const creghdfe_columns *C = job->columns;
+    if (job->k < C->K) {
+        job->means[job->k] = creghdfe_column_sum(C, job->k);
+        if (job->opts) {
+            job->means[job->k] /= (ST_double)C->N;
+            if (job->data)
+                creghdfe_column_build(C, job->opts, job->k, job->data, NULL, job->tss,
+                                      job->stdevs, job->norm2);
+            else
+                creghdfe_column_scale(C, job->opts, job->k, job->tss, job->stdevs);
+        }
+    }
+    else {
+        ST_double total = 0.0;
+        for (ST_int i = 0; i < C->N; i++) total += C->weights[i];
+        job->means[C->K] = total;
+    }
     return NULL;
 }
 
@@ -735,7 +763,7 @@ ST_retcode creghdfe_full_regression(int retain)
     double *cluster_raw_values = NULL;
     ST_int *group_assignments = NULL;
     ST_double *data_compact = NULL;
-    ST_double *means_compact = NULL;
+    ctools_persistent_pool *sum_pool = NULL;
     ST_int *compact_map = NULL;
     ST_double *weights_compact = NULL;
     const ST_double **loaded_cols = NULL; /* the loaded column of each regression column */
@@ -1071,11 +1099,13 @@ ST_retcode creghdfe_full_regression(int retain)
 
     /* The data matrix (column-major) is built in STEP 5 from the loaded
      * columns, for the retained rows only */
-    means = (ST_double *)malloc(K * sizeof(ST_double));
+    means = (ST_double *)malloc(((size_t)K + 1) * sizeof(ST_double));
     stdevs = (ST_double *)malloc(K * sizeof(ST_double));
     tss = (ST_double *)malloc(K * sizeof(ST_double));
 
-    if (!factors || !means || !stdevs || !tss) {
+    loaded_cols = (const ST_double **)malloc((size_t)K * sizeof(*loaded_cols));
+    column_jobs = (creghdfe_column_job *)malloc(((size_t)K + 1) * sizeof(*column_jobs));
+    if (!factors || !means || !stdevs || !tss || !loaded_cols || !column_jobs) {
 
         SF_error("creghdfe: memory allocation failed\n");
         output_rc = 920;
@@ -1087,6 +1117,44 @@ ST_retcode creghdfe_full_regression(int retain)
     /* The weights are read from the loaded column until STEP 5 compacts
      * them, before the loaded data are released */
     if (has_weights) weights = filtered.data.vars[K + G + ncl].data.dbl;
+
+    for (k = 0; k < K; k++) loaded_cols[k] = filtered.data.vars[k].data.dbl;
+    /* The regression columns are already available while the main team
+     * numbers the factors. Sum them in row order on the helper threads.
+     * If singleton removal drops a row, recompute on the compact sample. */
+    const creghdfe_columns loaded = {
+        .cols = loaded_cols, .level = fv_level, .N = N_orig, .K = K, .weights = weights,
+    };
+    /* With three or more effects their setup also covers the column
+     * scales. Weighted scales need the normalized weights. */
+    const int early_scale = G >= 3 && !has_weights && !use_quad;
+    const creghdfe_columns_opts early_opts = {.means = means, .standardize = standardize};
+    if (num_threads > 1 && K <= num_threads && !input.indiv && !input.num_slopes &&
+        creghdfe_columns_ahead(N_orig, K, G, num_threads)) {
+        /* For a modest unweighted matrix, let the column jobs also
+         * write it while the effects are indexed. A changed sample will
+         * overwrite the buffer using the actual kept-row stride. */
+        if (early_scale && !input.bs_retain && !input.map && input.transform == 0 &&
+            input.acceleration == 1 && (size_t)N_orig * K <= (size_t)8 * 1024 * 1024) {
+            data_compact = ctools_safe_malloc3((size_t)N_orig, (size_t)K, sizeof(ST_double));
+            norm2 = malloc((size_t)K * sizeof(ST_double));
+            if (!data_compact || !norm2) {
+                free(data_compact); data_compact = NULL;
+                free(norm2); norm2 = NULL;
+            }
+        }
+        const ST_int jobs = K + (has_weights != 0);
+        for (k = 0; k < jobs; k++)
+            column_jobs[k] = (creghdfe_column_job){
+                .columns = &loaded, .opts = early_scale ? &early_opts : NULL, .k = k,
+                .means = means, .tss = tss, .stdevs = stdevs,
+                .data = data_compact, .norm2 = norm2,
+            };
+        sum_pool = ctools_get_global_pool();
+        if (sum_pool && ctools_persistent_pool_submit_batch(sum_pool, creghdfe_sum_job_run,
+                column_jobs, (size_t)jobs, sizeof(*column_jobs)) != 0)
+            sum_pool = NULL;
+    }
 
     t_copy = get_time_sec();
 
@@ -1244,6 +1312,25 @@ ST_retcode creghdfe_full_regression(int retain)
 
     t_singleton = get_time_sec();
 
+    /* fitstart (creghdfe_fitstart): singleton removal fixes the sample.
+     * Mark it before transferring the keep flags to mask below. Factor
+     * construction and the fit can run on this thread while Stata posts
+     * e(sample) (ctools_async.h). Neither reads the data again. The
+     * wrapper asks for it only where nothing after this point writes to the
+     * data (no residuals, groupvar, savefe or bootstrap) and e(N) is the
+     * kept rows (no fweights). */
+    ST_int sample_marked = 0;
+    if (creghdfe_async_detach_hook && !compute_resid && !compute_groupvar && !savefe && !input.bs_retain &&
+        !input.indiv && !(has_weights && weight_type == 2) &&
+        N >= CREGHDFE_OVERLAP_MIN) {
+        if ((output_rc = creghdfe_mark_sample(fe_sing.keep, obs_map, N, N_orig, no_sample))) goto cleanup;
+        if ((output_rc = ctools_scal_save("__creghdfe_N", (ST_double)N))) goto cleanup;
+        if ((output_rc = ctools_scal_save("__creghdfe_num_singletons", (ST_double)num_singletons))) goto cleanup;
+        if ((output_rc = ctools_scal_save("__creghdfe_started", 1.0))) goto cleanup;
+        sample_marked = 1;
+        creghdfe_async_detach_hook();
+    }
+
     if (compute_groupvar) {
         group_assignments = (ST_int *)calloc(N, sizeof(ST_int));
         if (!group_assignments) { output_rc = 920; goto cleanup; }
@@ -1366,24 +1453,6 @@ ST_retcode creghdfe_full_regression(int retain)
                                                has_weights ? weights : NULL))) goto cleanup;
     }
 
-    /* fitstart (creghdfe_fitstart): the sample is final here. Write the
-     * marker and e(N) now and leave the rest to this thread, which reads no
-     * more of the data, while Stata posts e(sample) (ctools_async.h). The
-     * wrapper asks for it only where nothing after this point writes to the
-     * data (no residuals, groupvar, savefe or bootstrap) and e(N) is the
-     * kept rows (no fweights). */
-    ST_int sample_marked = 0;
-    if (creghdfe_async_detach_hook && !compute_resid && !compute_groupvar && !savefe && !input.bs_retain &&
-        !input.indiv && !(has_weights && weight_type == 2) &&
-        N >= CREGHDFE_OVERLAP_MIN) {
-        if ((output_rc = creghdfe_mark_sample(mask, obs_map, N, N_orig, no_sample))) goto cleanup;
-        if ((output_rc = ctools_scal_save("__creghdfe_N", (ST_double)N))) goto cleanup;
-        if ((output_rc = ctools_scal_save("__creghdfe_num_singletons", (ST_double)num_singletons))) goto cleanup;
-        if ((output_rc = ctools_scal_save("__creghdfe_started", 1.0))) goto cleanup;
-        sample_marked = 1;
-        creghdfe_async_detach_hook();
-    }
-
     /* Levels left after singleton removal; the individual effect has one
      * coefficient per individual, none counted as redundant (reghdfe's
      * dof_update_individual_fe() counts none) */
@@ -1481,16 +1550,25 @@ ST_retcode creghdfe_full_regression(int retain)
      * kept rows of each, its mean, total sum of squares and scale, and the
      * standardized matrix, written once (creghdfe_core.h)
      * ================================================================ */
-    data_compact = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K, sizeof(ST_double));
-    means_compact = (ST_double *)ctools_safe_malloc2((size_t)K, sizeof(ST_double));
-    norm2 = (ST_double *)malloc((size_t)K * sizeof(ST_double));
-    loaded_cols = (const ST_double **)malloc((size_t)K * sizeof(*loaded_cols));
-
-    if (!data_compact || !means_compact || !norm2 || !loaded_cols) {
+    const int matrix_ready = sum_pool && data_compact && N == N_orig;
+    if (!data_compact)
+        data_compact = ctools_safe_malloc3((size_t)N, (size_t)K, sizeof(ST_double));
+    if (!norm2)
+        norm2 = malloc((size_t)K * sizeof(ST_double));
+    if (!data_compact || !norm2) {
         output_rc = 920;
         goto cleanup;
     }
-    for (k = 0; k < K; k++) loaded_cols[k] = filtered.data.vars[k].data.dbl;
+    const int sums_ready = sum_pool && N == N_orig;
+    const int scales_ready = sums_ready && early_scale;
+    /* The projection setup reads the level arrays alone. Finish it
+     * while the workers finish writing the unweighted columns. */
+    if (matrix_ready)
+        prepared = partial_out_prepare(g_state, K);
+    if (sum_pool) {
+        ctools_persistent_pool_wait(sum_pool);
+        sum_pool = NULL;
+    }
 
     /* The loaded row of every kept row; not needed when every row is kept */
     if (N < N_orig) {
@@ -1519,15 +1597,19 @@ ST_retcode creghdfe_full_regression(int retain)
 
     /* The weights of the kept rows (rows in parallel) */
     ST_double sum_w = 0.0;
+    /* When the loaded sample survived intact and its sums are ready,
+     * normalize straight from the loaded weights in a single pass. */
+    const int normalize = weight_type == 1 || weight_type == 3;
     if (has_weights) {
         weights_compact = (ST_double *)malloc((size_t)N * sizeof(ST_double));
         if (!weights_compact) {
             output_rc = 920;
             goto cleanup;
         }
-        #pragma omp parallel for schedule(static) if(N > 200000)
-        for (idx = 0; idx < N; idx++) {
-            weights_compact[idx] = weights[compact_map ? compact_map[idx] : idx];
+        if (!sums_ready || !normalize) {
+            #pragma omp parallel for schedule(static) if(N > 200000)
+            for (idx = 0; idx < N; idx++)
+                weights_compact[idx] = weights[compact_map ? compact_map[idx] : idx];
         }
     }
 
@@ -1540,30 +1622,31 @@ ST_retcode creghdfe_full_regression(int retain)
      * With weights the sums are taken here, with the sum of the weights
      * that their normalization below needs; without, every column's task
      * takes its own (creghdfe_column_job) */
-    if (has_weights) creghdfe_column_sums(&columns, means_compact, &sum_w);
+    if (has_weights) {
+        if (sums_ready) sum_w = means[K];
+        else creghdfe_column_sums(&columns, means, &sum_w);
+    }
 
     /* Divide by sum of weights (or N if unweighted) */
     ST_double mean_divisor = (has_weights) ? sum_w : (ST_double)N;
     if (!isfinite(mean_divisor) || mean_divisor <= 0.0) {
         output_rc = 498; goto cleanup;
     }
-    for (k = 0; k < K && has_weights; k++) {
-        means_compact[k] /= mean_divisor;
-    }
-    free(means);
-    means = means_compact; means_compact = NULL;
+    if (has_weights || (sums_ready && !scales_ready))
+        for (k = 0; k < K; k++) means[k] /= mean_divisor;
 
     /* The compacted weights (above) to g_state */
     if (has_weights) {
         /* For aweight/pweight: normalize weights so sum(w) = N
          * This is what reghdfe does (reghdfe.mata line 3598)
          * For fweight: keep raw weights (no normalization) */
-        if (weight_type == 1 || weight_type == 3) {
+        if (normalize) {
+            const ST_double *raw = sums_ready ? weights : weights_compact;
             const ST_double scale = (ST_double)N / sum_w;
             lazy_counts.scale = scale;
             #pragma omp parallel for schedule(static) if(N > 200000)
             for (idx = 0; idx < N; idx++) {
-                weights_compact[idx] *= scale;
+                weights_compact[idx] = raw[idx] * scale;
             }
             /* Also normalize the weighted_counts in factors and recompute inv_weighted_counts */
             for (g = 0; g < G && !counts_lazy; g++) {
@@ -1612,17 +1695,15 @@ ST_retcode creghdfe_full_regression(int retain)
      * unweighted sum of squares in the units that are partialled, for the
      * collinear-with-FE rule. For aweight/pweight the weights have been
      * normalized so sum(w) = N. */
-    {
+    if (!matrix_ready) {
         const creghdfe_columns_opts column_opts = {
-            .means = means, .weight_type = weight_type,
+            .means = means, .weight_type = weight_type, .scales_ready = scales_ready,
             .sum_weights = has_weights ? g_state->sum_weights : 0.0,
             .standardize = standardize, .use_quad = use_quad, .uncentered = no_intercept,
         };
-        column_jobs = (creghdfe_column_job *)malloc((size_t)K * sizeof(*column_jobs));
-        if (!column_jobs) { output_rc = 920; goto cleanup; }
         for (k = 0; k < K; k++) {
             column_jobs[k] = (creghdfe_column_job){
-                .columns = &columns, .opts = &column_opts, .k = k, .take_mean = !has_weights,
+                .columns = &columns, .opts = &column_opts, .k = k, .take_mean = !has_weights && !sums_ready,
                 .mean_divisor = mean_divisor, .means = means, .data = data_compact, .raw = bs_raw,
                 .tss = tss, .stdevs = stdevs, .norm2 = norm2,
             };
@@ -1635,7 +1716,7 @@ ST_retcode creghdfe_full_regression(int retain)
          * solve with the OpenMP team. Neither reads what the other writes. */
         const int ahead = G >= 2 && !input.indiv && !input.num_slopes && !input.map &&
                           input.transform == 0 && input.acceleration == 1 &&
-                          (size_t)N * (size_t)K >= CREGHDFE_AHEAD_MIN_VALUES;
+                          creghdfe_columns_ahead(N, K, G, num_threads);
         ctools_persistent_pool *column_pool = ahead ? ctools_get_global_pool() : NULL;
         if (column_pool &&
             ctools_persistent_pool_submit_batch(column_pool, creghdfe_column_job_run, column_jobs,
@@ -1717,8 +1798,8 @@ ST_retcode creghdfe_full_regression(int retain)
             #pragma omp parallel for schedule(static) if(K > 1 && (size_t)N * (size_t)K > 200000)
             for (k = 0; k < K; k++) creghdfe_column_job_run(&column_jobs[k]);
         }
-        free(column_jobs); column_jobs = NULL;
     }
+    free(column_jobs); column_jobs = NULL;
 
     /* The loaded columns are no longer needed; use the matrix */
     free(fv_level); fv_level = NULL;
@@ -2535,6 +2616,8 @@ ST_retcode creghdfe_full_regression(int retain)
      * Cleanup
      * ================================================================ */
 cleanup:
+    if (sum_pool)
+        ctools_persistent_pool_wait(sum_pool);
     /* No count pass may outlive the factors it fills */
     if (count_pool) {
         ctools_persistent_pool_wait(count_pool);
@@ -2589,7 +2672,6 @@ cleanup:
     ctools_release_later(cluster_raw_values);
     ctools_release_later(group_assignments);
     ctools_release_later(data_compact);
-    ctools_release_later(means_compact);
     ctools_release_later(compact_map);
     ctools_release_later(loaded_cols);
     ctools_release_later(fv_level);

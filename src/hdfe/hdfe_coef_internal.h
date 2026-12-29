@@ -254,6 +254,7 @@ typedef struct
     const ST_int *isrc[HDFE_COEF_MAX_EFFECTS]; /* N each */
     const ST_double *dsrc;                     /* N, or NULL */
     int want_order;
+    ST_int validated_max; /* positive if isrc has been checked to lie in [1, validated_max] */
     ST_int *idst[HDFE_COEF_MAX_EFFECTS]; /* out: idst[a][position] = isrc[a][row] */
     ST_double *ddst;                     /* out: ddst[position] = dsrc[row] */
     ST_int *order;                       /* out: order[position] = row (want_order) */

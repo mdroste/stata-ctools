@@ -1229,6 +1229,35 @@ static int xlsx_collect_string(XLSXExportContext *ctx, const char *text)
     ctx->shared_strings[ctx->num_shared_strings++]=copy;
     return 0;
 }
+
+/* Ordinary cells need validation only. Check them in independent blocks,
+ * retaining the serial order of errors and shared-string indices whenever
+ * a column contains exceptional text. */
+static int xlsx_collect_column(XLSXExportContext *ctx, char *const *values, size_t n)
+{
+    const size_t step = 4096, blocks = (n + step - 1) / step;
+    int threads = ctools_get_max_threads();
+    int special = 0;
+    if (threads > 1 && blocks > 1) {
+#pragma omp parallel for schedule(static) reduction(| : special) num_threads(threads)
+        for (size_t b = 0; b < blocks; b++) {
+            size_t end = (b + 1) * step < n ? (b + 1) * step : n;
+            for (size_t i = b * step; i < end; i++) {
+                if (xlsx_text_flags(values[i])) {
+                    special = 1;
+                    break;
+                }
+            }
+        }
+        if (!special) return 0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        int rc = xlsx_collect_string(ctx, values[i]);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
 static bool xlsx_shared_cell(StringBuffer *sb, const XLSXExportContext *ctx,
                              const char *prefix, long long row, const char *text)
 {
@@ -1293,7 +1322,10 @@ static void *xlsx_format_chunk(void *arg) {
         /* Row open tag */
         int rlen = 0;
         memcpy(cell_buf, "    <row r=\"", 12); rlen = 12;
-        rlen += ctools_int64_to_str((int64_t)row_num, cell_buf + rlen);
+        char digits[24];
+        int ndigits = ctools_int64_to_str((int64_t)row_num, digits);
+        memcpy(cell_buf + rlen, digits, (size_t)ndigits);
+        rlen += ndigits;
         memcpy(cell_buf + rlen, "\">\n", 3); rlen += 3;
         strbuf_append_n(sb, cell_buf, (size_t)rlen);
 
@@ -1301,22 +1333,19 @@ static void *xlsx_format_chunk(void *arg) {
             const char *prefix = a->col_prefix[j];
             size_t prefix_len = a->col_prefix_len[j];
             int vartype = ctx->vartypes[j];
+            memcpy(cell_buf, prefix, prefix_len);
+            memcpy(cell_buf + prefix_len, digits, (size_t)ndigits);
+            int pos = (int)prefix_len + ndigits;
 
             if (vartype == 0) {
                 /* String variable */
                 const char *str = filtered->data.vars[j].data.str[i];
                 if (xlsx_shared_cell(sb,ctx,prefix,row_num,str)) continue;
                 if (!str || str[0] == '\0') {
-                    int pos = 0;
-                    memcpy(cell_buf, prefix, prefix_len); pos = (int)prefix_len;
-                    pos += ctools_int64_to_str((int64_t)row_num, cell_buf + pos);
                     memcpy(cell_buf + pos, "\"/>\n", 4); pos += 4;
                     strbuf_append_n(sb, cell_buf, (size_t)pos);
                 } else {
                     size_t esc_len = xlsx_escape_xml(str, escaped, MAX_CELL_CONTENT * 7 + 1);
-                    int pos = 0;
-                    memcpy(cell_buf, prefix, prefix_len); pos = (int)prefix_len;
-                    pos += ctools_int64_to_str((int64_t)row_num, cell_buf + pos);
                     const char *open = xlsx_needs_preserve(str) ? XLSX_INLINE_PRESERVE : XLSX_INLINE_OPEN;
                     size_t open_len = strlen(open);
                     memcpy(cell_buf + pos, open, open_len); pos += (int)open_len;
@@ -1334,9 +1363,6 @@ static void *xlsx_format_chunk(void *arg) {
                     if (ctx->missing_numeric) {
                         /* As export excel does, a missing() number takes
                          * the format of a %t column only */
-                        int pos=0;
-                        memcpy(cell_buf,prefix,prefix_len);pos=(int)prefix_len;
-                        pos+=ctools_int64_to_str((int64_t)row_num,cell_buf+pos);
                         if (CEXPORT_STYLE_IS_TFORMAT(style)) {
                             memcpy(cell_buf+pos,"\" s=\"",5);pos+=5;
                             pos+=ctools_int64_to_str((int64_t)style,cell_buf+pos);
@@ -1347,9 +1373,6 @@ static void *xlsx_format_chunk(void *arg) {
                         strbuf_append_n(sb,cell_buf,(size_t)pos);
                     } else if (a->escaped_missing) {
                         if (xlsx_shared_cell(sb,ctx,prefix,row_num,ctx->missing_value)) continue;
-                        int pos = 0;
-                        memcpy(cell_buf, prefix, prefix_len); pos = (int)prefix_len;
-                        pos += ctools_int64_to_str((int64_t)row_num, cell_buf + pos);
                         const char *open = xlsx_needs_preserve(ctx->missing_value) ? XLSX_INLINE_PRESERVE : XLSX_INLINE_OPEN;
                         size_t open_len = strlen(open);
                         memcpy(cell_buf + pos, open, open_len); pos += (int)open_len;
@@ -1359,9 +1382,6 @@ static void *xlsx_format_chunk(void *arg) {
                     } else {
                         /* A blank cell keeps the column's style, as in
                          * export excel */
-                        int pos = 0;
-                        memcpy(cell_buf, prefix, prefix_len); pos = (int)prefix_len;
-                        pos += ctools_int64_to_str((int64_t)row_num, cell_buf + pos);
                         if (style) {
                             memcpy(cell_buf + pos, "\" s=\"", 5); pos += 5;
                             pos += ctools_int64_to_str((int64_t)style, cell_buf + pos);
@@ -1371,9 +1391,6 @@ static void *xlsx_format_chunk(void *arg) {
                     }
                 } else {
                     /* Build entire numeric cell in cell_buf, single append */
-                    int pos = 0;
-                    memcpy(cell_buf, prefix, prefix_len); pos = (int)prefix_len;
-                    pos += ctools_int64_to_str((int64_t)row_num, cell_buf + pos);
                     if (style) {
                         memcpy(cell_buf + pos, "\" s=\"", 5); pos += 5;
                         pos += ctools_int64_to_str((int64_t)style, cell_buf + pos);
@@ -1995,9 +2012,8 @@ ST_retcode cexport_xlsx_main(const char *args) {
      * excel fails with r(9901) and leaves the destination as it was. */
     for (int j=0;j<ctx.nvars && !rc;j++) {
         if (ctx.firstrow) rc=xlsx_collect_string(&ctx,ctx.varnames[j]);
-        if (ctx.vartypes[j]==0)
-            for (size_t i=0;i<filtered.data.nobs && !rc;i++)
-                rc=xlsx_collect_string(&ctx,filtered.data.vars[j].data.str[i]);
+        if (!rc && ctx.vartypes[j]==0)
+            rc=xlsx_collect_column(&ctx,filtered.data.vars[j].data.str,filtered.data.nobs);
         if (rc==9901) {
             char msg[160];
             snprintf(msg,sizeof(msg),"cexport excel: text in exported column %d is not valid UTF-8\n",j+1);

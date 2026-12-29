@@ -1423,6 +1423,76 @@ static int cc_large_first(const FE_Factor *f, ST_int G, ST_int N)
     return links == m - (G - 1);
 }
 
+/* A certificate of connectivity for populated, contiguous levels. Contract
+ * each level of the larger effect onto its first observed neighbour. Each
+ * later neighbour supplies an actual path of length two. Once all levels of
+ * the smaller effect are connected, every level of the other effect must
+ * attach to that component, even those outside the rows visited here.
+ * Return the number of components so far (zero on allocation failure)
+ * and retain the forest only when more rows need to be checked. */
+static ST_int cc_pair_probe(const FE_Factor *units, const FE_Factor *groups, ST_int N,
+                            ST_int **pending)
+{
+    const ST_int L = units->num_levels, R = groups->num_levels;
+    if (R == 1) return 1;
+    ST_int *row = calloc((size_t)L + R, sizeof(*row));
+    if (!row) return 0;
+    ST_int *parent = row + L;
+    for (ST_int j = 0; j < R; j++) parent[j] = j;
+    ST_int left = R - 1;
+    /* A panel may list the same units in the same order in successive
+     * periods. Try pairs of rows one period apart across the sample, then
+     * the prefix. In period order allow one full period before looking
+     * for repeats. Otherwise repeated units usually occur much earlier.
+     * Only the R groups need to connect before the probe can stop. */
+    const ST_int stride = units->levels[0] == units->levels[L] ? L : 1;
+    const ST_int budget = (stride == L ? L : L / 2) + 12 * R;
+    const ST_int stop = budget < N / 8 ? budget : N / 8;
+    for (ST_int i = 0; i < 514 + stop && left; i++) {
+        const ST_int r = i < 514 ? (ST_int)((long long)(i / 2) * (N - stride) / 257) +
+                                  (i % 2) * stride : i - 514;
+        ST_int *prev = row + (units->levels[r] - 1);
+        const ST_int now = groups->levels[r];
+        if (!*prev) {
+            *prev = now;
+            continue;
+        }
+        if (*prev == now) continue;
+        const ST_int u = cc_find(parent, *prev - 1);
+        const ST_int v = cc_find(parent, now - 1);
+        if (u != v) {
+            if (u < v) parent[v] = u;
+            else parent[u] = v;
+            left--;
+        }
+    }
+    if (left) *pending = row;
+    else free(row);
+    return left + 1;
+}
+
+/* A failed probe can still have joined most of the groups. Finish that
+ * forest over all rows. For units the probe missed, one worker installs
+ * a representative and the others link their groups to it. Replaying a
+ * sampled edge is harmless: only successful joins reduce the count. */
+static ST_int cc_pair_finish(const FE_Factor *units, const FE_Factor *groups, ST_int N,
+                             ST_int *row, ST_int components)
+{
+    ST_int *parent = row + units->num_levels;
+    ST_int joins = 0;
+    #pragma omp parallel for schedule(static) reduction(+ : joins)
+    for (ST_int i = 0; i < N; ++i) {
+        ST_int *slot = &row[units->levels[i] - 1];
+        ST_int prev = CTOOLS_HDFE_LOAD(slot);
+        const ST_int now = groups->levels[i];
+        if (!prev && CTOOLS_HDFE_CAS(slot, &prev, now)) continue;
+        if (!cc_same_parent(parent, prev - 1, now - 1))
+            joins += cc_unite(parent, prev - 1, now - 1);
+    }
+    free(row);
+    return components - joins;
+}
+
 /*
     Redundant intercept coefficients of each absorbed effect (reghdfe's rule).
 */
@@ -1439,12 +1509,43 @@ ST_int ctools_hdfe_redundant_intercepts(
     for (ST_int g = 0; g < G; g++)
         if (nested && nested[g]) any_nested = 1;
 
+    ST_int known[10][10] = {{0}};
+    if (G >= 2 && G <= 10 && flags == CTOOLS_DOF_PAIRWISE && N >= 100000) {
+        ST_int a[45], b[45], count = 0;
+        for (ST_int g = 0; g < G; g++) {
+            if (nested && nested[g]) continue;
+            for (ST_int h = 0; h < g; h++) {
+                if (nested && nested[h]) continue;
+                const ST_int x = factors[h].num_levels, y = factors[g].num_levels;
+                if (x < 1 || y < 1 || x > N / 4 || y > N / 4 ||
+                    x > 65536 || y > 65536 || (x > N / 64 && y > N / 64) ||
+                    !factors[g].levels || !factors[h].levels) continue;
+                a[count] = x >= y ? h : g;
+                b[count++] = x >= y ? g : h;
+            }
+        }
+        /* Probe pairs in parallel, then split the remaining scans by row.
+         * Each pair has a private forest during the probe. */
+        ST_int *pending[45] = {0}, components[45];
+        #pragma omp parallel for schedule(dynamic, 1) if (count > 1)
+        for (ST_int p = 0; p < count; p++)
+            components[p] = cc_pair_probe(&factors[a[p]], &factors[b[p]], N, &pending[p]);
+        for (ST_int p = 0; p < count; p++) {
+            const ST_int u = a[p], v = b[p];
+            if (pending[p])
+                components[p] = cc_pair_finish(&factors[u], &factors[v], N, pending[p],
+                                               components[p]);
+            known[u][v] = known[v][u] = components[p];
+        }
+    }
+
     /* Every pair is examined and the first three effects are not nested:
      * the pairs (0, 1) and (0, 2) are counted together */
     ST_int two[2] = {-1, -1};
-    const int certified = !any_nested && flags == CTOOLS_DOF_PAIRWISE &&
+    const int certified = G >= 3 && !any_nested && flags == CTOOLS_DOF_PAIRWISE &&
                           cc_large_first(factors, G, N);
-    if (!certified && G >= 3 && (flags & CTOOLS_DOF_PAIRWISE) && !(flags & CTOOLS_DOF_FIRSTPAIR) &&
+    if (!certified && !known[1][0] && !known[2][0] && G >= 3 &&
+        (flags & CTOOLS_DOF_PAIRWISE) && !(flags & CTOOLS_DOF_FIRSTPAIR) &&
         !(nested && (nested[0] || nested[1] || nested[2])) &&
         cc_count_two(factors[0].levels, factors[1].levels, factors[2].levels, N,
                      factors[0].num_levels, factors[1].num_levels, factors[2].num_levels,
@@ -1463,7 +1564,8 @@ ST_int ctools_hdfe_redundant_intercepts(
         for (ST_int h = 0; h < g; h++) {
             if (nested && nested[h]) continue;
             if ((flags & CTOOLS_DOF_FIRSTPAIR) && pairs) break;
-            ST_int groups = h == 0 && certified ? 1
+            ST_int groups = (h == 0 && certified) ? 1
+                : (g < 10 && known[g][h]) ? known[g][h]
                 : (h == 0 && g <= 2 && two[g - 1] >= 0) ? two[g - 1]
                 : ctools_count_connected_components(
                       factors[h].levels, factors[g].levels,

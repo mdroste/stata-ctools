@@ -350,10 +350,55 @@ static void run_case(int cs, int T)
     (void)cs;
 }
 
+/* One pair splits the sample in two until its last edge. Other pairs
+ * include a constant, a nested effect and a much smaller crossed effect.
+ * Check the maximum over all earlier pairs against full graph counts. */
+static void check_pairwise(void)
+{
+    enum { N = 160000, G = 5 };
+    const ST_int sizes[G] = {8000, 2, 23, 16, 1};
+    FE_Factor f[G] = {0};
+    ST_int redundant[G], ref[G] = {0};
+    for (int g = 0; g < G; ++g) {
+        f[g].max_level = f[g].num_levels = sizes[g];
+        f[g].levels = malloc(N * sizeof(ST_int));
+        assert(f[g].levels);
+    }
+    for (int i = 0; i < N; ++i) {
+        int unit = (i * 1777) % sizes[0];
+        f[0].levels[i] = 1 + unit;
+        f[1].levels[i] = 1 + unit % 2;
+        f[2].levels[i] = 1 + i % 23;
+        f[3].levels[i] = 1 + unit % 16;
+        f[4].levels[i] = 1;
+    }
+    for (int bridge = 0; bridge < 2; ++bridge) {
+        f[1].levels[N - 1] = 2 - bridge;
+        for (int g = 1; g < G; ++g) {
+            ref[g] = 0;
+            for (int h = 0; h < g; ++h) {
+                ST_int k = ref_components(f[h].levels, f[g].levels, N, sizes[h], sizes[g]);
+                if (k > ref[g]) ref[g] = k;
+            }
+        }
+        assert(ref[1] == 2 - bridge && ref[3] == 16);
+        for (int t = 1; t <= 4; t *= 4) {
+            threads(t);
+            for (int g = 2; g <= G; ++g) {
+                assert(!ctools_hdfe_redundant_intercepts(f, g, N, NULL, CTOOLS_DOF_PAIRWISE,
+                                                         redundant));
+                for (int j = 0; j < g; ++j) assert(redundant[j] == ref[j]);
+            }
+        }
+    }
+    for (int g = 0; g < G; ++g) free(f[g].levels);
+}
+
 int main(void)
 {
     mock.ismissing = mock_missing;
     mock.spoutsml = mock_out;
+    check_pairwise();
     /* Inside a parallel region every path runs serially */
 #ifdef _OPENMP
 #pragma omp parallel num_threads(2)

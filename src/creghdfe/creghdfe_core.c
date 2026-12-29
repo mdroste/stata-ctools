@@ -364,6 +364,11 @@ void creghdfe_column_build(const creghdfe_columns *C, const creghdfe_columns_opt
         ST_double *RESTRICT dst = data + (size_t)k * N;
         ST_double *RESTRICT raw_k = raw ? raw + (size_t)k * N : NULL;
         const ST_double mean = opts->means[k];
+        if (opts->scales_ready)
+        {
+            norm2[k] = column_write(C, k, 1.0 / stdevs[k], opts->standardize != 0, stream, dst, raw_k);
+            return;
+        }
         ST_double ss;
         if (opts->use_quad)
         {

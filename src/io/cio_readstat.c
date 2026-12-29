@@ -496,6 +496,15 @@ static int cio_take_value(int row, readstat_variable_t *v, readstat_value_t valu
         if ((int)len > t->width[j])
             t->width[j] = (int)len;
     }
+    else if (value.type == READSTAT_TYPE_DOUBLE && !c->date_kind &&
+             !readstat_variable_get_missing_ranges_count(v))
+    {
+        /* This reader excludes XPORT5. All other formats collapse tagged
+         * and system missings, and ordinary doubles need no conversion. */
+        double x = value.is_system_missing || value.is_tagged_missing ? SV_missval
+                                                                      : value.v.double_value;
+        c->numbers[i] = SF_is_missing(x) ? SV_missval : x;
+    }
     else
         c->numbers[i] = cio_cell_number(d, c, value, v);
     return READSTAT_HANDLER_OK;
@@ -520,17 +529,30 @@ static inline uint64_t cio_zero_bytes(uint64_t x)
     return ~(((x & low) + low) | x | low);
 }
 
+/* Sum up to eight one-bit flags without a vector reduction. After
+ * shifting, each byte is 0 or 1, so the prefix sums cannot carry.
+ * Counting between worker boundaries this way took 18 vs 27 ms for
+ * the index in benchmarks/profiles.do import_spss (1M rows, arm64). */
+static inline size_t cio_count_flags(uint64_t flags)
+{
+    return (size_t)(((flags >> 7) * UINT64_C(0x0101010101010101)) >> 56);
+}
+
 /* Records where every step'th row starts, walking the command bytes only.
  * Returns 0 when the stream does not hold nrows rows of `elements` values. */
 static int cio_sav_starts(const unsigned char *data, size_t size, size_t start, size_t elements,
                           size_t nrows, size_t step, cio_sav_at *at)
 {
     cio_sav_at p = {start, start, 8};
-    for (size_t r = 0; r < nrows; r++)
+    /* Count elements between worker boundaries. An eight-command block
+     * can cross any number of rows, and zero padding consumes no element. */
+    for (size_t r = 0; r < nrows; r += step)
     {
-        if (r % step == 0)
-            at[r / step] = p;
-        size_t need = elements;
+        at[r / step] = p;
+        const size_t count = nrows - r < step ? nrows - r : step;
+        if (elements > SIZE_MAX / count)
+            return 0;
+        size_t need = count * elements;
         while (need)
         {
             if (p.command == 8)
@@ -542,13 +564,14 @@ static int cio_sav_starts(const unsigned char *data, size_t size, size_t start, 
                 p.command = 0;
                 uint64_t x;
                 memcpy(&x, data + p.block, 8);
-                /* A whole block that this row takes, without an end mark */
-                size_t used = 8 - (size_t)__builtin_popcountll(cio_zero_bytes(x));
+                /* Consume the whole block unless it crosses the boundary
+                 * or contains an end mark. */
+                size_t used = 8 - cio_count_flags(cio_zero_bytes(x));
                 if (used <= need && !cio_zero_bytes(x ^ UINT64_C(0xFCFCFCFCFCFCFCFC)))
                 {
                     need -= used;
-                    p.next += 8 * (size_t)__builtin_popcountll(
-                                      cio_zero_bytes(x ^ UINT64_C(0xFDFDFDFDFDFDFDFD)));
+                    uint64_t literals = cio_zero_bytes(x ^ UINT64_C(0xFDFDFDFDFDFDFDFD));
+                    p.next += 8 * cio_count_flags(literals);
                     p.command = 8;
                     if (p.next > size)
                         return 0;
@@ -1208,8 +1231,8 @@ int cio_scan(cio_dataset *dataset, const char *kind)
 ssize_t cio_write_cb(const void *data, size_t len, void *ctx)
 {
     FILE *f = ctx;
-    size_t n = fwrite(data, 1, len, f);
-    return n == len ? (ssize_t)n : -1;
+    /* readstat_write_bytes compares the returned size as an unsigned count. */
+    return (ssize_t)fwrite(data, 1, len, f);
 }
 
 /* SAS format names that export sasxport5 will not give a value label (as
@@ -1423,6 +1446,7 @@ typedef struct
     const int *dates, *strings;
     int nvar, spss, xport, xport8;
     const cio_leaps *leaps;
+    size_t stringcap;
 } cio_row_writer;
 
 /* Encodes observation i into row (the writer's row_len bytes) through the
@@ -1502,80 +1526,64 @@ static int cio_encode_row(const cio_row_writer *e, unsigned char *row, int i, ch
     return 0;
 }
 
-/* Encodes SAV or XPORT records in chunks side by side and writes them in
- * order, so that the first observation to fail is the one reported. Follows
- * the first readstat_begin_row(), which wrote the header. */
-static int cio_write_rows(const cio_row_writer *e, const cio_rows *rows, size_t cap,
-                          readstat_error_t *err)
+/* Fixed-width records go straight into the output slot. SAV needs a
+ * temporary uncompressed row and a private current_row for its end mark. */
+static void cio_stat_encode(const void *writer, const cio_rows *rows, size_t first, size_t count,
+                            cio_chunk *chunk)
 {
-    readstat_writer_t *w = e->w;
-    const size_t length = w->row_len;
-    /* SPSS's row compression, as sav_write_compressed_row() applies it */
-    const size_t bound = e->spss ? sav_compressed_row_bound(length) : length;
-    const size_t per = length < (1 << 18) ? (1 << 18) / (length ? length : 1) : 1;
-    const size_t chunks = (rows->n + per - 1) / per;
-    const int threads = cio_threads(chunks);
-    int result = 0;
-    readstat_error_t failure = READSTAT_OK;
-    atomic_int stop = 0;
-#pragma omp parallel num_threads(threads) if (threads > 1)
+    const cio_row_writer *e = writer;
+    const size_t length = e->w->row_len;
+    readstat_writer_t copy;
+    if (e->spss)
+        copy = *e->w;
+    char *s = (char *)chunk->scratch + (e->spss ? length : 0);
+    for (size_t r = 0; r < count; r++)
     {
-        unsigned char *row = malloc(length ? length : 1);
-        unsigned char *out = malloc(per * (bound ? bound : 1));
-        char *s = malloc(cap);
-        readstat_writer_t copy = *w;
-#pragma omp for ordered schedule(static, 1)
-        for (size_t c = 0; c < chunks; c++)
+        unsigned char *out = chunk->data + chunk->bytes;
+        unsigned char *row = e->spss ? chunk->scratch : out;
+        chunk->rc = cio_encode_row(e, row, cio_row(rows, first + r), s, e->stringcap, &chunk->err);
+        if (chunk->rc || chunk->err != READSTAT_OK)
+            return;
+        if (e->spss)
         {
-            const size_t first = c * per;
-            const size_t count = first + per < rows->n ? per : rows->n - first;
-            size_t bytes = 0;
-            int rc = row && out && s ? 0 : 909;
-            readstat_error_t bad = READSTAT_OK;
-            if (!rc && !atomic_load(&stop))
+            copy.current_row = (int)(first + r);
+            chunk->bytes += sav_compress_row(out, row, length, &copy);
+        }
+        else
+            chunk->bytes += length;
+    }
+}
+
+typedef struct
+{
+    readstat_writer_t *w;
+    int sas;
+    readstat_error_t err;
+} cio_stat_output;
+
+static int cio_stat_flush(void *out, const cio_chunk *chunk)
+{
+    cio_stat_output *file = out;
+    readstat_writer_t *w = file->w;
+    file->err = chunk->err;
+    if (file->err == READSTAT_OK)
+    {
+        if (file->sas)
+        {
+            /* Only ReadStat knows the SAS7BDAT page boundaries. Advance
+             * current_row after each successful write, as readstat_end_row. */
+            for (size_t i = 0; i < chunk->bytes; i += w->row_len)
             {
-                if (ctools_cancel_requested())
-                    rc = 1;
-                for (size_t r = 0; !rc && bad == READSTAT_OK && r < count; r++)
-                {
-                    rc = cio_encode_row(e, row, cio_row(rows, first + r), s, cap, &bad);
-                    if (rc || bad != READSTAT_OK)
-                        break;
-                    if (e->spss)
-                    {
-                        copy.current_row = (int)(first + r);
-                        bytes += sav_compress_row(out + bytes, row, length, &copy);
-                    }
-                    else
-                    {
-                        memcpy(out + bytes, row, length);
-                        bytes += length;
-                    }
-                }
-            }
-#pragma omp ordered
-            {
-                if (!atomic_load(&stop))
-                {
-                    if (!rc && bad == READSTAT_OK && bytes)
-                        bad = readstat_write_bytes(w, out, bytes);
-                    if (rc || bad != READSTAT_OK)
-                    {
-                        result = rc;
-                        failure = bad;
-                        atomic_store(&stop, 1);
-                    }
-                }
+                file->err = w->callbacks.write_row(w, chunk->data + i, w->row_len);
+                if (file->err != READSTAT_OK)
+                    break;
+                w->current_row++;
             }
         }
-        free(row);
-        free(out);
-        free(s);
+        else
+            file->err = readstat_write_bytes(w, chunk->data, chunk->bytes);
     }
-    *err = failure;
-    if (!result && failure == READSTAT_OK)
-        w->current_row = (int)rows->n;
-    return result;
+    return file->err == READSTAT_OK ? 0 : 610;
 }
 
 int cio_do_export(const char *kind, const char *selection, int rawdates)
@@ -1922,19 +1930,27 @@ int cio_do_export(const char *kind, const char *selection, int rawdates)
         strl |= strings[j] == 2;
     }
     cio_row_writer encoder = {w, vars, dates, strings, nvar, !strcmp(kind, "spss"),
-                              !strncmp(kind, "sasxport", 8), !strcmp(kind, "sasxport8"), &leaps};
-    /* SAV and XPORT records are encoded side by side; SAS7BDAT pages, and
-     * strL values (read only on this thread), one at a time */
-    if (rows.n && !strl && strcmp(kind, "sas"))
+                              !strncmp(kind, "sasxport", 8), !strcmp(kind, "sasxport8"), &leaps,
+                              stringneed ? stringneed : 1};
+    /* strL callbacks must stay on the calling thread. */
+    if (rows.n && !strl)
     {
         err = readstat_begin_row(w);
         if (err != READSTAT_OK)
             goto codec_error;
-        rc = cio_write_rows(&encoder, &rows, stringneed ? stringneed : 1, &err);
-        if (err != READSTAT_OK)
+        size_t bound = encoder.spss ? sav_compressed_row_bound(w->row_len) : w->row_len;
+        size_t scratch = (encoder.spss ? w->row_len : 0) + encoder.stringcap;
+        /* The writer's byte and row offsets advance during parallel encoding.
+         * Workers copy only this immutable snapshot for SAV compression. */
+        readstat_writer_t snapshot = *w;
+        encoder.w = &snapshot;
+        cio_stat_output file = {w, !encoder.spss && !encoder.xport, READSTAT_OK};
+        rc = cio_write_chunks(&rows, bound, scratch, &encoder, cio_stat_encode, &file, cio_stat_flush);
+        if ((err = file.err) != READSTAT_OK)
             goto codec_error;
         if (rc)
             goto done;
+        w->current_row = (int)rows.n;
     }
     else
         for (size_t r = 0; r < rows.n; r++)

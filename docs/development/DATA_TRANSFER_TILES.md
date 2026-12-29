@@ -40,6 +40,13 @@ If the memory for a tiled load is not available, the loader falls back to the
 column route, which packs strings more tightly. Data that are not tiled go by
 column, or by ranges of rows when there are only one to three variables.
 
+For a contiguous range, a tile takes observation numbers from the first
+row and the position in the tile. The loader still returns the observation
+map to callers that need it. Numeric reads check the SPI return code after
+each call and test for missing values after every four calls, then handle
+any remaining rows individually. A selection with gaps uses the map for
+each read and marker write.
+
 **Tiles go to whichever worker is free.** Equal shares would leave fast cores
 waiting for slow ones on processors with both kinds. A load hands out chunks of 8
 tiles of 512 observations (`IO_LOAD_CHUNK_TILES`, `IO_LOAD_TILE_ROWS`). In a

@@ -1884,13 +1884,17 @@ HDFE_COEF_KERNEL void hc2_dense_chunk_body(const hc2_system *M, ST_int a0, ST_in
             for (ST_int x = e0; x < e1; x++)
             {
                 const ST_int j1 = col[x] - 1;
-                const ST_double v1 = (val ? val[x] : 1.0) * ib;
-                ST_double *RESTRICT Bj = B + (size_t)j1 * nS;
-                for (ST_int y = e0; y < e1; y++)
+                const ST_double v1 = val ? val[x] : 1.0;
+                /* Each cell occurs once. Visit each unordered pair once,
+                 * using the larger column for the first multiplication
+                 * just as in the lower triangle of the dense update. */
+                for (ST_int y = e0; y <= x; y++)
                 {
                     const ST_int j2 = col[y] - 1;
-                    if (j2 <= j1)
-                        Bj[j2] += v1 * (val ? val[y] : 1.0);
+                    const ST_double v2 = val ? val[y] : 1.0;
+                    const int lower = j1 >= j2;
+                    const ST_int hi = lower ? j1 : j2, lo = lower ? j2 : j1;
+                    B[(size_t)hi * nS + lo] += ((lower ? v1 : v2) * ib) * (lower ? v2 : v1);
                 }
             }
         }

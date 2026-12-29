@@ -1239,7 +1239,15 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
             CE_MAP(ce_round1(a[i], missing));
             break;
         case CE_ROUND2:
-            CE_MAP(ce_round2(a[i], b[i], missing));
+            /* Keep the division, including at half units. Hoisting the
+             * constant also takes the zero and missing tests out of the loop. */
+            if (p->nodes[n->b].op == CE_CONST)
+            {
+                const double unit = p->nodes[n->b].value;
+                CE_MAP(ce_round2(a[i], unit, missing));
+            }
+            else
+                CE_MAP(ce_round2(a[i], b[i], missing));
             break;
         case CE_MOD:
             CE_MAP(ce_mod(a[i], b[i], missing));

@@ -252,22 +252,116 @@ program define cpsmatch, rclass sortpreserve
     }
 
     local score
+    local allscored 0
+    local native 0
+    local threads_code
+    if `threads' > 0 local threads_code "threads(`threads')"
     if `k_covariates' > 0 {
         local model = cond("`logit'" != "", "logit", "probit")
-        quietly count if `touse'
-        local __n_model = r(N)
-        `quietly' `model' `depvar' `treatvar' if `touse', nolog
-        * e(sample) is within the sample: equal when the model used all of it
-        if e(N) != `__n_model' quietly replace `touse' = e(sample)
-        if "`odds'" != "" | "`common'" != "" | `trim' < 100 {
-            * common support uses the score as estimated, before odds
-            tempvar score
-            quietly predict double `score', `index'
-            quietly gen double _pscore = `score' if `touse'
+        quietly summarize `touse', meanonly
+        local __n_model = r(sum)
+        * At 1M rows in benchmarks/profiles.do, fitting and predicting in
+        * C cut total time from 233 to 125 ms for logit and 218 to 128 ms
+        * for probit compared with Stata's evaluator in the same frame.
+        * Only unrestricted nearest-neighbor comparisons can be checked
+        * during the sorted pass. Support, calipers and the other methods
+        * also depend on score levels, cutoffs or individual distances.
+        local checkable = `__n_model' >= 100000 & "`method'" == "neighbor" & ///
+            "`metric'" == "pscore" & `caliper' == 0 & `ai' == 0 & ///
+            "`index'`common'`ties'`noreplacement'`radius'`spline'" == ""
+        * Otherwise require that the model columns plus a marker use at
+        * most half the record even with double regressors.
+        local narrow = c(stata_version) >= 16 & _N >= 100000 & `__n_model' > 0 & ///
+            (`checkable' | c(width) >= 2 * (8 * (`k_covariates' + 1) + 1)) & ///
+            !strpos("`treatvar'", ".") & !strpos("`treatvar'", "#") & ///
+            !`pscorr' & "`odds'" == "" & `trim' == 100 & ///
+            ("`common'" == "" | (!`willsmooth' & !`__mata'))
+        if `narrow' {
+            tempname fr
+            local cols `depvar' `treatvar'
+            local cols : list uniq cols
+            * Copy the schema once, then move the numeric columns in blocks.
+            * A frame or scratch allocation failure leaves the in-place fit.
+            capture {
+                frame put `cols' in 1, into(`fr')
+                mata: _cpsmatch_copy("`fr'", tokens(st_local("cols")), "`touse'", `__n_model')
+            }
+            local frc = _rc
+            if `frc' {
+                if `frc' == 1 error 1
+                capture frame drop `fr'
+                local narrow 0
+            }
+        }
+        if `narrow' {
+            frame `fr' {
+                if `checkable' & `binary' {
+                    local estimator = cond("`model'" == "logit", "clogistic", "cprobit")
+                    capture `estimator' `depvar' `treatvar', nolog threads(`threads')
+                    local rc = _rc
+                    if `rc' == 1 error 1
+                    if !`rc' {
+                        local native = "`e(ctools_cmd)'" == "`estimator'" & e(converged) == 1 & ///
+                            e(rank) == `k_covariates' + 1 & e(N) == _N & !e(N_cdf) & !e(N_cds)
+                    }
+                }
+                if `native' {
+                    tempname b
+                    matrix `b' = e(b)
+                    local names : colnames `b'
+                    local native = "`names'" == "`treatvar' _cons"
+                }
+                if `native' {
+                    * The frame contains only complete cases. The plugin
+                    * predicts in the same order, with the constant last.
+                    mata: (void) st_addvar("double", "_pscore", 1)
+                    local probitfit = "`model'" == "probit"
+                    capture plugin call ctools_plugin `treatvar' _pscore, ///
+                        "cpsmatch `threads_code' predict `b' `probitfit'"
+                    local rc = _rc
+                    if `rc' == 498 {
+                        drop _pscore
+                        local native 0
+                    }
+                    else if `rc' exit `rc'
+                    local restricted 0
+                }
+                if !`native' {
+                    local direct 0
+                    if "`index'" == "" & `binary' {
+                        capture _cpsmatch_fit `model' `depvar' `treatvar'
+                        local rc = _rc
+                        if `rc' == 1 error 1
+                        if !`rc' local direct 1
+                    }
+                    if `direct' {
+                        `quietly' _prefix_display, norules
+                    }
+                    else `quietly' `model' `depvar' `treatvar', nolog
+                    _cpsmatch_predict `touse' `index'
+                    ereturn clear
+                }
+            }
+            * Transfer the score and any exclusions made by the estimator.
+            * A frame switch inside Mata lasts only for this call.
+            mata: _cpsmatch_scores("`fr'", "`touse'", `restricted', 0)
+            if !`native' frame drop `fr'
+            local score _pscore
         }
         else {
-            quietly predict double _pscore if `touse', `index'
-            local score _pscore
+            `quietly' `model' `depvar' `treatvar' if `touse', nolog
+            * e(sample) is within the sample: equal when the model used all of it
+            if e(N) != `__n_model' quietly replace `touse' = e(sample)
+            if "`odds'" != "" | "`common'" != "" | `trim' < 100 {
+                * common support uses the score as estimated, before odds
+                tempvar score
+                quietly predict double `score', `index'
+                quietly gen double _pscore = `score' if `touse'
+            }
+            else {
+                quietly predict double _pscore if `touse', `index'
+                local score _pscore
+            }
         }
         label variable _pscore "cpsmatch: Propensity Score"
         if `pscorr' {
@@ -322,12 +416,12 @@ program define cpsmatch, rclass sortpreserve
     }
     if "`verbose'" != "" {
         local missing_scores 0
-        if `__haveps' {
+        if `__haveps' & !`allscored' {
             quietly count if `touse' & missing(_pscore)
             local missing_scores = r(N)
         }
     }
-    if `__haveps' markout `touse' _pscore
+    if `__haveps' & !`allscored' markout `touse' _pscore
     * odds: match on the log odds; common support still uses the score. A
     * row without log odds (a score of 0 or 1, or with index one outside
     * (0, 1)) leaves the sample, where psmatch2 keeps it unmatchable.
@@ -370,8 +464,11 @@ program define cpsmatch, rclass sortpreserve
     * (the plugin's support spans only the matching sample)
     if ("`common'" != "" | `trim' < 100) & `__oddsdrop' > 0 local __fast = 0
     if `__fast' {
-        quietly count if `touse'
-        local nobs = r(N)
+        if `allscored' local nobs = _N
+        else {
+            quietly summarize `touse', meanonly
+            local nobs = r(sum)
+        }
         if `nobs' == 0 local __fast = 0
     }
     * (fast: _treated and _support are made with the outputs below, in one
@@ -411,8 +508,8 @@ program define cpsmatch, rclass sortpreserve
     }
 
     if !`__fast' {
-        quietly count if `touse'
-        local nobs = r(N)
+        quietly summarize `touse', meanonly
+        local nobs = r(sum)
     }
     if `nobs' == 0 {
         di as error "cpsmatch: no observations"
@@ -622,8 +719,6 @@ program define cpsmatch, rclass sortpreserve
     * =========================================================================
 
     if "`engine'" == "plugin" {
-        local threads_code ""
-        if `threads' > 0 local threads_code "threads(`threads')"
         local method_code = cond(`nearest', 0, cond("`radius'" != "", 1, 2))
         local with_replace = ("`noreplacement'" == "")
         local handle_ties = ("`ties'" != "")
@@ -717,11 +812,41 @@ program define cpsmatch, rclass sortpreserve
         *         support_idx nobs method neighbor caliper common kernel
         *         bwidth with_replace ties desc, then flags. The sample
         *         marker goes last, in place of if `touse'.
-        local args "1 2 `outcome_idx' 4 `id_idx' 3"
-        local args "`args' `nobs' `method_code' `neighbor' `caliper' `__common'"
-        local args "`args' `kernelcode' `bwidth' `with_replace' `handle_ties' `desc_order'"
-        capture noisily plugin call ctools_plugin `allvars' `touse', "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' `args' `flags' touse"
-        local __rc = _rc
+        local guard
+        if `native' local guard checkscores
+        forvalues attempt = 1/2 {
+            local psm_refit 0
+            local args "1 2 `outcome_idx' 4 `id_idx' 3"
+            local args "`args' `nobs' `method_code' `neighbor' `caliper' `__common'"
+            local args "`args' `kernelcode' `bwidth' `with_replace' `handle_ties' `desc_order'"
+            capture noisily plugin call ctools_plugin `allvars' `touse', "cpsmatch `threads_code' `args' `flags' `guard' touse"
+            local __rc = _rc
+            if `__rc' | !`native' continue, break
+            * The plugin checks before storing anything. Show only the
+            * accepted model and repeat once with Stata's scores if needed.
+            frame `fr' {
+                if `psm_refit' {
+                    drop _pscore
+                    `quietly' `model' `depvar' `treatvar', nolog
+                    _cpsmatch_predict `touse'
+                    local estimator `model'
+                }
+                else `quietly' _prefix_display, norules
+                ereturn clear
+            }
+            if "`verbose'" != "" di as txt "Score estimator: " as res "`estimator'"
+            if `psm_refit' {
+                mata: _cpsmatch_scores("`fr'", "`touse'", `restricted', 1)
+                markout `touse' _pscore
+                quietly summarize `touse', meanonly
+                local nobs = r(sum)
+                if !`nobs' error 2000
+            }
+            frame drop `fr'
+            if !`psm_refit' continue, break
+            local native 0
+            local guard
+        }
         if `__rc' & `__rc' != 2001 {
             * the state the generated variables had before the plugin's stores
             foreach v of local __names {
@@ -1179,6 +1304,67 @@ program define cpsmatch, rclass sortpreserve
 end
 
 
+* Predict in the compact model frame, retaining any estimator exclusions.
+program define _cpsmatch_predict
+    version 16
+    args sample index
+    local restricted = e(N) != _N
+    if `restricted' {
+        quietly generate byte `sample' = e(sample)
+        local modelif if `sample'
+    }
+    quietly predict double _pscore `modelif', `index'
+    c_local restricted `restricted'
+end
+
+* Fit a complete, full-rank binary model using the same screen, starting
+* value and d2 evaluator as Stata's logit or probit. Only prediction and
+* the displayed table need the results. Leave omissions, sample changes
+* and nonconvergence to Stata's command, including its notes and errors.
+program define _cpsmatch_fit, eclass
+    version 16
+    gettoken model 0 : 0
+    gettoken dep rhs : 0
+    local rhs : list retokenize rhs
+    tempvar sample
+    tempname init rules
+    quietly generate byte `sample' = 1
+    mata: _cpsmatch_overlap("`dep'", tokens(st_local("rhs")))
+    _rmcoll `dep' `rhs' if `sample', `model' touse(`sample') expand `asis'
+    if r(k_omitted) | r(n0)+r(n1) != _N | "`r(varlist)'" != "`dep' `rhs'" exit 498
+    local n0 = r(n0)
+    local n1 = r(n1)
+    scalar `init' = r(b0)
+    matrix `rules' = r(rules)
+    nobreak {
+        mata: mopt__pl_init("perfect")
+        capture break mata: _cpsmatch_optimize("`model'", "`dep'", "`rhs'", ///
+            st_numscalar("`init'"), "`perfect'")
+        local rc = _rc
+        if !`rc' {
+            capture mata: mopt__pl_post("`perfect'")
+            local rc = _rc
+        }
+        if `rc' {
+            capture mata: rmexternal("`perfect'")
+            exit `rc'
+        }
+    }
+    if e(converged) != 1 | e(rank) != `: word count `rhs'' + 1 | ///
+        e(N_cdf) | e(N_cds) | e(N) != _N exit 498
+    local fn = cond("`model'" == "logit", "invlogit", "normal")
+    ereturn scalar ll_0 = `n1'*ln(`fn'(`init')) + `n0'*ln(`fn'(-`init'))
+    ereturn scalar df_m = e(rank) - 1
+    ereturn scalar chi2 = 2*(e(ll) - e(ll_0))
+    ereturn scalar p = chi2tail(e(df_m), e(chi2))
+    ereturn local chi2type "LR"
+    ereturn scalar r2_p = 1 - e(ll)/e(ll_0)
+    ereturn local title = cond("`model'" == "logit", "Logistic regression", "Probit regression")
+    ereturn local cmd `model'
+    ereturn local predict `model'_p
+    ereturn matrix rules = `rules'
+end
+
 * psmatch2's common support: the treated outside the controls' score range,
 * or with trim(#) the treated where the controls' score density is zero or
 * in its lowest # percent (with ate, the controls likewise). The score is the
@@ -1538,6 +1724,96 @@ end
 
 mata:
 
+// As in bin_range_settled, variation in each arm and strict overlap
+// rule out a perfect-prediction range rule. More rows can only widen
+// these ranges. Otherwise leave the entire screen to _rmcoll.
+void _cpsmatch_overlap(string scalar d, string rowvector vars)
+{
+    real colvector y
+    real matrix X, c, t
+    if (st_nobs() < 256) return
+    y = st_data((1,256),d)
+    X = st_data((1,256),vars)
+    c = select(X,y :== 0)
+    t = select(X,y :== 1)
+    if (rows(c)==0 | rows(t)==0) return
+    if (all(colmax(c):>colmin(t)) & all(colmax(t):>colmin(c)) &
+        all(colmax(c):>colmin(c)) & all(colmax(t):>colmin(t))) st_local("asis","asis")
+}
+
+void _cpsmatch_copy(string scalar fr, string rowvector vars, string scalar sample,
+                    real scalar count)
+{
+    string scalar main
+    real scalar n, lo, hi, block, binary, dest
+    real matrix X
+    main = st_framecurrent()
+    n = st_nobs()
+    st_framecurrent(fr)
+    st_addobs(count-1, 1)
+    st_framecurrent(main)
+    // Bound the transfer matrix to about 8 MiB even for wide models.
+    block = max((1, floor(1048576 / cols(vars))))
+    binary = 1
+    dest = 1
+    for (lo=1; lo<=n; lo=hi+1) {
+        hi = min((n, lo+block-1))
+        if (count == n) X = st_data((lo,hi), vars)
+        else X = st_data((lo,hi), vars, sample)
+        if (!rows(X)) continue
+        if (binary) binary = !any((X[,1] :!= 0) :& (X[,1] :!= 1))
+        st_framecurrent(fr)
+        st_store((dest,dest+rows(X)-1), ., X)
+        dest = dest + rows(X)
+        st_framecurrent(main)
+    }
+    st_local("binary", strofreal(binary))
+}
+
+void _cpsmatch_optimize(string scalar model, string scalar dep, string scalar rhs,
+                        real scalar init, string scalar perfect)
+{
+    transmorphic scalar M
+    M = moptimize_init()
+    moptimize_init_depvar(M, 1, dep)
+    moptimize_init_eq_name(M, 1, dep)
+    moptimize_init_eq_indepvars(M, 1, rhs)
+    moptimize_init_eq_coefs(M, 1, (J(1,cols(tokens(rhs)),0),init))
+    moptimize_init_evaluatortype(M, "d2")
+    if (model == "logit") moptimize_init_evaluator(M, &mopt__logit_d2())
+    else moptimize_init_evaluator(M, &mopt__probit_d2())
+    moptimize_init_userinfo(M, 1, *findexternal(perfect))
+    moptimize_init_tracelevel(M, "none")
+    moptimize_init_search(M, "off")
+    moptimize_init_valueid(M, "Log likelihood")
+    moptimize(M)
+    moptimize_result_post(M)
+    st_numscalar("e(ll)", moptimize_result_value(M))
+}
+
+void _cpsmatch_scores(string scalar fr, string scalar sample, real scalar restricted,
+                      real scalar refit)
+{
+    string scalar main
+    real scalar target
+    real colvector score, keep, obs
+    main = st_framecurrent()
+    st_framecurrent(fr)
+    score = st_data(., "_pscore")
+    if (restricted) keep = st_data(., sample)
+    st_framecurrent(main)
+    // Map the compact frame back in sample order, leaving other rows missing.
+    if (rows(score) == st_nobs()) {
+        obs = .
+        if (!hasmissing(score)) st_local("allscored", "1")
+    }
+    else obs = selectindex(st_data(., sample))
+    if (refit) target = st_varindex("_pscore")
+    else target = st_addvar("double", "_pscore", rows(score) == st_nobs())
+    st_store(obs, target, score)
+    if (restricted) st_store(obs, sample, keep)
+}
+
 // Center before rank screening; retain units for a user-supplied metric.
 void _cpsmatch_center(string scalar name, string scalar sample,
     string scalar scales, real scalar j)
@@ -1636,7 +1912,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

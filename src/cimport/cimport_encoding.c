@@ -829,12 +829,24 @@ bool cimport_scan_utf8(const char *data, size_t size, bool *has_high)
             uint64_t a, b, c, d;
             memcpy(&a, s + i, 8); memcpy(&b, s + i + 8, 8);
             memcpy(&c, s + i + 16, 8); memcpy(&d, s + i + 24, 8);
-            if ((a | b | c | d) & UINT64_C(0x8080808080808080)) break;
+            const uint64_t high = UINT64_C(0x8080808080808080);
+            if ((a | b | c | d) & high) {
+                /* Skip the entire ASCII prefix even when each group of
+                 * 32 bytes contains an accented character. */
+                if (!(a & high)) {
+                    i += 8;
+                    if (!(b & high)) {
+                        i += 8;
+                        if (!(c & high)) i += 8;
+                    }
+                }
+                break;
+            }
             i += 32;
         }
+        while (i < size && s[i] < 0x80) i++;
         if (i >= size) break;
         unsigned char c = s[i];
-        if (c < 0x80) { i++; continue; }
         *has_high = true;
         size_t need;
         unsigned char lo = 0x80, hi = 0xbf;

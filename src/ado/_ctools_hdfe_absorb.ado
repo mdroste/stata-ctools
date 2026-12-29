@@ -32,7 +32,9 @@ program define _ctools_hdfe_absorb, rclass
     local n = 0
     * Plain terms are marked out in one pass over the data at the end
     local markvars
-    if "`slopes'" != "" {
+    * A plain varlist can use the ordinary parser in one call even when
+    * slopes are allowed. Targets and operators still need the term parser.
+    if "`slopes'" != "" & ustrregexm(`"`terms'"', "[.=#()]") {
         * Terms are bound by parentheses, c.(x z); a target may be written
         * with spaces around the equal sign, as reghdfe allows
         local terms = ustrregexra(`"`terms'"', "\s*=\s*", "=")
@@ -133,7 +135,14 @@ program define _ctools_hdfe_absorb, rclass
         local markvars `markvars' `vars'
     }
     if "`nomark'" == "" & "`markvars'" != "" markout `touse' `markvars', strok
-    return local markvars `markvars'
+    if "`slopes'" != "" {
+        forvalues g = 1/`n' {
+            return scalar intercept_`g' = 1
+            return local cvars_`g'
+            return local target_`g'
+        }
+    }
+    else return local markvars `markvars'
     return scalar n = `n'
 end
 

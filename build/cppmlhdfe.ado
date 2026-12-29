@@ -141,7 +141,8 @@ program define _cppmlhdfe_impl, eclass
     * wildbootstrap[(wildopts)]: the score bootstrap of the coefficients
     if `"`options'"' != "" _cppmlhdfe_wild_opt, `options'
     else local __wild = 0
-    _get_diopts diopts options, `__wild_rest'
+    if `"`__wild_rest'"' != "" _get_diopts diopts options, `__wild_rest'
+    else local options
     if "`options'" != "" {
         di as error "unsupported option(s): `options'"
         exit 198
@@ -325,8 +326,8 @@ program define _cppmlhdfe_impl, eclass
     * fit. A fit that fails after this point leaves e() empty, as a failed
     * creghdfe does.
     * a misspelled absorbed variable is an error of the command line: it
-    * leaves the previous results
-    _ctools_absorb_check `absorb'
+    * leaves the previous results. A plain numeric varlist passed confirm above.
+    if !`__absorb_mark' _ctools_absorb_check `absorb'
     if "`tagsep'" == "" & ///
         !ustrregexm(`"`cmdline_typed'"', "(^|[^A-Za-z0-9_])(e[(]|_b\[|_se\[|_coef\[)") {
         ereturn clear
@@ -5059,7 +5060,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

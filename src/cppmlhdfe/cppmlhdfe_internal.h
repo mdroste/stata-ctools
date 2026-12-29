@@ -221,7 +221,7 @@ ST_double ppml_means_deviance(const ST_double *y, const ST_double *eta, const ST
 dd_real ppml_block_sum_dd(const ST_double *x, ST_int N);
 /* fe = eta - X b for the N x K column-major X: every row accumulates X b's
  * products over the regressors in order from zero, as ctools_matvec_add()
- * into a zeroed vector does. */
+ * into a zeroed vector does. If save is supplied, also save the original eta. */
 void ppml_fixed_effect_part(const ST_double *X, ST_int N, ST_int K, const ST_double *beta,
-                            const ST_double *eta, ST_double *fe);
+                            const ST_double *eta, ST_double *fe, ST_double *save);
 #endif

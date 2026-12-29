@@ -53,9 +53,11 @@ can take a duplicated x value twice and then returns a missing value.
 
 `csplit` calls the plugin twice: `scan` finds the number and widths of the parts,
 and `write` fills temporary variables. `crangejoin` calls it three times: `using`
-keeps the using columns, `prepare` finds the matches and checks the size of the
-result, and `write` writes the joined dataset. The plugin keeps a copy of the
-master until `clear`; `rollback` writes it back after a failure. See
+keeps the using columns, `prepare` finds the matches from the grouping keys and
+bounds, and `write` writes the joined dataset. With at most one match per
+master row, the plugin writes only the new columns. When a row has multiple
+matches, `prepare` copies the master before Stata resizes the dataset.
+`rollback` can then restore the original rows after a failure. See
 [Recovery](RECOVERY.md) and [Runtime](RUNTIME.md).
 
 `cinterpolate` and `crangejoin` sort with `ctools_order_stable()`
@@ -613,6 +615,11 @@ between staged and medium:
 | staged | At least 3,000 observations per variable, no `e(sample)`, and the copy succeeded | Empties the dataset and rewrites it |
 | medium | Otherwise | `set obs`, `fill`, then Stata's `sort` |
 
+The planner splits long panels across workers. The worker to the left of
+each cut fills the gap across it. Only actual panel boundaries count for
+`full`. The planner builds the output row map only for a staged write with
+gaps to fill.
+
 The staged route moves every variable through the plugin, which pays on long
 data. On short, wide data Stata's sort is faster; the two break even near 3,000
 observations per variable. With an active `e(sample)` the medium route keeps the
@@ -627,7 +634,9 @@ The order of the steps limits what a failure can cost:
 3. Create the `generate()` marker, and sort by panel and time. A sort of no
    observations sets the sort order at once, and `set obs` and the plugin's writes
    keep it. The plugin must therefore write the rows in exactly that order.
-4. `set obs` again, then `ctsfill write`.
+4. `set obs` again, then `ctsfill write`. Stata initializes each new row to
+   missing. For a gap the plugin writes only the panel, time and optional
+   marker. For original observations it copies every column.
 
 From `plan` to the end the ado runs under `nobreak`, because after step 2 the
 plugin holds the only copy of the observations. A failure from there on empties
@@ -689,8 +698,11 @@ plugin, which frees whatever another command kept.
   Mata loop `_cstatsby_loop` copies each group's observations (from the main
   frame, by observation number) into a work frame made once with
   `frame put ... in 1/1`, runs the command with `_stata()`, and evaluates the
-  expressions in the main frame. A command that changes a group's
-  observations or variables stops the run (r(459)).
+  expressions in the main frame. For recognized commands with explicit
+  variable names and simple options, the loop copies only the command's
+  inputs and any sort keys. Other commands get the full set of variables.
+  A command that changes a group's observations or variables stops the
+  run (r(459)).
 - **statsby**: the cases listed in the ado's header, decided before anything
   is printed (`__cstatsby_redirect`).
 

@@ -454,6 +454,20 @@ ST_retcode hdfe_load_factors_ordered(HDFE_LoadedFactor *factors, HDFE_FactorOrde
                 order[g].ordered = rc == 0;
         }
     }
+    else if (G > 1 && G <= HDFE_REMAP_BATCH)
+    {
+        HDFE_RemapColumn cols[HDFE_REMAP_BATCH];
+        for (g = 0; g < G; g++)
+            cols[g] = (HDFE_RemapColumn){values[g], factors[g].levels, &factors[g].num_levels,
+                                         &order[g].rows, 0};
+        hdfe_remap_columns_ordered(cols, G, N);
+        for (g = 0; g < G; g++)
+        {
+            if (cols[g].status < 0 || factors[g].num_levels == 0)
+                failed |= 1;
+            order[g].ordered = cols[g].status == 0;
+        }
+    }
     else
     {
         for (g = 0; g < G; g++)

@@ -176,12 +176,15 @@ program define _creghdfe_impl, eclass
         local __verbose_level = 0
     }
     local verbose = cond("`verbose'" != "" | `__verbose_level' > 0, "verbose", "")
-    _get_diopts diopts __undoc, `__options'
+    if `"`__options'"' != "" _get_diopts diopts __undoc, `__options'
     * reghdfe sets any remaining key(value) on its Mata object; creghdfe
     * takes those its solver has: abort(0|1), and accepts miniter(),
     * min_ok(), accel_start() and accel_freq() (no effect, see the help)
-    _creghdfe_undoc_opts `__undoc'
-    local __abort = `s(abort)'
+    local __abort = 1
+    if `"`__undoc'"' != "" {
+        _creghdfe_undoc_opts `__undoc'
+        local __abort = `s(abort)'
+    }
     * technique(), transform(), acceleration(), preconditioner() and
     * parallel() checked as reghdfe checks them; none given: what
     * _creghdfe_solver_opts returns for the default solver, which the plugin
@@ -214,12 +217,17 @@ program define _creghdfe_impl, eclass
     * individual() an absorbed individual effect (its inventors) enters each
     * group's row as the mean, or with aggregation(sum) the sum, of the
     * effects of the group's individuals
-    _creghdfe_teams_opt, group_id(`group_id') individual_id(`individual_id') aggregation(`aggregation')
-    local group_id `s(group_id)'
-    local individual_id `s(individual_id)'
-    local __teams = ("`group_id'" != "")
-    local __indiv = ("`individual_id'" != "")
-    local __indiv_mean = ("`s(aggregation)'" == "mean")
+    local __teams = 0
+    local __indiv = 0
+    local __indiv_mean = 1
+    if `"`group_id'`individual_id'`aggregation'"' != "" {
+        _creghdfe_teams_opt, group_id(`group_id') individual_id(`individual_id') aggregation(`aggregation')
+        local group_id `s(group_id)'
+        local individual_id `s(individual_id)'
+        local __teams = ("`group_id'" != "")
+        local __indiv = ("`individual_id'" != "")
+        local __indiv_mean = ("`s(aggregation)'" == "mean")
+    }
     if `__indiv' & "`technique'" != "" & "`__technique'" != "lsmr" {
         di as error "creghdfe: individual() supports technique(lsmr) only; no estimates computed"
         exit 198
@@ -290,11 +298,16 @@ program define _creghdfe_impl, eclass
 
     * Parse dofadjustments option as reghdfe does
     * 0=all (default), 1=none, 2=firstpair, 3=pairwise; all implies clusters
-    local dof_lower = lower(`"`dofadjustments'"')
-    _ctools_hdfe_dof, `dof_lower'
-    local dof_adjust_type = `s(type)'
-    local dof_clusters = `s(clusters)'
-    local dofmethods `s(methods)'
+    local dof_adjust_type = 0
+    local dof_clusters = 1
+    local dofmethods pairwise clusters continuous
+    if `"`dofadjustments'"' != "" {
+        local dof_lower = lower(`"`dofadjustments'"')
+        _ctools_hdfe_dof, `dof_lower'
+        local dof_adjust_type = `s(type)'
+        local dof_clusters = `s(clusters)'
+        local dofmethods `s(methods)'
+    }
 
     * Numeric absorb varlists can share marksample's missing-value pass.
     * Interactions, slopes, strings and named targets use the parser below.
@@ -369,7 +382,8 @@ program define _creghdfe_impl, eclass
     * such a reference. Errors in the varlist and options come before this
     * point and leave the previous results, as reghdfe does; from here on a
     * failure leaves e() empty (__creghdfe_cleared tells the caller).
-    if !`__noabsorb' _ctools_absorb_check `absorb_vars'
+    * confirm numeric variable already checked a plain numeric varlist.
+    if !`__noabsorb' & "`__absorb_mark'" == "" _ctools_absorb_check `absorb_vars'
     * As in reghdfe, a factor-variable depvar must name one indicator
     * (1.foreign, not i.foreign); r() stays for the if and weight expressions
     gettoken __dv : varlist
@@ -562,10 +576,13 @@ program define _creghdfe_impl, eclass
     local weight_var ""
     local weight_type = 0   // 0=none, 1=aweight, 2=fweight, 3=pweight
     if "`weight'" != "" {
-        * Evaluate the weight expression; marks out and validates the weights
-        tempvar evaluated_weight
-        _ctools_weight, generate(`evaluated_weight') touse(`touse') type(`weight') expression(`"`exp'"') marked
-        local weight_var "`__ctools_wvar'"
+        * A lone numeric variable was identified above and checked by marksample.
+        if `__wbare' local weight_var "`__wexp'"
+        else {
+            tempvar evaluated_weight
+            _ctools_weight, generate(`evaluated_weight') touse(`touse') type(`weight') expression(`"`exp'"') marked
+            local weight_var "`__ctools_wvar'"
+        }
         local weight_type = cond("`weight'" == "aweight", 1, cond("`weight'" == "fweight", 2, 3))
     }
 
@@ -1377,7 +1394,7 @@ program define _creghdfe_impl, eclass
         if "$CTOOLS_creghdfe_async" == "trace" global CTOOLS_creghdfe_async_last 0 0
         if `__async' {
             capture noisily _creghdfe_async, n(`__async_n') touse(`final_sample') ///
-                depname(`depvar_orig') obs(`=scalar(__creghdfe_N)') threads(`threads_code')
+                depname(`depvar_orig') obs(`=scalar(__creghdfe_N)') threads(`threads_code') `verbose'
             local reg_rc = _rc
             * (for tests: whether the fit overlapped, and its stalls)
             if "$CTOOLS_creghdfe_async" == "trace" & !`reg_rc' ///
@@ -1754,8 +1771,11 @@ program define _creghdfe_impl, eclass
     * lists base levels as "0 (empty)" and pwcompare takes the design as
     * balanced, so a full-rank design needs it too.
     local bfv
-    _ms_op_info `b'
-    if r(fvops) local bfv buildfvinfo
+    * Overlapped fits exclude factor and time-series terms.
+    if !`__async' {
+        _ms_op_info `b'
+        if r(fvops) local bfv buildfvinfo
+    }
     * HDFE-27: a trial post (no e(sample)) tells whether Stata keeps
     * reghdfe's indefinite e(V); when it would be set to zero, the PSD version
     * is posted instead. Without a constant the coefficient block is PSD.
@@ -2050,6 +2070,11 @@ program define _creghdfe_impl, eclass
         di as text "{hline 55}"
         di as text "    Wall clock total:       " as result %8.4f `__time_total' " sec"
         di as text "{hline 55}"
+        if `__async' {
+            di as text "  Overlapped fit (included above)"
+            di as text "    Post e(sample):         " as result %8.4f `__time_sample' " sec"
+            di as text "    Wait and collect fit:   " as result %8.4f `__time_finish' " sec"
+        }
 
         * Display thread diagnostics
         capture local __threads_max = scalar(_creghdfe_threads_max)
@@ -2971,18 +2996,25 @@ end
 * $CTOOLS_creghdfe_fault: "between" fails as Break would between the two
 * calls, "finish" makes the second call fail.
 program define _creghdfe_async, eclass
-    syntax, n(integer) touse(name) depname(string) obs(string) [threads(string)]
+    syntax, n(integer) touse(name) depname(string) obs(string) [threads(string) verbose]
     tempname b0 V0
     matrix `b0' = J(1, `n', 0)
     matrix `V0' = J(`n', `n', 0)
     local cn : colnames `b0'
     matrix rownames `V0' = `cn'
     matrix colnames `V0' = `cn'
+    if "`verbose'" != "" quietly _ctools_clock t0
     ereturn post `b0' `V0', esample(`touse') depname(`depname') obs(`obs')
+    if "`verbose'" != "" quietly _ctools_clock t1
     if "$CTOOLS_creghdfe_fault" == "between" exit 1
     local op fitfinish
     if "$CTOOLS_creghdfe_fault" == "finish" local op fitfault
     plugin call ctools_plugin, "creghdfe `threads' `op'"
+    if "`verbose'" != "" {
+        quietly _ctools_clock t2
+        c_local __time_sample = `t1' - `t0'
+        c_local __time_finish = `t2' - `t1'
+    }
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
@@ -4428,7 +4460,9 @@ program define _ctools_hdfe_absorb, rclass
     local n = 0
     * Plain terms are marked out in one pass over the data at the end
     local markvars
-    if "`slopes'" != "" {
+    * A plain varlist can use the ordinary parser in one call even when
+    * slopes are allowed. Targets and operators still need the term parser.
+    if "`slopes'" != "" & ustrregexm(`"`terms'"', "[.=#()]") {
         * Terms are bound by parentheses, c.(x z); a target may be written
         * with spaces around the equal sign, as reghdfe allows
         local terms = ustrregexra(`"`terms'"', "\s*=\s*", "=")
@@ -4529,7 +4563,14 @@ program define _ctools_hdfe_absorb, rclass
         local markvars `markvars' `vars'
     }
     if "`nomark'" == "" & "`markvars'" != "" markout `touse' `markvars', strok
-    return local markvars `markvars'
+    if "`slopes'" != "" {
+        forvalues g = 1/`n' {
+            return scalar intercept_`g' = 1
+            return local cvars_`g'
+            return local target_`g'
+        }
+    }
+    else return local markvars `markvars'
     return scalar n = `n'
 end
 
@@ -5708,7 +5749,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

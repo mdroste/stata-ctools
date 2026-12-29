@@ -94,19 +94,58 @@ static void hcc_group_sorted(ST_int N, const ST_int *levels, ST_int nlev, ST_int
     }
 }
 
+/* One scattered store per row, followed by sequential writes to the
+ * output columns. The low 20 bits hold the input row and each of the
+ * remaining four fields uses 11 bits. The histogram pass checks any
+ * fields whose bounds the caller has not already established. */
+static void hcc_pack_direct(const hdfe_coef_fields *F, ST_int N, const ST_int *levels,
+                            ST_int nlev, ST_int *hist, int nc, uint64_t *tmp)
+{
+    const int nf = F->nint;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int c = 0; c < nc; c++)
+    {
+        ST_int *h = hist + (size_t)c * nlev;
+        const ST_int i0 = (ST_int)((long long)N * c / nc);
+        const ST_int i1 = (ST_int)((long long)N * (c + 1) / nc);
+        for (ST_int i = i0; i < i1; i++)
+        {
+            uint64_t x = (unsigned)i | ((uint64_t)F->isrc[0][i] << 20) |
+                         ((uint64_t)F->isrc[1][i] << 31);
+            if (nf >= 3)
+                x |= (uint64_t)F->isrc[2][i] << 42;
+            if (nf == 4)
+                x |= (uint64_t)F->isrc[3][i] << 53;
+            tmp[h[levels[i] - 1]++] = x;
+        }
+    }
+#pragma omp parallel for schedule(dynamic, 8192)
+    for (ST_int i = 0; i < N; i++)
+    {
+        const uint64_t x = tmp[i];
+        F->order[i] = (ST_int)(x & 1048575);
+        F->idst[0][i] = (ST_int)((x >> 20) & 2047);
+        F->idst[1][i] = (ST_int)((x >> 31) & 2047);
+        if (nf >= 3)
+            F->idst[2][i] = (ST_int)((x >> 42) & 2047);
+        if (nf == 4)
+            F->idst[3][i] = (ST_int)(x >> 53);
+    }
+}
+
 /* Stable counting sort of rows that do not arrive grouped: the position of
  * every row among the rows ordered by level (*dest_out, N, the caller's to
  * free) and rowptr (nlev + 1, zeroed by the caller). Chunks of rows count
  * and place in parallel; the positions are those of the serial sort whatever
- * the number of chunks. Returns 0 or 920. */
+ * the number of chunks. With fields to pack, a NULL destination on
+ * success means the outputs have already been filled. Returns 0 or 920. */
 static ST_retcode hcc_group_positions(ST_int N, const ST_int *levels, ST_int nlev, ST_int *rowptr,
-                                      ST_int **dest_out)
+                                      ST_int **dest_out, const hdfe_coef_fields *pack)
 {
-    ST_int *dest = (ST_int *)malloc((size_t)N * sizeof(ST_int));
     *dest_out = NULL;
-    if (!dest)
-        return 920;
     int nc = hdfe_coef_threads();
+    if (pack && nc < 32 && nlev <= N / 64)
+        nc *= 2;
     if (nc > 64)
         nc = 64;
     if (N <= HDFE_COEF_PARALLEL_MIN)
@@ -116,6 +155,8 @@ static ST_retcode hcc_group_positions(ST_int N, const ST_int *levels, ST_int nle
     ST_int *hist = nc > 1 ? (ST_int *)calloc((size_t)nc * (size_t)nlev, sizeof(ST_int)) : NULL;
     if (hist)
     {
+        const int fits = pack && pack->validated_max > 0 && pack->validated_max < 2048;
+        unsigned used[64];
 #pragma omp parallel for schedule(static, 1)
         for (int c = 0; c < nc; c++)
         {
@@ -124,6 +165,14 @@ static ST_retcode hcc_group_positions(ST_int N, const ST_int *levels, ST_int nle
             const ST_int i1 = (ST_int)((long long)N * (c + 1) / nc);
             for (ST_int i = i0; i < i1; i++)
                 h[levels[i] - 1]++;
+            if (pack && !fits)
+            {
+                unsigned bits = 0;
+                for (int j = 0; j < pack->nint; j++)
+                    for (ST_int i = i0; i < i1; i++)
+                        bits |= (unsigned)pack->isrc[j][i];
+                used[c] = bits;
+            }
         }
 #pragma omp parallel for schedule(static)
         for (ST_int l = 0; l < nlev; l++)
@@ -147,6 +196,30 @@ static ST_retcode hcc_group_positions(ST_int N, const ST_int *levels, ST_int nle
                 run += count;
             }
         }
+        if (pack)
+        {
+            unsigned bits = 0;
+            if (!fits)
+                for (int c = 0; c < nc; c++)
+                    bits |= used[c];
+            uint64_t *tmp = bits < 2048 ? (uint64_t *)malloc((size_t)N * sizeof(*tmp)) : NULL;
+            if (tmp)
+            {
+                hcc_pack_direct(pack, N, levels, nlev, hist, nc, tmp);
+                free(tmp);
+                free(hist);
+                return 0;
+            }
+        }
+    }
+    ST_int *dest = (ST_int *)malloc((size_t)N * sizeof(*dest));
+    if (!dest)
+    {
+        free(hist);
+        return 920;
+    }
+    if (hist)
+    {
 #pragma omp parallel for schedule(static, 1)
         for (int c = 0; c < nc; c++)
         {
@@ -207,7 +280,7 @@ ST_retcode hdfe_coef_group_rows(ST_int N, const ST_int *levels, ST_int nlev, con
         return 0;
     }
 
-    const ST_retcode placed = hcc_group_positions(N, levels, nlev, rowptr, dest_out);
+    const ST_retcode placed = hcc_group_positions(N, levels, nlev, rowptr, dest_out, NULL);
     if (placed)
     {
         free(rowptr);
@@ -228,7 +301,7 @@ ST_retcode hdfe_coef_group_rows(ST_int N, const ST_int *levels, ST_int nlev, con
 #define HDFE_COEF_MOVE_PARTS 512
 #define HDFE_COEF_MOVE_PART_ROWS 16384
 
-/* Fewer rows than this are placed directly through their positions: the
+/* Below this size, most panels use direct placement through positions: the
  * destinations then stay in the cache as they are, and dealing first only
  * adds a pass (measured with 16 threads: the two even at 2 million rows,
  * dealing ahead from 4 million; with a level for every ten rows it is ahead
@@ -339,6 +412,7 @@ static int hcc_pack_ranges(ST_int N, const ST_int *levels, ST_int nlev, const hd
         (nf == 2 && N > (long long)nc * 1048576))
         return 0;
     const int width = nf == 2 ? 2 : 3;
+    const int fits = F->validated_max > 0 && F->validated_max < (nf == 2 ? 4096 : 1024);
     const ST_int span = (ST_int)1 << shift;
     const unsigned mask = (unsigned)span - 1;
     int bad = 0;
@@ -351,6 +425,8 @@ static int hcc_pack_ranges(ST_int N, const ST_int *levels, ST_int nlev, const hd
         for (ST_int i = i0; i < i1; ++i)
         {
             ++h[(levels[i] - 1) >> shift];
+            if (fits)
+                continue;
             bad |= (unsigned)F->isrc[0][i] >= 131072;
             bad |= (unsigned)F->isrc[1][i] >= (nf == 2 ? 4096u : 1024u);
             if (nf >= 3)
@@ -557,24 +633,6 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
         memset(rowptr, 0, (size_t)nlev * sizeof(*rowptr));
     }
 
-    if (N < HDFE_COEF_MOVE_MIN_ROWS)
-    {
-        ST_int *dest = NULL;
-        const ST_retcode placed = hcc_group_positions(N, levels, nlev, rowptr, &dest);
-        if (placed)
-        {
-            free(rowptr);
-            hcc_move_free(F);
-            return placed;
-        }
-#pragma omp parallel for schedule(static) if (N > HDFE_COEF_PARALLEL_MIN)
-        for (ST_int i = 0; i < N; i++)
-            hcc_move_row(&L, i, dest[i]);
-        free(dest);
-        *rowptr_out = rowptr;
-        return 0;
-    }
-
     /* Chunks of rows that count and deal: several per thread, taken in turn,
      * so that a thread on a slower core holds the others up for a fraction
      * of its share only. The rows' places do not depend on their number. */
@@ -595,8 +653,15 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
     const ST_int span = (ST_int)1 << shift;
     /* per chunk of rows, its rows of every range; the chunks' a few lines apart */
     const size_t stride = (size_t)P + 32;
-    ST_int *cnt = (ST_int *)calloc((size_t)nc * stride, sizeof(ST_int));
-    ST_int *tstart = (ST_int *)malloc(((size_t)P + 1) * sizeof(ST_int));
+    /* Short panels scatter each field across many cache lines. Try the
+     * packed range pass sooner when there are enough ranges to share.
+     * If a field is too wide to pack, retain direct placement below. */
+    const int direct = N < HDFE_COEF_MOVE_MIN_ROWS;
+    const int ranges = !direct || (P >= 32 && nlev > N / 64 && hdfe_coef_threads() > 1 &&
+                                   L.want_order && !L.dsrc && nint >= 2 && nint <= 4 &&
+                                   (N > (1 << 20) || nint < 4));
+    ST_int *cnt = ranges ? (ST_int *)calloc((size_t)nc * stride, sizeof(ST_int)) : NULL;
+    ST_int *tstart = ranges ? (ST_int *)malloc(((size_t)P + 1) * sizeof(ST_int)) : NULL;
     if (cnt && tstart &&
         hcc_pack_ranges(N, levels, nlev, &L, rowptr, nc, shift, P, stride, cnt, tstart))
     {
@@ -605,6 +670,66 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
         *rowptr_out = rowptr;
         return 0;
     }
+    if (direct)
+    {
+        free(cnt);
+        free(tstart);
+        ST_int *dest = NULL;
+        /* At 200K rows with 200 rows per unit, direct column scatters
+         * still fit comfortably in cache. Short panels benefit sooner. */
+        const int compact = N > HDFE_COEF_PARALLEL_MIN && N <= (1 << 20) &&
+                            (N >= (1 << 18) || nlev > N / 64) && L.want_order && !L.dsrc &&
+                            nint >= 2 && nint <= 4 && hdfe_coef_threads() > 1;
+        const ST_retcode placed =
+            hcc_group_positions(N, levels, nlev, rowptr, &dest, compact ? &L : NULL);
+        if (placed)
+        {
+            free(rowptr);
+            hcc_move_free(F);
+            return placed;
+        }
+        if (!dest)
+        {
+            *rowptr_out = rowptr;
+            return 0;
+        }
+        /* Scatter one field at a time to keep fewer destination lines
+         * active. Every field follows the same stable permutation. */
+        if (!L.dsrc && N > HDFE_COEF_PARALLEL_MIN && hdfe_coef_threads() > 1)
+        {
+            enum { rows = 8192 };
+            const ST_int blocks = 1 + (N - 1) / rows;
+            const int fields = nint + (L.want_order != 0);
+#pragma omp parallel for schedule(dynamic, 1)
+            for (ST_int b = 0; b < blocks * fields; b++)
+            {
+                const int a = b / blocks;
+                const ST_int lo = (b % blocks) * rows, hi = N - lo < rows ? N : lo + rows;
+                if (a == nint)
+                {
+                    for (ST_int i = lo; i < hi; i++)
+                        L.order[dest[i]] = i;
+                }
+                else
+                {
+                    const ST_int *RESTRICT src = L.isrc[a];
+                    ST_int *RESTRICT dst = L.idst[a];
+                    for (ST_int i = lo; i < hi; i++)
+                        dst[dest[i]] = src[i];
+                }
+            }
+        }
+        else
+        {
+#pragma omp parallel for schedule(static) if (N > HDFE_COEF_PARALLEL_MIN)
+            for (ST_int i = 0; i < N; i++)
+                hcc_move_row(&L, i, dest[i]);
+        }
+        free(dest);
+        *rowptr_out = rowptr;
+        return 0;
+    }
+
     /* the level of every dealt row, unless a range is one level */
     ST_int *tlev = shift > 0 ? (ST_int *)malloc((size_t)N * sizeof(ST_int)) : NULL;
     if (!cnt || !tstart || (shift > 0 && !tlev))

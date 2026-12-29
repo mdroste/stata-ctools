@@ -447,10 +447,62 @@ static void fill(double *x, ST_int N, int kind)
     }
 }
 
+/* Repeated dense and sparse codes with late exceptions. A run
+ * can span several pieces of the row pass. One bad value in its middle
+ * must invalidate that column's proposed numbering, including its count
+ * of singletons, without affecting the others. */
+static void repeated_columns(void)
+{
+    enum { N = 140000, G = 5 };
+    double *x = malloc((size_t)G * N * sizeof(*x));
+    assert(x);
+    const double *v[G] = {x, x + N, x + 2 * N, x + 3 * N, x + 4 * N};
+    for (int i = 0; i < N; i++) {
+        x[i] = i % 73;
+        x[N + i] = i / 3500;
+        x[2 * N + i] = i / 200;
+        x[3 * N + i] = i % 1009 ? -100000.25 * (i % 1009) : (i % 2 ? -0.0 : 0.0);
+        x[4 * N + i] = x[3 * N + i];
+    }
+    x[N + 16384] = 42;
+    x[N + N - 1] = 42.5;
+    x[4 * N + 120103] = -0.5;
+    threads(4);
+    HDFE_LoadedFactor fac[G] = {0};
+    HDFE_FactorOrder ord[G] = {0};
+    assert(!hdfe_load_factors_ordered(fac, ord, G, v, N));
+    for (int g = 3; g < G; g++) {
+        assert(fac[g].num_levels == 1009 + (g == 4));
+        for (int i = 0; i < N; i++)
+            assert(fac[g].levels[i] == (g == 4 && i == 120103 ? 1010 : 1 + i % 1009));
+    }
+    ST_int *ref = malloc(N * sizeof(*ref));
+    assert(ref);
+    for (int g = 0; g < G; g++) {
+        ST_int L;
+        HDFE_RemapOrder o;
+        int rc = hdfe_remap_levels_ordered(v[g], N, ref, &L, &o);
+        assert(rc >= 0 && ord[g].ordered == (rc == 0));
+        assert(fac[g].num_levels == L && !memcmp(fac[g].levels, ref, N * sizeof(*ref)));
+        assert(ord[g].rows.num_single == o.num_single);
+        if (o.first_row)
+            assert(ord[g].rows.first_row && !memcmp(ord[g].rows.first_row, o.first_row, L * sizeof(*ref)));
+        if (o.num_single > 0)
+            assert(!memcmp(ord[g].rows.single_rows, o.single_rows, o.num_single * sizeof(*ref)));
+        free(o.first_row);
+        free(o.single_rows);
+        free(fac[g].levels);
+    }
+    hdfe_factor_order_free(ord, G);
+    free(ref);
+    free(x);
+}
+
 int main(void)
 {
     mock.ismissing = mock_missing;
     mock.spoutsml = mock_out;
+    repeated_columns();
     int listed = 0, with_drops = 0, listed_drops = 0, fallback = 0, kept_listed = 0, kept_renumbered = 0;
     int counted = 0, kept_counted = 0;
     for (int c = 0; c < 2500; c++) {

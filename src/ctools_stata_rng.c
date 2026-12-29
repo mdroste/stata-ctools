@@ -385,18 +385,57 @@ static double srng_uniformint(ctools_mt64 *g, double a, double b, double m)
     return v;
 }
 
+/* These distributions take exactly one uniform for valid parameters.
+ * Otherwise they return a constant and leave the stream untouched. */
+static inline int srng_takes_uniform(int kind, double a, double b, double m, double *constant)
+{
+    *constant = m;
+    switch (kind)
+    {
+    case CTOOLS_SRNG_UNIFORM2:
+        return a < m && b < m && b - a >= 0x1p-51;
+    case CTOOLS_SRNG_EXPONENTIAL:
+        return a < m && a > 0;
+    case CTOOLS_SRNG_LOGISTIC:
+        return 1;
+    case CTOOLS_SRNG_LOGISTIC1:
+        if (a < m && a > 0)
+        {
+            *constant = 0;
+            return a >= DBL_MIN;
+        }
+        return 0;
+    case CTOOLS_SRNG_LOGISTIC2:
+        if (a < m && b < m && b > 0)
+        {
+            *constant = a;
+            return b >= DBL_MIN;
+        }
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+static inline double srng_transform(int kind, double a, double b, double m, double u)
+{
+    if (kind == CTOOLS_SRNG_UNIFORM2)
+        return srng_finite((a + u * b) - u * a, m);
+    if (kind == CTOOLS_SRNG_EXPONENTIAL)
+        return srng_finite(-a * CTOOLS_LOG(u), m);
+    const double z = CTOOLS_LOG(u / (1 - u));
+    if (kind == CTOOLS_SRNG_LOGISTIC)
+        return z;
+    return srng_finite(kind == CTOOLS_SRNG_LOGISTIC1 ? a * z : a + b * z, m);
+}
+
 double ctools_srng_draw(ctools_mt64 *g, int kind, double a, double b, double m)
 {
-    double u;
+    double constant;
     switch (kind)
     {
     case CTOOLS_SRNG_UNIFORM:
         return ctools_mt64_uniform(g);
-    case CTOOLS_SRNG_UNIFORM2:
-        if (a >= m || b >= m || !(b - a >= 0x1p-51))
-            return m;
-        u = ctools_mt64_uniform(g);
-        return srng_finite((a + u * b) - u * a, m);
     case CTOOLS_SRNG_UNIFORMINT:
         return srng_uniformint(g, a, b, m);
     case CTOOLS_SRNG_NORMAL:
@@ -405,30 +444,10 @@ double ctools_srng_draw(ctools_mt64 *g, int kind, double a, double b, double m)
         if (!ctools_srng_normal_draws(kind, a, b, m))
             return kind == CTOOLS_SRNG_NORMAL2 && a < m && b >= 0 && b < m ? a : m;
         return ctools_srng_normal_scale(kind, a, b, ctools_srng_normal(g), m);
-    case CTOOLS_SRNG_EXPONENTIAL:
-        if (a >= m || a <= 0)
-            return m;
-        u = ctools_mt64_uniform(g);
-        return srng_finite(-a * CTOOLS_LOG(u), m);
-    case CTOOLS_SRNG_LOGISTIC:
-        u = ctools_mt64_uniform(g);
-        return CTOOLS_LOG(u / (1 - u));
-    case CTOOLS_SRNG_LOGISTIC1:
-        if (a >= m || a <= 0)
-            return m;
-        if (a < DBL_MIN)
-            return 0.0;
-        u = ctools_mt64_uniform(g);
-        return srng_finite(a * CTOOLS_LOG(u / (1 - u)), m);
-    case CTOOLS_SRNG_LOGISTIC2:
-        if (a >= m || b >= m || b <= 0)
-            return m;
-        if (b < DBL_MIN)
-            return a;
-        u = ctools_mt64_uniform(g);
-        return srng_finite(a + b * CTOOLS_LOG(u / (1 - u)), m);
     default:
-        return m;
+        if (!srng_takes_uniform(kind, a, b, m, &constant))
+            return constant;
+        return srng_transform(kind, a, b, m, ctools_mt64_uniform(g));
     }
 }
 
@@ -438,8 +457,23 @@ void ctools_srng_fill(ctools_mt64 *g, int kind, double a, double b, double m, do
     switch (kind)
     {
     case CTOOLS_SRNG_UNIFORM:
-        for (int i = 0; i < n; i++)
-            out[i] = ((double)(srng_word(g, &mti) >> 12) + 0.5) * 0x1p-52;
+        /* A span of tempered words can be converted together. Refill only
+         * on demand, including when the final word ends a span. */
+        for (int i = 0; i < n;)
+        {
+            if (mti >= CTOOLS_MT64_WORDS)
+            {
+                ctools_mt64_refill(g);
+                mti = 0;
+            }
+            int count = CTOOLS_MT64_WORDS - mti;
+            if (count > n - i)
+                count = n - i;
+            for (int j = 0; j < count; j++)
+                out[i + j] = ((double)(g->out[mti + j] >> 12) + 0.5) * 0x1p-52;
+            i += count;
+            mti += count;
+        }
         g->mti = mti;
         return;
     case CTOOLS_SRNG_NORMAL:
@@ -457,12 +491,13 @@ void ctools_srng_fill(ctools_mt64 *g, int kind, double a, double b, double m, do
         const int bits = srng_uniformint_bits(a, b, m, &v);
         if (!bits)
             break;
-        for (int i = 0; i < n; i++)
+        /* A rejected candidate leaves the output position unchanged.
+         * Keep the scalar draw order without branching on acceptance. */
+        for (int i = 0; i < n;)
         {
-            do
-                v = a + (double)(srng_word(g, &mti) >> (64 - bits));
-            while (!(v <= b));
+            v = a + (double)(srng_word(g, &mti) >> (64 - bits));
             out[i] = v;
+            i += v <= b;
         }
         g->mti = mti;
         return;
@@ -472,4 +507,29 @@ void ctools_srng_fill(ctools_mt64 *g, int kind, double a, double b, double m, do
     }
     for (int i = 0; i < n; i++)
         out[i] = ctools_srng_draw(g, kind, a, b, m);
+}
+
+/* Fixed arguments on a contiguous range. Only the calling thread advances
+ * mt64. The per-row logarithms need no generator state. */
+void ctools_srng_fill_parallel(ctools_mt64 *g, int kind, double a, double b, double m,
+                               double *out, int n, int workers)
+{
+    double constant;
+    if (kind == CTOOLS_SRNG_UNIFORM || kind == CTOOLS_SRNG_UNIFORMINT ||
+        (kind >= CTOOLS_SRNG_NORMAL && kind <= CTOOLS_SRNG_NORMAL2))
+    {
+        ctools_srng_fill(g, kind, a, b, m, out, n);
+        return;
+    }
+    if (!srng_takes_uniform(kind, a, b, m, &constant))
+    {
+        for (int i = 0; i < n; i++)
+            out[i] = constant;
+        return;
+    }
+    ctools_srng_fill(g, CTOOLS_SRNG_UNIFORM, 0, 0, m, out, n);
+    (void)workers;
+#pragma omp parallel for schedule(dynamic, 4096) num_threads(workers) if(workers > 1)
+    for (int i = 0; i < n; i++)
+        out[i] = srng_transform(kind, a, b, m, out[i]);
 }

@@ -41,7 +41,7 @@
  * HCM_BIN_SCATTERED) would make those copies large: every addition then
  * misses the cache and the copies have to be cleared and added up at every
  * sweep. Its terms are written instead
- * to bins, one per block of 2^HCM_BIN_SHIFT consecutive levels and chunk,
+ * to bins, one per block of consecutive levels and chunk,
  * in the order of the rows; each block is then added up by one thread from
  * its bins in chunk order (propagation blocking), the additions within the
  * cache. Where every term lands is fixed by the levels, so the plan of the
@@ -125,6 +125,14 @@
 /* Levels per block of a binned effect: 2^13 levels of 16 columns are a
  * megabyte, within the second-level cache */
 #define HCM_BIN_SHIFT 13
+#define HCM_STREAM_SHIFT 12
+#define HCM_STREAM_ROWS 16
+#define HCM_STREAM_BINS 32
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+#define HCM_STREAM_STORES 1
+#else
+#define HCM_STREAM_STORES 0
+#endif
 /* The bins of a batch of columns may take this much memory, or as much as
  * eight bytes per row and column for four columns when that is more; more
  * columns run in further batches */
@@ -207,6 +215,7 @@ typedef struct
     /* The sweep's layout (hcm_bins_build): binned effects, and the private
      * sums of the others, effect h's from soff[h] on (msmall in all) */
     int bins_ready;
+    int bin_shift; /* log2 of the number of levels per block, shared by all sweeps */
     int nbig;
     int big[HDFE_COEF_MAX_EFFECTS];  /* binned effect of each kept one, -1: none */
     int bigh[HDFE_COEF_MAX_EFFECTS]; /* kept effect of each binned one */
@@ -315,8 +324,29 @@ static ST_retcode hcm_system_group(hcm_system *M, hdfe_coef_fields *F)
     const int par = N > HDFE_COEF_PARALLEL_MIN;
     int sorted = 0;
     F->nint = nk;
+    F->validated_max = 0;
     for (int h = 0; h < nk; h++)
+    {
         F->isrc[h] = D->lvk[h];
+        if (M->nlev[h] > F->validated_max)
+            F->validated_max = M->nlev[h];
+    }
+    int bad = 0;
+    /* Check all kept effects with one team, even for short columns. */
+    const int blocks = (N - 1) / 16384 + 1;
+#pragma omp parallel for schedule(dynamic, 1) reduction(| : bad) if (par)
+    for (int b = 0; b < nk * blocks; b++)
+    {
+        const int h = b / blocks;
+        const ST_int *RESTRICT lv = D->lvk[h];
+        const ST_int most = M->nlev[h];
+        const ST_int lo = (b % blocks) * 16384;
+        const ST_int hi = N - lo > 16384 ? lo + 16384 : N;
+        for (ST_int i = lo; i < hi; i++)
+            bad |= (lv[i] < 1) | (lv[i] > most);
+    }
+    if (bad)
+        return 198;
     ST_retcode rc = hdfe_coef_group_move(N, D->lvB, D->nB, NULL, 0, F, &M->rowptr, &sorted, NULL);
     if (rc)
         return rc;
@@ -325,23 +355,6 @@ static ST_retcode hcm_system_group(hcm_system *M, hdfe_coef_fields *F)
     {
         M->gk_own[h] = F->idst[h];
         M->gk[h] = sorted ? D->lvk[h] : M->gk_own[h];
-    }
-    int bad = 0;
-    for (int h = 0; h < nk; h++)
-    {
-        const ST_int *RESTRICT lv = D->lvk[h];
-        const ST_int most = M->nlev[h];
-#pragma omp parallel for schedule(dynamic, 65536) reduction(| : bad) if (par)
-        for (ST_int i = 0; i < N; i++)
-            bad |= (lv[i] < 1) | (lv[i] > most);
-    }
-    if (bad)
-    {
-        free(F->ddst);
-        free(F->order);
-        F->ddst = NULL;
-        F->order = NULL;
-        return 198;
     }
     return 0;
 }
@@ -598,11 +611,11 @@ static ST_retcode hcm_cells_build(hcm_system *M)
     if (!M->code)
         return 920;
     /* a block of rows at a time, table by table within it */
-    const ST_int nblk = (N + 65535) / 65536;
-#pragma omp parallel for schedule(static) if (N > HDFE_COEF_PARALLEL_MIN)
+    const ST_int nblk = (N - 1) / 16384 + 1;
+#pragma omp parallel for schedule(dynamic, 1) if (N > HDFE_COEF_PARALLEL_MIN)
     for (ST_int blk = 0; blk < nblk; blk++)
     {
-        const ST_int e0 = blk * 65536, n = N - e0 > 65536 ? 65536 : N - e0;
+        const ST_int e0 = blk * 16384, n = N - e0 > 16384 ? 16384 : N - e0;
         for (int t = 0; t < nct; t++)
         {
             const int *th = M->cth[t];
@@ -666,12 +679,20 @@ static ST_retcode hcm_scattered(const hcm_system *M, int h, int *scattered)
     return 0;
 }
 
+/* The two-wave sweep stores terms for one effect and keeps the sums
+ * for the others private. */
+static int hcm_wave_shape(const hcm_system *M)
+{
+    return M->nbig == 1 && M->big[0] == 0 && !M->gw && M->maxrows <= 64 &&
+           M->nk >= 2 && M->nk <= 4 && M->msmall <= 4096;
+}
+
 /* Which kept effects are binned, the cell tables when none is, the chunks
  * of the sweep, and the plan of the bins: the bin of every row's term (block
  * by block, chunks in order within a block, rows in order within a chunk)
- * and its level within the block. It depends on the levels alone and is made
- * once, by the first projection that iterates. */
-static ST_retcode hcm_bins_build(hcm_system *M)
+ * and its level within the block. A reusable plan keeps the default block
+ * size across changes of weights and column count. */
+static ST_retcode hcm_bins_build(hcm_system *M, int split_six)
 {
     if (M->bins_ready)
         return 0;
@@ -750,11 +771,17 @@ static ST_retcode hcm_bins_build(hcm_system *M)
     M->ch_eng = hdfe_coef_chunks(rowptr, M->nact == M->D.nB ? NULL : M->act, M->nact, nch);
     if (!M->ch_eng)
         return 920;
+    /* Smaller blocks expose more independent reductions. Only split
+     * when the staging area still covers every resulting write stream. */
+    M->bin_shift = HCM_BIN_SHIFT;
+    if (HCM_STREAM_STORES && split_six && hcm_wave_shape(M) &&
+        M->nlev[0] <= (HCM_STREAM_BINS << HCM_STREAM_SHIFT))
+        M->bin_shift = HCM_STREAM_SHIFT;
     ST_int ncur = 0;
     for (int x = 0; x < M->nbig; x++)
     {
         const int h = M->bigh[x];
-        M->nblk[x] = (M->nlev[h] + ((ST_int)1 << HCM_BIN_SHIFT) - 1) >> HCM_BIN_SHIFT;
+        M->nblk[x] = (M->nlev[h] + ((ST_int)1 << M->bin_shift) - 1) >> M->bin_shift;
         M->curoff[x] = ncur;
         ncur += M->nblk[x];
         M->seg[x] = (ST_int *)malloc(((size_t)M->nblk[x] * nch + 1) * sizeof(ST_int));
@@ -766,7 +793,7 @@ static ST_retcode hcm_bins_build(hcm_system *M)
     if (M->nbig)
     {
         const int par = nnz > HDFE_COEF_PARALLEL_MIN;
-        const ST_int mask = ((ST_int)1 << HCM_BIN_SHIFT) - 1;
+        const ST_int mask = ((ST_int)1 << M->bin_shift) - 1;
         /* a chunk's counts (then cursors) a few lines from the next one's */
         const size_t cs = (size_t)ncur + HCM_CURSOR_PAD;
         ST_int *count = (ST_int *)calloc((size_t)nch * cs, sizeof(ST_int));
@@ -785,14 +812,14 @@ static ST_retcode hcm_bins_build(hcm_system *M)
                 {
                     const ST_int end = rowptr[M->act[M->ch_eng[c + 1] - 1] + 1];
                     for (ST_int e = rowptr[M->act[M->ch_eng[c]]]; e < end; e++)
-                        cx[(gk[e] - 1) >> HCM_BIN_SHIFT]++;
+                        cx[(gk[e] - 1) >> M->bin_shift]++;
                     continue;
                 }
                 for (ST_int a = M->ch_eng[c]; a < M->ch_eng[c + 1]; a++)
                 {
                     const ST_int f = M->act[a];
                     for (ST_int e = rowptr[f]; e < rowptr[f + 1]; e++)
-                        cx[(gk[e] - 1) >> HCM_BIN_SHIFT]++;
+                        cx[(gk[e] - 1) >> M->bin_shift]++;
                 }
             }
         }
@@ -827,7 +854,7 @@ static ST_retcode hcm_bins_build(hcm_system *M)
                     for (ST_int e = rowptr[M->act[M->ch_eng[c]]]; e < end; e++)
                     {
                         const ST_int l = gk[e] - 1;
-                        lv[cx[l >> HCM_BIN_SHIFT]++] = (uint16_t)(l & mask);
+                        lv[cx[l >> M->bin_shift]++] = (uint16_t)(l & mask);
                     }
                     continue;
                 }
@@ -837,7 +864,7 @@ static ST_retcode hcm_bins_build(hcm_system *M)
                     for (ST_int e = rowptr[f]; e < rowptr[f + 1]; e++)
                     {
                         const ST_int l = gk[e] - 1;
-                        lv[cx[l >> HCM_BIN_SHIFT]++] = (uint16_t)(l & mask);
+                        lv[cx[l >> M->bin_shift]++] = (uint16_t)(l & mask);
                     }
                 }
             }
@@ -988,7 +1015,7 @@ HDFE_COEF_KERNEL void hcm_emit(const hcm_system *M, ST_int e, const uint16_t *RE
         const int x = M->big[h];
         if (x >= 0)
         {
-            const ST_int pos = cur[M->curoff[x] + (l >> HCM_BIN_SHIFT)]++;
+            const ST_int pos = cur[M->curoff[x] + (l >> M->bin_shift)]++;
             ST_double *RESTRICT bv = bins[x] + (size_t)pos * K;
             for (int k = 0; k < K; k++)
                 bv[k] = t[k];
@@ -1009,9 +1036,9 @@ HDFE_COEF_KERNEL void hcm_block_sum(const hcm_sweep *W, int x, ST_int b,
 {
     const hcm_system *M = W->M;
     const int h = M->bigh[x], nch = M->ench;
-    const ST_int l0 = b << HCM_BIN_SHIFT;
+    const ST_int l0 = b << M->bin_shift;
     const ST_int left = M->nlev[h] - l0;
-    const ST_int nl = left < ((ST_int)1 << HCM_BIN_SHIFT) ? left : ((ST_int)1 << HCM_BIN_SHIFT);
+    const ST_int nl = left < ((ST_int)1 << M->bin_shift) ? left : ((ST_int)1 << M->bin_shift);
     ST_double *RESTRICT qb = q + (size_t)(M->D.off[h] + l0) * K;
     if (!W->lo)
         memset(qb, 0, (size_t)nl * K * sizeof(ST_double));
@@ -1025,6 +1052,36 @@ HDFE_COEF_KERNEL void hcm_block_sum(const hcm_sweep *W, int x, ST_int b,
         const ST_double *RESTRICT vv = val + (size_t)(pos - bias) * K;
         for (int k = 0; k < K; k++)
             qj[k] += vv[k];
+    }
+}
+
+/* With two effects per table the second level is the inner index.
+ * Expand and fold in the same order as the general mixed-radix walk,
+ * without decoding a cell or changing either level's sum order. */
+HDFE_COEF_KERNEL void hcm_cell_pair(ST_double *RESTRICT cell, const ST_double *RESTRICT p,
+                                    ST_double *RESTRICT q, ST_int n0, ST_int n1,
+                                    ST_int off0, ST_int off1, int K)
+{
+    for (ST_int i = 0; i < n0; i++)
+    {
+        const size_t a = (size_t)(off0 + i) * K;
+        ST_double row[HDFE_COEF_KMAX] = {0};
+        for (ST_int j = 0; j < n1; j++, cell += K)
+        {
+            const size_t b = (size_t)(off1 + j) * K;
+            for (int k = 0; k < K; k++)
+            {
+                if (p)
+                    cell[k] = p[a + k] + p[b + k];
+                else
+                {
+                    row[k] += cell[k];
+                    q[b + k] += cell[k];
+                }
+            }
+        }
+        if (!p)
+            memcpy(q + a, row, (size_t)K * sizeof(*q));
     }
 }
 
@@ -1043,6 +1100,13 @@ static void hcm_cells_expand(const hcm_sweep *W, const ST_double *RESTRICT p, in
         {
             memcpy(cell, p + (size_t)M->D.off[th[0]] * K,
                    (size_t)M->ctcells[t] * K * sizeof(ST_double));
+            continue;
+        }
+        if (n == 2)
+        {
+            HDFE_COEF_K_DISPATCH(K, hcm_cell_pair(cell, p, NULL, M->nlev[th[0]],
+                                                  M->nlev[th[1]], M->D.off[th[0]],
+                                                  M->D.off[th[1]], KK))
             continue;
         }
         for (ST_int c = 0; c < M->ctcells[t]; c++, cell += K)
@@ -1065,7 +1129,7 @@ static void hcm_cells_expand(const hcm_sweep *W, const ST_double *RESTRICT p, in
 
 /* q's levels of the effects of shared cell table t: the sums of their cells
  * (cell, ctcells x K), added in the order of the cells */
-static void hcm_cells_fold(const hcm_system *M, int t, const ST_double *RESTRICT cell,
+static void hcm_cells_fold(const hcm_system *M, int t, ST_double *RESTRICT cell,
                            ST_double *RESTRICT q, int K)
 {
     const int n = M->ctn[t];
@@ -1073,6 +1137,13 @@ static void hcm_cells_fold(const hcm_system *M, int t, const ST_double *RESTRICT
     ST_int level[HDFE_COEF_MAX_EFFECTS] = {0};
     for (int i = 0; i < n; i++)
         memset(q + (size_t)M->D.off[th[i]] * K, 0, (size_t)M->nlev[th[i]] * K * sizeof(ST_double));
+    if (n == 2)
+    {
+        HDFE_COEF_K_DISPATCH(K, hcm_cell_pair(cell, NULL, q, M->nlev[th[0]],
+                                              M->nlev[th[1]], M->D.off[th[0]],
+                                              M->D.off[th[1]], KK))
+        return;
+    }
     for (ST_int c = 0; c < M->ctcells[t]; c++, cell += K)
     {
         for (int i = 0; i < n; i++)
@@ -1084,28 +1155,6 @@ static void hcm_cells_fold(const hcm_system *M, int t, const ST_double *RESTRICT
         for (int i = n - 1; i >= 0 && ++level[i] == M->nlev[th[i]]; i--)
             level[i] = 0;
     }
-}
-
-/* Where the total of the chunks' private sum js goes: the level of q it is
- * of or, for a cell of a shared table, the cell (W->cells, folded
- * afterwards). cells: the sums are a sweep's with tables, the tables' cells;
- * otherwise the unbinned effects' levels. */
-static inline ST_double *hcm_sum_home(const hcm_sweep *W, ST_double *q, ST_int js, int K, int cells)
-{
-    const hcm_system *M = W->M;
-    if (!cells)
-    {
-        int h = 0;
-        while (M->big[h] >= 0 || js >= M->soff[h] + M->nlev[h])
-            h++;
-        return q + (size_t)(M->D.off[h] + js - M->soff[h]) * K;
-    }
-    int t = 0;
-    while (js >= M->ctoff[t] + M->ctcells[t])
-        t++;
-    if (M->ctn[t] > 1)
-        return W->cells + (size_t)js * K;
-    return q + (size_t)(M->D.off[M->cth[t][0]] + js - M->ctoff[t]) * K;
 }
 
 /* For unweighted short levels the number of observations r within a
@@ -1120,9 +1169,9 @@ static int hcm_diag_short(const hcm_sweep *W)
 
 static void hcm_diag_short_sum(const hcm_system *M, ST_int b, const ST_double *bin, ST_double *q)
 {
-    const ST_int start = b << HCM_BIN_SHIFT;
+    const ST_int start = b << M->bin_shift;
     const ST_int left = M->nlev[0] - start;
-    const ST_int n = left < (1 << HCM_BIN_SHIFT) ? left : (1 << HCM_BIN_SHIFT);
+    const ST_int n = left < (1 << M->bin_shift) ? left : (1 << M->bin_shift);
     const unsigned char *pair = (const unsigned char *)bin;
     ST_double inv[256];
     for (int i = 1; i <= M->maxrows; ++i)
@@ -1137,6 +1186,30 @@ static void hcm_diag_short_sum(const hcm_system *M, ST_int b, const ST_double *b
         const ST_double ib = inv[pair[2 * (size_t)e + 1]];
         entry[0] += u - u * u * ib;
         entry[1] += u;
+    }
+}
+
+/* Reduce a short table on the calling thread. Sixteen independent
+ * sums fit in registers, with each sum still visiting chunks in order.
+ * Larger tables share the work across cores. */
+static void hcm_table_sum(const ST_double *RESTRICT buf, size_t stride, int nch,
+                          ST_double *RESTRICT dest, size_t len)
+{
+    size_t start = 0;
+    for (; start + 16 <= len; start += 16)
+    {
+        ST_double acc[16] = {0};
+        for (int c = 0; c < nch; c++)
+            for (int j = 0; j < 16; j++)
+                acc[j] += buf[(size_t)c * stride + start + j];
+        memcpy(dest + start, acc, sizeof(acc));
+    }
+    for (; start < len; start++)
+    {
+        ST_double v = 0.0;
+        for (int c = 0; c < nch; c++)
+            v += buf[(size_t)c * stride + start];
+        dest[start] = v;
     }
 }
 
@@ -1155,29 +1228,32 @@ static void hcm_sweep_sums(const hcm_sweep *W, ST_double *q, int K, int par, int
     const int tail = !cells && M->nbig == 1 && M->big[0] == 0 && (!W->hi || W->hi == nch);
     const size_t len = tail ? (size_t)M->msmall * K : 0;
     const ST_int jobs = tasks + (ST_int)((len + 127) / 128);
-#pragma omp parallel for schedule(dynamic, 1) if (par && jobs > 1)
-    for (ST_int t = 0; t < jobs; t++)
+    if (jobs)
     {
-        if (t >= tasks)
+#pragma omp parallel for schedule(dynamic, 1) if (par && jobs > 1)
+        for (ST_int t = 0; t < jobs; t++)
         {
-            const size_t start = (size_t)(t - tasks) * 128;
-            const size_t take = len - start < 128 ? len - start : 128;
-            ST_double acc[128] = {0};
-            for (int c = 0; c < nch; ++c)
-                for (size_t j = 0; j < take; ++j)
-                    acc[j] += W->buf[(size_t)c * W->stride + start + j];
-            memcpy(q + (size_t)M->nlev[0] * K + start, acc, take * sizeof(*acc));
-            continue;
-        }
-        int x = 0;
-        ST_int b = t;
-        while (b >= M->nblk[x])
-            b -= M->nblk[x++];
-        if (compact)
-            hcm_diag_short_sum(M, b, W->bins[0], q);
-        else
-        {
-            HDFE_COEF_K_DISPATCH(K, hcm_block_sum(W, x, b, W->bins[x], q, KK))
+            if (t >= tasks)
+            {
+                const size_t start = (size_t)(t - tasks) * 128;
+                const size_t take = len - start < 128 ? len - start : 128;
+                ST_double acc[128] = {0};
+                for (int c = 0; c < nch; ++c)
+                    for (size_t j = 0; j < take; ++j)
+                        acc[j] += W->buf[(size_t)c * W->stride + start + j];
+                memcpy(q + (size_t)M->nlev[0] * K + start, acc, take * sizeof(*acc));
+                continue;
+            }
+            int x = 0;
+            ST_int b = t;
+            while (b >= M->nblk[x])
+                b -= M->nblk[x++];
+            if (compact)
+                hcm_diag_short_sum(M, b, W->bins[0], q);
+            else
+            {
+                HDFE_COEF_K_DISPATCH(K, hcm_block_sum(W, x, b, W->bins[x], q, KK))
+            }
         }
     }
     if (tail || (W->hi && W->hi < nch))
@@ -1185,41 +1261,50 @@ static void hcm_sweep_sums(const hcm_sweep *W, ST_double *q, int K, int par, int
     const ST_int ms = cells ? M->msweep : M->msmall;
     const ST_double *RESTRICT buf = W->buf;
     const size_t stride = W->stride;
-    /* With contiguous destinations, sum adjacent entries together while
-     * retaining the original chunk order in every lane. */
-    if (!M->nbig && (!cells || M->nct == M->nk))
+    /* In a shared table sum adjacent cells together in the same order
+     * as the levels in an unshared one. The input coefficients in cells
+     * are no longer needed after the sweep. */
+    if (!M->nbig)
     {
+        const int shared = cells && M->nct != M->nk;
+        ST_double *RESTRICT dest = shared ? W->cells : q;
         const size_t len = (size_t)ms * K;
-#pragma omp parallel for schedule(static) if (par && len > 4096)
-        for (size_t start = 0; start < len; start += 128)
+        if (!par || len <= 4096 || len <= 262144 / (size_t)nch)
+            hcm_table_sum(buf, stride, nch, dest, len);
+        else
         {
-            const size_t take = len - start < 128 ? len - start : 128;
-            ST_double acc[128] = {0};
-            for (int c = 0; c < nch; c++)
-                for (size_t j = 0; j < take; j++)
-                    acc[j] += buf[(size_t)c * stride + start + j];
-            memcpy(q + start, acc, take * sizeof(*acc));
+#pragma omp parallel for schedule(static)
+            for (size_t start = 0; start < len; start += 128)
+            {
+                const size_t take = len - start < 128 ? len - start : 128;
+                hcm_table_sum(buf + start, stride, nch, dest + start, take);
+            }
         }
+        if (shared)
+            for (int t = 0; t < M->nct; t++)
+            {
+                ST_double *cell = dest + (size_t)M->ctoff[t] * K;
+                if (M->ctn[t] > 1)
+                    hcm_cells_fold(M, t, cell, q, K);
+                else
+                    memcpy(q + (size_t)M->D.off[M->cth[t][0]] * K, cell,
+                           (size_t)M->ctcells[t] * K * sizeof(*cell));
+            }
         return;
     }
 #pragma omp parallel for schedule(static) if (par && (size_t)ms * K > 4096)
     for (ST_int js = 0; js < ms; js++)
     {
-        ST_double *RESTRICT qj = hcm_sum_home(W, q, js, K, cells);
+        int h = 0;
+        while (M->big[h] >= 0 || js >= M->soff[h] + M->nlev[h])
+            h++;
+        ST_double *RESTRICT qj = q + (size_t)(M->D.off[h] + js - M->soff[h]) * K;
         for (int k = 0; k < K; k++)
         {
             ST_double acc = 0.0;
             for (int c = 0; c < nch; c++)
                 acc += buf[(size_t)c * stride + (size_t)js * K + k];
             qj[k] = acc;
-        }
-    }
-    if (cells)
-    {
-        for (int t = 0; t < M->nct; t++)
-        {
-            if (M->ctn[t] > 1)
-                hcm_cells_fold(M, t, W->cells + (size_t)M->ctoff[t] * K, q, K);
         }
     }
 }
@@ -1251,7 +1336,7 @@ static void hcm_diag_short_chunk(const hcm_sweep *W, int c)
         for (ST_int e = start; e < end; ++e)
         {
             const ST_int j = first[e] - 1;
-            const ST_int pos = cur[j >> HCM_BIN_SHIFT]++;
+            const ST_int pos = cur[j >> M->bin_shift]++;
             pair[2 * (size_t)pos] = tab[j];
             pair[2 * (size_t)pos + 1] = (unsigned char)(end - start);
             tab[j] = 0;
@@ -1330,7 +1415,21 @@ static void hcm_diag_chunk(const hcm_sweep *W, int c)
                     for (ST_int i = 0; i < r; i++)
                         tab[gk[i] - 1] += 1.0;
                 }
-                if (x >= 0)
+                if (x < 0 && M->nlev[h] <= r && isfinite(ib))
+                {
+                    /* One term per level of this effect within f. Visiting
+                     * the whole table avoids rereading the level codes and
+                     * leaves each level's terms in their original order. */
+                    ST_double *RESTRICT sh = sums + 2 * (size_t)M->soff[h];
+                    for (ST_int l = 0; l < M->nlev[h]; l++)
+                    {
+                        const ST_double u = tab[l];
+                        tab[l] = 0.0;
+                        sh[2 * (size_t)l] += u - u * u * ib;
+                        sh[2 * (size_t)l + 1] += u;
+                    }
+                }
+                else if (x >= 0)
                 {
                     ST_double *RESTRICT bx = W->bins[x];
                     ST_int *RESTRICT cx = cur + M->curoff[x];
@@ -1338,7 +1437,7 @@ static void hcm_diag_chunk(const hcm_sweep *W, int c)
                     {
                         const ST_int l = gk[i] - 1;
                         const ST_double u = tab[l];
-                        const ST_int pos = cx[l >> HCM_BIN_SHIFT]++;
+                        const ST_int pos = cx[l >> M->bin_shift]++;
                         tab[l] = 0.0;
                         bx[2 * (size_t)pos] = u - u * u * ib;
                         bx[2 * (size_t)pos + 1] = u;
@@ -1415,7 +1514,7 @@ static void hcm_diag_chunk(const hcm_sweep *W, int c)
                 ST_int *RESTRICT cx = cur + M->curoff[x];
                 for (ST_int i = 0; i < r; i++)
                 {
-                    const ST_int pos = cx[(gk[i] - 1) >> HCM_BIN_SHIFT]++;
+                    const ST_int pos = cx[(gk[i] - 1) >> M->bin_shift]++;
                     bx[2 * (size_t)pos] = du[2 * i];
                     bx[2 * (size_t)pos + 1] = du[2 * i + 1];
                 }
@@ -2115,7 +2214,31 @@ static void hcm_kept_values(hcm_kept *T, const HDFE_State *S, unsigned long long
         return;
     T->values_id = T->iterate_id = T->factor_id = 0;
     M->D.w = w;
-    if (M->order && w)
+    /* With many short levels, gather the updated weights and sum
+     * each level in the same pass. Each count keeps the grouped order.
+     * Long or very uneven levels keep the parallel gather by row. */
+    const int gather_counts = M->order && w && N > HDFE_COEF_PARALLEL_MIN &&
+                              M->D.nB >= 256 && M->rows2 <= 512.0 * N;
+    if (gather_counts)
+    {
+        const ST_int *RESTRICT order = M->order;
+        ST_double *RESTRICT gw = M->gw_own;
+        const ST_int *RESTRICT ptr = M->rowptr;
+#pragma omp parallel for schedule(dynamic, 16)
+        for (ST_int f = 0; f < M->D.nB; f++)
+        {
+            ST_double sum = 0;
+            for (ST_int e = ptr[f]; e < ptr[f + 1]; e++)
+            {
+                const ST_double v = w[order[e]];
+                gw[e] = v;
+                sum += v;
+            }
+            M->invB[f] = sum > 0.0 ? 1.0 / sum : 0.0;
+        }
+        M->gw = gw;
+    }
+    else if (M->order && w)
     {
         const ST_int *RESTRICT order = M->order;
         ST_double *RESTRICT gw = M->gw_own;
@@ -2130,7 +2253,8 @@ static void hcm_kept_values(hcm_kept *T, const HDFE_State *S, unsigned long long
     }
     else
         M->gw = w;
-    hcm_system_counts(M);
+    if (!gather_counts)
+        hcm_system_counts(M);
     T->values_id = id;
     T->values_w = w;
 }
@@ -2420,10 +2544,25 @@ HDFE_COEF_KERNEL void hcm_apply20(const hcm_sweep *W, int c, const ST_double *p,
     }
 }
 
+/* Buffer each of the chunk's interleaved write streams locally. On
+ * Apple silicon a run of 16 six-column terms can bypass the cache used
+ * by the coefficient gathers. Keep at most 24 KiB per worker and leave
+ * the last partial run to an ordinary copy. */
+HDFE_COEF_KERNEL void hcm_stream_bin(ST_double *RESTRICT dst, const ST_double *RESTRICT src)
+{
+#if HCM_STREAM_STORES
+    typedef double pair __attribute__((vector_size(16), aligned(8), may_alias));
+    for (int j = 0; j < HCM_STREAM_ROWS * 6; j += 2)
+        __builtin_nontemporal_store(*(const pair *)(src + j), (pair *)(dst + j));
+#else
+    memcpy(dst, src, HCM_STREAM_ROWS * 6 * sizeof(*dst));
+#endif
+}
+
 /* One binned first effect and up to three kept effects with private
  * sums. The order of additions for each entry stays that of hcm_apply_chunk. */
 HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_double *p, const int nk,
-                                       const int K)
+                                       const int K, ST_double (*batch)[HCM_STREAM_ROWS * 6])
 {
     const hcm_system *M = W->M;
     ST_double *RESTRICT sums = W->buf + (size_t)c * W->stride;
@@ -2433,6 +2572,9 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
     ST_double *RESTRICT bins = W->bins[0];
     const ST_int stop = M->ch_eng[c + 1];
     ST_double keep[64 * 6];
+    int used[HCM_STREAM_BINS];
+    if (batch)
+        memset(used, 0, sizeof(used));
     memset(sums, 0, (size_t)M->msweep * K * sizeof(ST_double));
     hcm_wave_cursors(W, c, cur);
     for (ST_int a = M->ch_eng[c]; a < stop; ++a)
@@ -2467,13 +2609,19 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
         for (ST_int i = start; i < end; ++i)
         {
             const ST_int l = first[i] - 1;
-            const ST_int offset = cur[l >> HCM_BIN_SHIFT]++;
-            ST_double *x = bins + (size_t)offset * K;
+            const ST_int b = l >> M->bin_shift;
+            ST_double *x = batch ? batch[b] + used[b] * 6 : bins + (size_t)cur[b]++ * K;
             ST_double v[6];
             for (int k = 0; k < K; ++k)
             {
                 v[k] = keep[(i - start) * K + k] - avg[k];
                 x[k] = v[k];
+            }
+            if (batch && ++used[b] == HCM_STREAM_ROWS)
+            {
+                hcm_stream_bin(bins + (size_t)cur[b] * 6, batch[b]);
+                cur[b] += HCM_STREAM_ROWS;
+                used[b] = 0;
             }
             for (int h = 1; h < nk; h++)
             {
@@ -2484,6 +2632,22 @@ HDFE_COEF_KERNEL void hcm_apply_binned(const hcm_sweep *W, int c, const ST_doubl
             }
         }
     }
+    if (batch)
+        for (ST_int b = 0; b < M->nblk[0]; b++)
+            if (used[b])
+                memcpy(bins + (size_t)cur[b] * 6, batch[b], (size_t)used[b] * 6 * sizeof(*bins));
+}
+
+/* Allocate the staging area only for the six-column sweep. */
+static void hcm_apply_streamed(const hcm_sweep *W, int c, const ST_double *p)
+{
+    ST_double batch[HCM_STREAM_BINS][HCM_STREAM_ROWS * 6];
+    if (W->M->nk == 2)
+        hcm_apply_binned(W, c, p, 2, 6, batch);
+    else if (W->M->nk == 3)
+        hcm_apply_binned(W, c, p, 3, 6, batch);
+    else
+        hcm_apply_binned(W, c, p, 4, 6, batch);
 }
 
 HDFE_COEF_KERNEL void hcm_apply_shape(const hcm_sweep *W, int c, const ST_double *p, const int K)
@@ -2492,12 +2656,14 @@ HDFE_COEF_KERNEL void hcm_apply_shape(const hcm_sweep *W, int c, const ST_double
     if (K <= 6 && !M->nct && M->nk >= 2 && M->nk <= 4 && M->msmall <= 4096 && !M->gw &&
         M->maxrows <= 64 && M->big[0] == 0 && M->nbig == 1)
     {
-        if (M->nk == 2)
-            hcm_apply_binned(W, c, p, 2, K);
+        if (HCM_STREAM_STORES && K == 6 && W->step && M->nblk[0] <= HCM_STREAM_BINS)
+            hcm_apply_streamed(W, c, p);
+        else if (M->nk == 2)
+            hcm_apply_binned(W, c, p, 2, K, NULL);
         else if (M->nk == 3)
-            hcm_apply_binned(W, c, p, 3, K);
+            hcm_apply_binned(W, c, p, 3, K, NULL);
         else
-            hcm_apply_binned(W, c, p, 4, K);
+            hcm_apply_binned(W, c, p, 4, K, NULL);
     }
     else if (K <= 5 && (M->nct == 2 || M->nct == 3) && M->maxrows == 20 &&
              M->nnz_act == 20LL * M->nact && !W->ahead)
@@ -2532,13 +2698,51 @@ static void hcm_apply(void *ctx, const ST_double *p, ST_double *q)
 {
     const hcm_sweep *W = (const hcm_sweep *)ctx;
     const hcm_system *M = W->M;
-    const int K = W->K, nk = M->nk, nch = M->ench;
+    const int width = W->K, nk = M->nk, nch = M->ench;
+    /* PCG zeros a column's direction once it has converged. Check the
+     * whole column before omitting it, including on a warm start. */
+    int K = width, live[HDFE_COEF_KMAX];
+    if (width > 1 && (W->step || (M->nct && M->m <= M->nnz_act / 32)))
+    {
+        K = 0;
+        for (int k = 0; k < width; k++)
+        {
+            ST_int j = 0;
+            while (j < M->m && p[(size_t)j * width + k] == 0.0)
+                j++;
+            if (j < M->m)
+                live[K++] = k;
+        }
+        /* Two waves reserve six columns for the larger half of the
+         * active rows. Up to three live columns fit all rows at once.
+         * Otherwise the first reduction would overwrite packed p in q
+         * before the second wave could read it. */
+        if (W->step && K > 3)
+            K = width;
+        if (!K)
+        {
+            memset(q, 0, (size_t)M->m * width * sizeof(*q));
+            return;
+        }
+    }
     const int par = (size_t)M->nnz_act * (size_t)K * (size_t)nk > HDFE_COEF_PARALLEL_MIN;
+    if (K < width)
+    {
+        /* Shared tables expand the direction before writing q. With
+         * one table per effect the cells themselves are spare. */
+        ST_double *packed = M->nct == M->nk ? W->cells : q;
+        for (ST_int j = 0; j < M->m; j++)
+            for (int k = 0; k < K; k++)
+                packed[(size_t)j * K + k] = p[(size_t)j * width + live[k]];
+        p = packed;
+    }
     if (M->nct != M->nk)
         hcm_cells_expand(W, p, K);
     for (int lo = 0; lo < nch;)
     {
         hcm_sweep wave = *W;
+        if (K < width)
+            wave.step = 0;
         hcm_set_wave(&wave, lo);
 #pragma omp parallel for schedule(dynamic, 1) if (par && nch > 1)
         for (int c = wave.lo; c < wave.hi; c++)
@@ -2548,6 +2752,57 @@ static void hcm_apply(void *ctx, const ST_double *p, ST_double *q)
         hcm_sweep_sums(&wave, q, K, par, 1, 0);
         lo = wave.hi;
     }
+    if (K < width)
+    {
+        /* Every packed index is at or below its destination. */
+        for (ST_int j = M->m; j-- > 0;)
+        {
+            int src = K;
+            for (int k = width; k-- > 0;)
+                q[(size_t)j * width + k] =
+                    src && k == live[src - 1] ? q[(size_t)j * K + --src] : 0.0;
+        }
+    }
+}
+
+/* In a large shuffled projection the grouped gather can fetch six cache
+ * lines for six doubles. Transpose each complete six-row tile in place
+ * so those doubles are adjacent. The same operation restores the columns;
+ * the last zero to five rows stay column-major throughout. */
+static void hcm_transpose_tiles(ST_double *X, size_t N)
+{
+    const size_t full = N - N % 6;
+#pragma omp parallel for schedule(dynamic, 2048)
+    for (size_t i = 0; i < full; i += 6)
+    {
+        ST_double tile[6][6];
+        for (int k = 0; k < 6; k++)
+            for (int j = 0; j < 6; j++)
+                tile[j][k] = X[(size_t)k * N + i + j];
+        for (int k = 0; k < 6; k++)
+            memcpy(X + (size_t)k * N + i, tile[k], sizeof(tile[k]));
+    }
+}
+
+HDFE_COEF_KERNEL size_t hcm_tile_row(size_t i, size_t N)
+{
+    return (i % 6) * N + (i - i % 6);
+}
+
+/* Skip the two sequential passes when the grouped rows are already
+ * local. Sample adjacent rows at regular intervals through the gather. */
+static int hcm_rhs_scattered(const hcm_system *M)
+{
+    if (!M->order)
+        return 0;
+    const size_t N = M->D.N, step = N / 1024 + 1;
+    int far = 0, seen = 0;
+    for (size_t i = 1; i < N; i += step)
+    {
+        far += abs(M->order[i] - M->order[i - 1]) > 4096;
+        seen++;
+    }
+    return 2 * far > seen;
 }
 
 /* Chunk c's part of the right-hand side: the means a0 of the K columns X
@@ -2557,13 +2812,15 @@ static void hcm_apply(void *ctx, const ST_double *p, ST_double *q)
  * hcm_apply_chunk(). */
 HDFE_COEF_KERNEL void hcm_rhs_chunk(const hcm_sweep *W, int c, const ST_double *RESTRICT X,
                                     ST_double *RESTRICT a0, ST_double *RESTRICT ss, const int nt,
-                                    const int np, const int wt, const int K, const int short_groups)
+                                    const int np, const int wt, const int K, const int short_groups,
+                                    const int packed)
 {
     const hcm_system *M = W->M;
     const ST_int *RESTRICT rowptr = M->rowptr, *RESTRICT order = M->order;
     const ST_double *RESTRICT gw = M->gw, *RESTRICT invB = M->invB;
     const uint16_t *RESTRICT code = M->code;
     const size_t N = (size_t)M->D.N;
+    const size_t full = N - N % 6;
     ST_double *RESTRICT sums = W->buf + (size_t)c * W->stride;
     ST_double *RESTRICT keep = W->keep + (size_t)c * W->kstride;
     ST_int *RESTRICT cur = W->cur + (size_t)c * W->cstride;
@@ -2596,13 +2853,17 @@ HDFE_COEF_KERNEL void hcm_rhs_chunk(const hcm_sweep *W, int c, const ST_double *
                 {
                     /* the columns in the rows' own order: read in no order */
                     const size_t ia = (size_t)order[e + HCM_PREFETCH];
-                    for (int k = 0; k < K; k++)
-                        HDFE_COEF_PREFETCH_READ(X + (size_t)k * N + ia);
+                    if (packed && ia < full)
+                        HDFE_COEF_PREFETCH_READ(X + hcm_tile_row(ia, N));
+                    else
+                        for (int k = 0; k < K; k++)
+                            HDFE_COEF_PREFETCH_READ(X + (size_t)k * N + ia);
                 }
             }
             for (int k = 0; k < K; k++)
             {
-                const ST_double x = X[(size_t)k * N + i];
+                const ST_double x = packed && i < full ? X[hcm_tile_row(i, N) + k]
+                                                       : X[(size_t)k * N + i];
                 s[k] += we * x;
                 if (small)
                     keep[(size_t)(e - e0) * K + k] = x;
@@ -2634,25 +2895,35 @@ HDFE_COEF_KERNEL void hcm_rhs_shape(const hcm_sweep *W, int c, const ST_double *
                                     ST_double *ss, const int K)
 {
     const hcm_system *M = W->M;
+    if (K <= 3 && (M->nct == 2 || M->nct == 3) && M->maxrows <= W->keep_values / K &&
+        !W->ahead)
+    {
+        switch (M->nct)
+        {
+            HCM_SHAPE_CASE(M, 2, hcm_rhs_chunk(W, c, X, a0, ss, NT, NP, WT, K, 1, 0))
+            HCM_SHAPE_CASE(M, 3, hcm_rhs_chunk(W, c, X, a0, ss, NT, NP, WT, K, 1, 0))
+        }
+        return;
+    }
     if (K <= 6 && !M->nct && !M->gw && M->nbig == 1 && M->big[0] == 0 && M->msmall <= 4096 &&
         M->maxrows <= W->keep_values / K)
     {
         switch (M->nk)
         {
         case 2:
-            hcm_rhs_chunk(W, c, X, a0, ss, 0, 2, 0, K, 1);
+            hcm_rhs_chunk(W, c, X, a0, ss, 0, 2, 0, K, 1, 0);
             return;
         case 3:
-            hcm_rhs_chunk(W, c, X, a0, ss, 0, 3, 0, K, 1);
+            hcm_rhs_chunk(W, c, X, a0, ss, 0, 3, 0, K, 1, 0);
             return;
         case 4:
-            hcm_rhs_chunk(W, c, X, a0, ss, 0, 4, 0, K, 1);
+            hcm_rhs_chunk(W, c, X, a0, ss, 0, 4, 0, K, 1, 0);
             return;
         }
     }
     switch (M->nct)
     {
-        HCM_SHAPE_REST(M, hcm_rhs_chunk(W, c, X, a0, ss, NT, NP, WT, K, 0))
+        HCM_SHAPE_REST(M, hcm_rhs_chunk(W, c, X, a0, ss, NT, NP, WT, K, 0, 0))
     }
 }
 
@@ -2700,7 +2971,7 @@ HDFE_COEF_KERNEL void hcm_rhs_single(const hcm_system *M, ST_int f0, ST_int f1,
  * order): a0 (nB x K) the levels' means of B, g (m x K) = Dk' W M_B X, f0
  * the sums of squares of the B-demeaned columns and scale those of the raw
  * ones. part: (ench + single blocks) x 2K doubles of scratch. */
-static void hcm_rhs(hcm_sweep *W, const ST_double *X, int K, ST_double *a0, ST_double *g,
+static void hcm_rhs(hcm_sweep *W, ST_double *X, int K, ST_double *a0, ST_double *g,
                     ST_double *f0, ST_double *scale, ST_double *part)
 {
     const hcm_system *M = W->M;
@@ -2709,6 +2980,13 @@ static void hcm_rhs(hcm_sweep *W, const ST_double *X, int K, ST_double *a0, ST_d
     const ST_int nsb = (nB + HCM_SINGLE_BLOCK - 1) / HCM_SINGLE_BLOCK;
     const int par = (size_t)M->D.N * (size_t)K > HDFE_COEF_PARALLEL_MIN;
     hcm_sweep_columns(W, K);
+    /* The two-wave setup guarantees one binned effect, no cell tables
+     * and unit weights. Every active group must fit in keep so the
+     * second loop never rereads X in column order. */
+    const int packed = W->step && K == 6 && M->maxrows <= W->keep_values / K &&
+                       hcm_rhs_scattered(M);
+    if (packed)
+        hcm_transpose_tiles(X, M->D.N);
     for (int lo = 0; lo < nch;)
     {
         hcm_sweep wave = *W;
@@ -2716,11 +2994,18 @@ static void hcm_rhs(hcm_sweep *W, const ST_double *X, int K, ST_double *a0, ST_d
 #pragma omp parallel for schedule(dynamic, 1) if (par && nch > 1)
         for (int c = wave.lo; c < wave.hi; c++)
         {
-            HDFE_COEF_K_DISPATCH(K, hcm_rhs_shape(&wave, c, X, a0, part + (size_t)c * 2 * K, KK))
+            ST_double *ss = part + (size_t)c * 2 * K;
+            if (packed)
+                hcm_rhs_chunk(&wave, c, X, a0, ss, 0, M->nk, 0, 6, 1, 1);
+            else
+                HDFE_COEF_K_DISPATCH(K, hcm_rhs_shape(&wave, c, X, a0, ss, KK))
         }
         hcm_sweep_sums(&wave, g, K, par, 1, 0);
         lo = wave.hi;
     }
+    /* Restore before singletons, cancellation checks or any return. */
+    if (packed)
+        hcm_transpose_tiles(X, M->D.N);
 #pragma omp parallel for schedule(dynamic, 1) if (par && nsb > 1)
     for (ST_int b = 0; b < nsb; b++)
     {
@@ -2757,6 +3042,35 @@ HDFE_COEF_KERNEL void hcm_rows_eliminated(const hcm_system *M, ST_int f0, ST_int
     const uint16_t *RESTRICT code = M->code;
     const ST_int *off = M->D.off;
     ST_double s[HDFE_COEF_KMAX];
+    /* A sum has a long dependency chain, especially with several
+     * tables per row. For equally sized groups, advance four independent
+     * sums together. Each still visits rows and tables in the same order.
+     * maxrows bounds every group, so equality proves the common stride. */
+    const ST_int width = M->maxrows;
+    if ((nt == 2 || nt == 3) && K <= 3 && width >= 32 &&
+        (long long)width * M->D.nB == M->D.N)
+    {
+        enum { batch = 4 };
+        for (; f1 - f0 >= batch; f0 += batch)
+        {
+            ST_double sum[batch][3] = {0};
+            for (ST_int i = 0; i < width; i++)
+                for (int j = 0; j < batch; j++)
+                {
+                    const ST_int e = (f0 + j) * width + i;
+                    const uint16_t *ci = code + (size_t)e * nt;
+                    for (int x = 0; x < nt; x++)
+                    {
+                        const ST_double *bj = bc + (size_t)ci[x] * K;
+                        for (int k = 0; k < K; k++)
+                            sum[j][k] += (weighted ? gw[e] : 1.0) * bj[k];
+                    }
+                }
+            for (int j = 0; j < batch; j++)
+                for (int k = 0; k < K; k++)
+                    a[(size_t)(f0 + j) * K + k] -= sum[j][k] * M->invB[f0 + j];
+        }
+    }
     for (ST_int f = f0; f < f1; f++)
     {
         for (int k = 0; k < K; k++)
@@ -2790,6 +3104,15 @@ HDFE_COEF_KERNEL void hcm_eliminated_shape(const hcm_system *M, ST_int f0, ST_in
                                            const ST_double *beta, const ST_double *bc,
                                            ST_double *a0, const int nt, const int np, const int K)
 {
+    if (K <= 3 && (nt == 2 || nt == 3))
+    {
+        switch (nt)
+        {
+            HCM_SHAPE_CASE(M, 2, hcm_rows_eliminated(M, f0, f1, beta, bc, a0, NT, NP, K, WT))
+            HCM_SHAPE_CASE(M, 3, hcm_rows_eliminated(M, f0, f1, beta, bc, a0, NT, NP, K, WT))
+        }
+        return;
+    }
     if (K <= 6 && !nt && !M->gw)
     {
         switch (np)
@@ -2812,7 +3135,7 @@ static void hcm_eliminated(const hcm_sweep *W, int K, ST_double *a0, const ST_do
 {
     const hcm_system *M = W->M;
     const ST_int nB = M->D.nB;
-    const int tile = nB < 16384 ? 128 : 512;
+    const int tile = nB < 4096 ? 16 : nB < 16384 ? 64 : 512;
     const ST_int nbB = nB / tile + (nB % tile != 0);
     const int nt = W->cells ? M->nct : 0, np = nt ? 0 : M->nk;
     if (nt)
@@ -2855,11 +3178,49 @@ HDFE_COEF_KERNEL void hcm_dense_held(const hcm_system *M, const ST_double *ib, i
                 any |= l[x] != 0.0;
             }
             if (any)
-                hdfe_coef_rows_add(B + (size_t)j1 * m + first, U + first, m, l, n, j1 - first,
-                                   j1 - first);
+            {
+                /* Permit vector updates past the last off-diagonal
+                 * entry. Only the diagonal there is used again. */
+                ST_double *RESTRICT row = B + (size_t)j1 * m;
+                const ST_double d = row[j1];
+                hdfe_coef_rows_add(row + first, U + first, m, l, n, j1 - first, m - first);
+                row[j1] = d;
+            }
         }
     }
     memset(U, 0, (size_t)n * (size_t)m * sizeof(ST_double));
+}
+
+/* One rank-one update on the n occupied levels, in ascending order.
+ * Four rows share the same indirect column lookups up to the first
+ * diagonal. Finish the small triangle between their diagonals separately. */
+HDFE_COEF_KERNEL void hcm_dense_sparse(ST_double *RESTRICT B, ST_int m,
+                                       const ST_int *RESTRICT order, const ST_double *RESTRICT us,
+                                       ST_int n, ST_double ib)
+{
+    ST_int x = 0;
+    for (; x + 4 <= n; x += 4)
+    {
+        ST_double *row[4], v[4];
+        for (int t = 0; t < 4; t++)
+        {
+            row[t] = B + (size_t)order[x + t] * m;
+            v[t] = us[x + t] * ib;
+        }
+        for (ST_int y = 0; y <= x; y++)
+            for (int t = 0; t < 4; t++)
+                row[t][order[y]] -= v[t] * us[y];
+        for (int t = 1; t < 4; t++)
+            for (int j = 1; j <= t; j++)
+                row[t][order[x + j]] -= v[t] * us[x + j];
+    }
+    for (; x < n; x++)
+    {
+        const ST_double v1 = us[x] * ib;
+        ST_double *RESTRICT Bj = B + (size_t)order[x] * m;
+        for (ST_int y = 0; y <= x; y++)
+            Bj[order[y]] -= v1 * us[y];
+    }
 }
 
 /*
@@ -2897,6 +3258,73 @@ HDFE_COEF_KERNEL void hcm_dense_chunk_body(const hcm_system *M, ST_int a0, ST_in
         const ST_double ib = M->invB[f];
         /* the level's sums: zero, and zeroed again unless they are held */
         ST_double *RESTRICT u = held + (size_t)nheld * m;
+        /* For small systems with two kept effects, accumulate both
+         * diagonal blocks and the cross block together. Below half
+         * the matrix width, four masks give the occupied levels in
+         * ascending order without sorting a list. For intermediate
+         * sizes the lists below save enough products to pay for themselves. */
+        const ST_int rows = r1 - r0;
+        const int track = m <= 256 && 2LL * rows < m && ib > 0.0;
+        if (nk == 2 && m <= HCM_DENSE_NEAR_LEVELS && (track || rows >= m) && isfinite(ib))
+        {
+            uint64_t met[4] = {0};
+            const ST_int *RESTRICT g0 = M->gk[0], *RESTRICT g1 = M->gk[1];
+            const ST_int split = off[1];
+            for (ST_int e = r0; e < r1; e++)
+            {
+                const ST_int i = g0[e] - 1, j = split + g1[e] - 1;
+                const ST_double w = gw ? gw[e] : 1.0;
+                u[i] += w;
+                u[j] += w;
+                if (track)
+                {
+                    met[i >> 6] |= UINT64_C(1) << (i & 63);
+                    met[j >> 6] |= UINT64_C(1) << (j & 63);
+                }
+                B[(size_t)i * m + i] += w;
+                B[(size_t)j * m + j] += w;
+                B[(size_t)j * m + i] += w;
+            }
+            /* At most two new levels per row. Otherwise count the
+             * occupied levels to make the same choice as the lists. */
+            if (track && (rows <= m / 4 ||
+                          2 * (__builtin_popcountll(met[0]) + __builtin_popcountll(met[1]) +
+                               __builtin_popcountll(met[2]) + __builtin_popcountll(met[3])) <= m))
+            {
+                if (nheld)
+                {
+                    /* The pending sums precede u. Flush only those rows. */
+                    hcm_dense_held(M, hib, nheld, B, held);
+                    nheld = 0;
+                }
+                ST_int n = 0;
+                for (int i = 0; i < 4; i++)
+                    for (uint64_t mask = met[i]; mask; mask &= mask - 1)
+                    {
+                        const ST_int j = 64 * i + __builtin_ctzll(mask);
+                        order[n] = j;
+                        us[n++] = u[j];
+                        u[j] = 0.0;
+                    }
+                hcm_dense_sparse(B, m, order, us, n, ib);
+                continue;
+            }
+            for (ST_int j = 0; j < m; j++)
+            {
+                const ST_double v = u[j] * ib;
+                ST_double *RESTRICT Bj = B + (size_t)j * m;
+                if (j >= split)
+                    hdfe_coef_row_add(Bj, u, -v, split, split);
+                Bj[j] += -v * u[j];
+            }
+            hib[nheld++] = ib;
+            if (nheld == HDFE_COEF_ROW_BATCH)
+            {
+                hcm_dense_held(M, hib, nheld, B, held);
+                nheld = 0;
+            }
+            continue;
+        }
         /* The levels of each kept effect that this level of B meets, in the
          * order they turn up (effect h's from list[off[h] + h] on: a row
          * writes its level behind the ones met, and the place moves on when
@@ -3009,13 +3437,7 @@ HDFE_COEF_KERNEL void hcm_dense_chunk_body(const hcm_system *M, ST_int a0, ST_in
                     n++;
                 }
             }
-            for (ST_int x = 0; x < n; x++)
-            {
-                const ST_double v1 = us[x] * ib;
-                ST_double *RESTRICT Bj = B + (size_t)order[x] * m;
-                for (ST_int y = 0; y <= x; y++)
-                    Bj[order[y]] -= v1 * us[y];
-            }
+            hcm_dense_sparse(B, m, order, us, n, ib);
         }
         for (int h = 0; h < nk; h++)
         {
@@ -3591,23 +4013,23 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
     if (X->grouped_rhs)
     {
         size_t wave_rows = 0;
-        rc = hcm_bins_build(home);
+        size_t cap = (size_t)4 * (size_t)home->D.N * sizeof(ST_double);
+        if (cap < HCM_BIN_BYTES)
+            cap = HCM_BIN_BYTES;
+        const int split_six = !plan && K == 6 && (size_t)home->nnz_act > cap / sizeof(ST_double) / 6;
+        rc = hcm_bins_build(home, split_six);
+        HDFE_TRACE("hcm bins and cell tables");
         if (!rc && home->nbig)
         {
             /* the bins of a batch within HCM_BIN_BYTES, or four columns' worth */
             const size_t per = (size_t)home->nbig *
                                (size_t)(home->nnz_act > 0 ? home->nnz_act : 1) * sizeof(ST_double);
-            size_t cap = (size_t)4 * (size_t)home->D.N * sizeof(ST_double);
-            if (cap < HCM_BIN_BYTES)
-                cap = HCM_BIN_BYTES;
             while (KB > 2 && per > cap / (size_t)KB)
                 KB--;
             /* If one bin per term would split six columns, try two
              * consecutive groups of chunks. A block's second group
              * continues the first group's sum in the original order. */
-            if (K == 6 && KB < 6 && home->nbig == 1 && home->big[0] == 0 && home->nblk[0] <= 256 &&
-                home->ench >= 64 && !home->gw && home->maxrows <= 64 && home->nk >= 2 &&
-                home->nk <= 4 && home->msmall <= 4096)
+            if (K == 6 && KB < 6 && hcm_wave_shape(home) && home->nblk[0] <= 256 && home->ench >= 64)
             {
                 const int mid = (home->ench + 1) / 2;
                 const size_t n = (size_t)home->nnz_act;
@@ -3875,6 +4297,7 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                 goto done;
             }
             hcm_eliminated(W, kb, a0, beta);
+            HDFE_TRACE("hcm eliminated");
             hdfe_coef_rows_residual(&M->D, col, kb, a0, beta);
             HDFE_TRACE("hcm residual");
             if (!hdfe_coef_refine_span(state, kb, &first, &kb))

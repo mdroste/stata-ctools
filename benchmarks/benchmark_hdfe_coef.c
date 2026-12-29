@@ -68,7 +68,15 @@
  * by a fixed random permutation (the same projection: columns and weights
  * are drawn before it); BENCH_SCRAMBLE=2 leaves the first effect's numbers,
  * as in a panel sorted by its unit
+ * BENCH_SHUFFLE permutes whole observations after drawing columns and
+ * weights, so the same panel can be timed in random row order
+ * BENCH_GROUP_FIRST groups those observations by the first effect, keeping
+ * their order within each level (after BENCH_SHUFFLE if both are set)
  * BENCH_FIRMS sets the rows to a firm (default 200) of the designs with firms
+ * BENCH_ZERO_FIRST zeros the first column of a multicolumn solve, as when
+ * the working variable converges before the regressors in Poisson IRLS.
+ * BENCH_ZERO_COLUMN also zeros the specified column (1-based), to time
+ * inactive directions anywhere in a batch of regressors.
  * weights  0 none, 1 uniform(0.5, 1.5), 2 lognormal, 3 one or 2^26, 4 a
  *          third of the rows weigh nothing, 5 a tenth of the rows weigh
  *          BENCH_LIGHT (default 1e-13) of the others, 6 log-uniform over
@@ -77,7 +85,9 @@
  *          prepared (partial_out_prepare, then partial_out_columns_prepared:
  *          the same residuals as default; a second line gives the fastest
  *          time of each step), auto dense pcg lap (hdfe_coef_method; two or
- *          more effects), wide (partial_out_columns_wide: weights of any
+ *          more effects), plan (auto with the level structure retained and
+ *          the weights marked new on every repeat, as in IRLS, using the
+ *          same values for comparison with auto), wide (partial_out_columns_wide: weights of any
  *          range for two effects, and for more where the effects beside
  *          the two largest have few levels), wideplan (the same with a plan
  *          kept over the repeats), map2 and wide2 (map and wide, and then
@@ -1941,6 +1951,15 @@ int main(int argc, char **argv)
             X0[(size_t)k * N + i] = v + shift * (1 + P.id[0][i] % 7);
         }
     }
+    if (K > 1 && getenv("BENCH_ZERO_FIRST"))
+        memset(X0, 0, (size_t)N * sizeof(*X0));
+    if (getenv("BENCH_ZERO_COLUMN"))
+    {
+        const int column = atoi(getenv("BENCH_ZERO_COLUMN"));
+        if (column < 1 || column > K)
+            return 2;
+        memset(X0 + (size_t)(column - 1) * N, 0, (size_t)N * sizeof(*X0));
+    }
     if (getenv("BENCH_SCRAMBLE"))
     {
         /* the same design with the levels of every effect numbered by a fixed
@@ -1972,10 +1991,73 @@ int main(int argc, char **argv)
             free(perm);
         }
     }
+    if (getenv("BENCH_SHUFFLE"))
+    {
+        for (int i = N - 1; i > 0; --i)
+        {
+            const int j = below(i + 1);
+            for (int g = 0; g < P.G; ++g)
+            {
+                const int t = P.id[g][i];
+                P.id[g][i] = P.id[g][j];
+                P.id[g][j] = t;
+            }
+            for (int k = 0; k < K; ++k)
+            {
+                double *x = X0 + (size_t)k * N;
+                const double t = x[i];
+                x[i] = x[j];
+                x[j] = t;
+            }
+            if (w)
+            {
+                const double t = w[i];
+                w[i] = w[j];
+                w[j] = t;
+            }
+        }
+    }
+    if (getenv("BENCH_GROUP_FIRST"))
+    {
+        /* Build the permutation independently of the solver. X is still
+         * scratch here, before the reference or any timed projection. */
+        int *next = calloc((size_t)P.nlev[0] + 1, sizeof(int));
+        int *at = malloc((size_t)N * sizeof(int));
+        int *ids = malloc((size_t)N * sizeof(int));
+        if (!next || !at || !ids)
+        {
+            fprintf(stderr, "out of memory\n");
+            return 1;
+        }
+        for (int i = 0; i < N; i++)
+            next[P.id[0][i] + 1]++;
+        for (int l = 1; l < P.nlev[0]; l++)
+            next[l] += next[l - 1];
+        for (int i = 0; i < N; i++)
+            at[i] = next[P.id[0][i]]++;
+        for (int g = 0; g < P.G; g++)
+        {
+            for (int i = 0; i < N; i++)
+                ids[at[i]] = P.id[g][i];
+            memcpy(P.id[g], ids, (size_t)N * sizeof(int));
+        }
+        for (int k = 0; k < K + (w != NULL); k++)
+        {
+            double *col = k < K ? X0 + (size_t)k * N : w;
+            for (int i = 0; i < N; i++)
+                X[at[i]] = col[i];
+            memcpy(col, X, (size_t)N * sizeof(double));
+        }
+        free(ids);
+        free(at);
+        free(next);
+    }
     printf("# %s N=%d K=%d G=%d levels=", name, N, K, P.G);
     for (int g = 0; g < P.G; g++)
         printf("%s%d", g ? "," : "", P.nlev[g]);
-    printf(" threads=%d tol=%g weights=%d\n", threads, tolerance, weights);
+    printf(" threads=%d tol=%g weights=%d%s%s\n", threads, tolerance, weights,
+           getenv("BENCH_SHUFFLE") ? " shuffled" : "",
+           getenv("BENCH_GROUP_FIRST") ? " grouped-first" : "");
 
     HDFE_State S;
     if (P.G == 1)
@@ -2058,7 +2140,13 @@ int main(int argc, char **argv)
         double times[64];
         double ahead = 1e30, columns = 1e30;
         HDFE_SolveResult r = {0, 0, 0};
-        hdfe_coef_plan *plan = !strcmp(m, "wideplan") ? hdfe_coef_plan_create() : NULL;
+        const int retained = !strcmp(m, "plan");
+        hdfe_coef_plan *plan = retained || !strcmp(m, "wideplan") ? hdfe_coef_plan_create() : NULL;
+        if (retained && (!plan || !w || P.G < 2))
+        {
+            fprintf(stderr, "plan requires weights, two or more effects and a projection plan\n");
+            return 2;
+        }
         for (int rep = 0; rep < repeats; rep++)
         {
             memcpy(X, X0, len * sizeof(double));
@@ -2093,6 +2181,17 @@ int main(int argc, char **argv)
             }
             else if (!strcmp(m, "wide") || !strcmp(m, "wideplan"))
                 r = partial_out_columns_wide(&S, X, N, K, threads, plan, NULL, NULL);
+            else if (retained)
+            {
+                int declined;
+                hdfe_coef_plan_weights_id(plan, rep + 1);
+                r = hdfe_coef_partial_out_plan(&S, plan, X, N, K, HDFE_COEF_AUTO, &declined);
+                if (declined)
+                {
+                    fprintf(stderr, "plan declined these weights or effects\n");
+                    return 2;
+                }
+            }
             else if (!strcmp(m, "auto"))
                 r = hdfe_coef_partial_out(&S, X, N, K, HDFE_COEF_AUTO);
             else if (!strcmp(m, "dense"))

@@ -157,7 +157,26 @@ sample that loses few rows is not numbered twice:
 1. **Load.** `hdfe_load_factors_ordered()` numbers each effect's values in order
    of first appearance and notes the rows alone in their level
    (`HDFE_FactorOrder`). `civreghdfe`, which first drops incomplete rows, calls
-   `hdfe_remap_levels_ordered()` for each effect instead.
+   `hdfe_remap_levels_ordered()` for each effect instead. For repeated
+   codes, a prefix can establish first appearances and show that
+   every level seen so far occurs at least twice. A negative ID in the
+   prefix table marks a level seen once. The second occurrence clears
+   the sign. Workers check every remaining row against the completed
+   table. For periods in a balanced panel, the
+   first run can instead suggest a common block width of at least 64 rows.
+   The block starts establish the order and workers verify every value
+   while filling the levels. With at least 131,072 rows and parallel row
+   blocks, `hdfe_remap_columns_ordered()` can check up to ten effects
+   together. Each has a 64 KiB table of codes. Small nonnegative integers
+   index it directly. Sparse or fractional labels can use a parallel
+   array of 64-bit keys, with at most 8,192 labels and 32 probes per
+   lookup. More than 1,000 distinct labels in the first 1,024 rows
+   ends the sparse attempt early. For uniform independent draws the
+   expected counts are 963 with 8,192 labels and 1,014 with 50,000.
+   The prefix covers at most one twelfth of the rows, capped at 262,144.
+   Workers share a queue of 16,384-row blocks across effects, checking
+   runs even when they cross block boundaries. Only a column that fails
+   a check or lacks a table needs the ordinary remap on its original values.
 2. **Select.** `hdfe_drop_singletons()` removes singletons until none is left,
    starting from those rows (`HDFE_Singletons`). With fweights a level is a
    singleton only when its total weight is 1, as in `reghdfe`. `cppmlhdfe`
@@ -171,6 +190,12 @@ sample that loses few rows is not numbered twice:
 bootstrap replicates, `cbinscatter` and `creghdfe`'s `individual()` models use
 it. `tests/c/hdfe/hdfe_sample_ordered.c` compares both ways with an independent
 reference.
+
+In the five-effect `creghdfe` case of `benchmarks/profiles.do` at one million
+rows on Apple silicon with 12 threads, median loading time fell from
+3.80 to 3.50 ms in period order and from 4.10 to 3.40 ms in firm order.
+Numbering the effects and counting levels fell from 1.20 to 0.70 ms
+and from 1.30 to 0.60 ms, respectively. Both steps precede sample posting.
 
 ### Missing values
 
@@ -278,6 +303,120 @@ In a panel sorted by period, the solver checks whether every period lists
 each unit once in the same order. If so, it groups rows by unit with a
 transpose that preserves their order within unit.
 
+For unordered rows below 2,097,152 observations, direct grouping computes
+one stable permutation. With fewer than 64 observations per eliminated
+level and at least 32 ranges, the solver can first partition the rows by
+ranges of levels. Both methods preserve the input order within a level.
+
+For two to four kept effects, the direct method can scatter a single
+64-bit word per row and then unpack consecutive blocks into the output
+columns. The word holds a 20-bit row index and up to four 11-bit level
+IDs. The solver checks each ID against its effect's level count before
+grouping. If the largest validated count fits the fields, the counting
+pass can skip a second scan for oversized IDs. Otherwise it checks the
+actual IDs before packing. This path requires the
+row index, no weight column to move, and 262,144 to 1,048,576 rows.
+With fewer than 64 observations per eliminated level, the lower bound
+drops to 100,001 rows. Packing the row index takes precedence over
+ranges for four kept effects at these sizes.
+When the IDs are too wide or scratch allocation fails, the ordinary
+parallel scatter moves one field from up to 8,192 input rows per task.
+
+In two-effect dense solves, a sparse row of the cross-tabulation contributes
+once per unordered pair of its cells. The larger column index determines
+both the destination triangle and which cell weight is multiplied by the
+inverse count first.
+
+In a sequence of weighted projections, the row order stays fixed. With
+at least 256 levels of the eliminated effect and more than 100,000 rows,
+the solver can gather the new weights and sum each level in one pass.
+It does so when the average group size experienced by a row is at most
+512, so a few large groups are less likely to delay the other workers.
+Each sum follows the original order within its level.
+
+For the iterative solver, a table of two effects uses the second level
+as the inner index when forming the cells and summing them back into the
+effects. The first level's sum stays local until the row of cells is
+complete. The reduction advances 16 independent sums at a time, adding
+the chunks in fixed order. It runs on the calling thread when the output
+has at most 4,096 doubles or the chunk inputs total at most 2 MiB.
+Larger reductions distribute blocks of 128 output entries across workers.
+In `benchmarks/benchmark_hdfe_coef.c` with `BENCH_SHUFFLE=1`, three
+unweighted columns, tolerance 1e-8 and 12 threads on Apple silicon,
+median conjugate-gradient time at 200,000 rows fell from 1.14 to 0.85 ms
+for `readme4` and from 1.29 to 1.01 ms for `readme5`. At one million rows
+the corresponding times fell from 2.09 to 1.90 ms and from 2.82 to 2.58 ms.
+
+With up to three columns and two or three tables, the compiler
+can also expand the loops over tables when forming the right-hand side
+and recovering the eliminated effect.
+
+With two or three tables and up to three columns, recovery
+advances four sums together if all groups of the eliminated effect have
+the same size of at least 32 rows. Each group still visits rows and
+cell tables in its original order. The product of
+the largest group size and the number of groups must equal the row count.
+Unequal groups and the last one to three groups use the ordinary loop.
+In `benchmarks/benchmark_hdfe_coef.c` with the `plan` method, three columns,
+one million weighted rows and 12 threads on Apple silicon, this reduced
+median recovery time from 0.17 to 0.13 ms on `readme4` and from 0.23 to
+0.15 ms on `readme5`. The conjugate-gradient iterations took 2.13 and
+2.83 ms respectively.
+
+When a column of a conjugate-gradient direction is exactly zero, the
+cell-table sweep can omit it. The solver checks every entry before
+omitting a column, including on a warm start. The weighted and
+unweighted sweeps pack the remaining columns in their original order
+and restore the full stride from the last entry backwards.
+To limit the work of packing and restoring the columns, this requires
+at least 32 active rows per kept level, counting levels across all kept
+effects. With shared tables the output buffer holds the packed input
+until the tables are expanded. Otherwise the unused cell buffer holds it.
+The other columns keep their summation order and convergence tests.
+With `BENCH_ZERO_COLUMN=2` in the same shuffled one-million-row designs,
+omitting the inactive middle column reduced conjugate-gradient time
+from 2.10 to 1.34 ms for four effects and from 2.82 to 1.36 ms for five.
+In `benchmarks/benchmark_hdfe_coef.c`, the `plan` method on `readme5` with
+`BENCH_ZERO_FIRST=1` took 3.4 ms per projection, down from 4.7–5.0 ms
+for the full sweep. This used one million rows, three columns, uniform
+positive weights, tolerance 1e-8 and 12 threads on Apple silicon.
+
+The diagonal calculation visits a whole level table when it has at most
+as many entries as the group has rows. For a dense solve with two kept
+effects and at most 256 kept levels in total, a group with at least that
+many rows can accumulate both diagonal blocks and the cross block in one
+pass. The within-effect products can extend into the unused upper triangle
+if the original diagonal is restored. In the same benchmark on `readme3`
+with all three columns active, dense setup fell from 0.9 to 0.7 ms.
+
+When a group has fewer than half as many rows as the two kept effects
+have levels, four 64-bit masks record which levels occur. If at most
+half the levels occur, the solver visits the set bits in increasing
+order. Otherwise it uses the dense update. Intermediate group sizes
+use lists of occupied levels. In a sparse update, four matrix rows
+share the column lookups up to the first diagonal, then each finishes
+its own triangle. Both updates preserve the order of additions to each
+entry.
+
+To compare input orders in `benchmarks/benchmark_hdfe_coef.c`, use
+`readme3`, `readme4` or `readme5`. Rows start in period order.
+`BENCH_SHUFFLE=1` shuffles whole observations and `BENCH_GROUP_FIRST=1`
+groups them by firm. Set `BENCH_FIRMS` to the observations per firm.
+With `-DHDFE_COEF_TRACE`, the profile separates bin and cell setup
+from the remaining setup work, and recovery of the eliminated effect
+from the pass that writes residuals.
+
+With one million shuffled observations, three unweighted columns,
+tolerance `1e-8` and 12 threads on Apple silicon, median system setup
+time (`hcm system`, including grouping) for 200 observations per firm
+fell from 1.00 to 0.86 ms on `readme3` and from 1.27 to 1.05 ms on
+`readme5`. On `readme3` with 120 kept
+levels, dense setup fell from 3.86 to 2.09 ms at 20 observations per
+firm and from 3.34 to 1.92 ms at 40. At 80, retaining the list update
+kept setup at 1.73 ms. On `readme5` with 200 observations per firm,
+recovery fell from 0.22 to 0.15 ms. The six conjugate-gradient steps
+still took about 3 ms.
+
 When every active unit has exactly 20 rows, the sweep can keep a unit's
 20 fitted values per column in local storage. This requires two or three
 lookup tables, at most five columns and no prefetching. In
@@ -295,14 +434,64 @@ effects, at most 64 rows per eliminated level, and at most 4,096 levels
 in the unbinned kept effects combined.
 
 At 25 million rows, six columns of terms occupy about 1.2 GB. Reusing
-the bins halfway through the sweep cuts this to about 600 MB. In
-`benchmarks/hdfe_random.do` with 12 threads on Apple silicon, the
-combined grouping and solver optimizations reduced median projection
-time from 655 to 532 ms for three effects and from 879 to 665 ms for
-five. The command also checks whether the first eighth of the sample
-proves connectivity for the pairs involving the first effect. If that
-check is inconclusive, the full component count determines the absorbed
-degrees of freedom.
+the bins halfway through the sweep cuts this to about 600 MB. When the
+grouped read jumps more than 4,096 rows in a majority of sampled steps,
+the solver transposes complete six-row tiles in place. The six values
+for one observation then lie together in memory. Repeating the transpose
+restores the input columns before processing singletons. Already grouped
+rows skip both passes.
+
+On Apple silicon, the conjugate-gradient sweep buffers 16 six-column
+terms per bin and writes each full run with non-temporal stores. The
+limit of 32 bins bounds this buffer at 24 KiB per worker. Each worker
+copies its last partial run before the reduction, preserving the order
+of additions. For a single projection that needs two groups of chunks,
+the solver halves the block size from 8,192 to 4,096 levels when all
+blocks still fit the buffer. This gives 25 independent reductions for
+100,000 levels, up from 13. Reusable plans retain the default layout.
+
+Once a column converges, the solver sets its search direction to zero.
+The sweep checks every entry before omitting a direction. If
+at most three columns remain, their terms for all rows fit in the space
+reserved for six columns over the larger group of chunks. The solver
+can then read the packed directions from the output buffer and finish
+the entire sweep before the reduction overwrites them. With four or
+more live columns, the second group still needs the original directions.
+
+In the three-effect design in `benchmarks/hdfe_random.do` at 25 million
+rows and 12 threads on Apple silicon, all five regressors converge in
+six iterations. Only the outcome needs the seventh. With 8,192 levels
+per block, skipping zero directions reduced the median time for the
+seven iterations from 192 to 172 ms. Using 4,096 levels per block as
+well brought it to 160 ms. The last sweep fell from 28 to 10 ms.
+
+For pairwise degrees of freedom with two to ten effects and at least
+100,000 rows, `ctools_hdfe_redundant_intercepts()` probes nonnested
+pairs in parallel. Each effect must have at most 65,536 levels and average
+at least four rows per level. The smaller effect must average at least
+64 rows per level. The probe uses 257 pairs of rows across the sample,
+then at most the first eighth. It stores one neighbor per level of the
+larger effect and joins that neighbor to each subsequent one.
+
+With R levels on the smaller side, R − 1 successful joins prove
+connectivity. Every level of the larger effect occurs in the sample,
+so even the levels the probe missed attach to the same component.
+Otherwise workers finish the same forest over all rows, installing missing
+neighbors atomically. A disconnected pair therefore requires no further
+work on pairs already proved connected. Pairs outside the limits use
+the general component counts, including the joint check for a large
+first effect.
+
+For the five-effect `creghdfe` design in `benchmarks/profiles.do` at one
+million rows, sorting by `noise id` gives a shuffled panel. On Apple
+silicon with 12 threads, median fit time fell from 16.78 to 15.52 ms.
+With firms relabeled as `200003*firm - 17` to exercise the sparse
+table, the median fell from 18.49 to 16.35 ms. In separate verbose runs
+remapping and counts fell from 3.1 to 1.5 ms. With 20 observations per
+firm (`firm = mod(id-1,50000) + 1`) the five-effect fit fell from 21.45
+to 19.01 ms and the two-effect fit from 17.04 to 14.34 ms. Firm and year
+form ten components in this panel. The five-effect DoF count fell from
+2.65 to 0.60 ms. Two-effect projection fell from 9.05 to 4.90 ms.
 
 The diagonal is slow when the kept effects are poorly connected through the
 eliminated one, as when workers rarely change firm. The solver therefore predicts
@@ -336,6 +525,41 @@ the sweep over three or more effects stays in the cache.
 without Stata; run it before changing a threshold.
 
 ### Splitting a projection
+
+With a helper thread available per column, `creghdfe` can sum the loaded
+columns while it indexes the fixed effects. This requires a million matrix
+entries, or 500,000 entries with at least two effects and 131,072 rows.
+Weighted fits also sum the weights. If all loaded rows survive singleton
+removal, the fit can normalize analytic and probability weights as it
+copies them. With at least three effects, an unweighted fit in ordinary
+precision computes the column scales at the same time. For the default
+solver without retained bootstrap inputs, workers also write the matrix
+early if it fits in 64 MiB. This
+caps the space reserved before singleton removal. Projection setup can
+then start while workers finish the columns. Each column retains its row
+order. If singleton removal changes the sample, the fit recomputes the
+moments and rewrites the columns with the smaller row count.
+Individual effects and heterogeneous slopes use the usual column pass.
+
+In the two-effect `creghdfe` design of `benchmarks/profiles.do` on Apple
+silicon with 12 threads, 200,000 rows give 600,000 matrix entries.
+Overlapping column preparation reduced median command time from 6.15
+to 5.69 ms without weights and from 8.16 to 7.47 ms with analytic weights.
+At a million rows the three-column matrix occupies about 23 MiB.
+With two effects, computing the sums early took 2.95 ms for partial-out,
+compared with 3.30 ms when also computing the scales early. The timer
+includes column preparation after the degrees-of-freedom calculation.
+
+On an overlapped fit, `creghdfe, verbose` shows how much of the remaining
+computation Stata waits for. Singleton removal fixes the sample. The
+worker writes the marker at that point so Stata can post `e(sample)`
+while the worker builds the retained factors and fits the model.
+In period order with three, four and five effects at one million rows,
+median partial-out times were 2.80, 4.60 and 5.50 ms. Posting the sample
+took 7.30 ms and collecting the result took 0.10 ms in each case.
+Reducing partial-out time then has little effect on wall time. When
+singleton removal changes the sample, rebuilding the columns can take
+the fit past the end of the post.
 
 Much of a solve reads only the levels and the weights, not the columns. Three
 variants use that, and their residuals must equal those of
@@ -381,6 +605,12 @@ At most two temporary columns are needed for intersections. The case in
 `tests/stata/commands/cppmlhdfe/cluster_sources.do` compares this design with
 explicit indicators and recoded cluster variables.
 
+With two regressors, `ppml_normal_equations()` accumulates the three
+distinct entries of the weighted cross-product matrix and the two entries
+of the right-hand side together. Each sum keeps its double-double precision
+and original row order. Workers take blocks as they become available and
+combine the partial sums in fixed block order.
+
 The IRLS weight of an observation is its fitted mean times the user's weight.
 For a zero outcome that mean can tend to zero without bound. The weights then
 pass the span the coefficient solver accepts, and those iterations run on the
@@ -418,18 +648,47 @@ one pass of unions and one search, with no regression, and finds every such
 row; the certificate is the rows' depth in that graph, a whole number. A level
 without a positive outcome is left to the one-effect screen.
 
-The simplex and ReLU checks then ask the coefficient solver first:
+For panels in firm order, the pair check can try the first two positive
+observations among the first 16 rows of each apparent run. The rank
+check below can use a positive row from each run as its reference. Both
+use the actual levels of the rows they find. The spacing only determines
+which rows to try first. A missing positive observation or a pair still
+disconnected after these probes leaves the full checks available.
+`tests/stata/shared/hdfe/firm_order.do` includes a pair that depends on
+one positive outcome in the last firm.
+
+With the million-row designs of `benchmarks/profiles.do` sorted by
+firm and original row number, the five-effect PPML fit took 81.48 ms
+on Apple silicon with 12 threads. The same fit in period order took
+80.64 ms.
+
+The simplex and ReLU checks can also rule out separation early.
 
 - **Simplex.** `ppml_simplex_clear()` returns 1 when no regressor, on the rows
   with a positive outcome, comes near the span of the effects and the regressors
-  before it. The projection is unique on those rows, so any solver can answer.
-  The tableau reads residuals on rows without weight, which depend on the
-  solution picked: it keeps the row iteration (`ppml_reference_partial()`).
+  before it. With unit weights on those rows, at least 131,072 observations,
+  at most eight regressors and at most 8,192 intercept levels, it can try
+  the first 16,384 observations. Each pivot is a minimum residual sum of
+  squares, so restricting the rows gives a lower bound. The full sample's
+  largest demeaned sum of squares is at most N times the largest squared
+  regressor entry. All pivots must clear the usual margin against this
+  upper bound. Otherwise the full check runs. The tableau still uses the
+  row iteration (`ppml_reference_partial()`) because residuals on rows
+  without weight depend on the solution picked.
 - **ReLU.** With two effects the check is not run when nothing is left for it:
   `ppml_simplex_clear()` says no certificate can hold a regressor, and
   `ppml_effects_settled()` that the effects alone separate nothing more (every
-  level has a positive outcome). With three or more effects
-  `ppml_relu_screen()` first takes one step from one solve of the regressors
+  level has a positive outcome). With three or more intercept effects, once
+  the regressors are clear, `ppml_positive_fe_rank()` can prove full rank on
+  the positive rows. It differences within the largest effect against one
+  positive row per level and omits one reference level per other effect.
+  Full rank modulo two implies a minor with odd determinant, hence full
+  real rank. No combination of effects that vanishes on the positives can
+  then separate a zero. The check caps the remaining columns at 1,024
+  (128 KiB of pivots). Missing levels, dependent columns or running out
+  of probes leave the usual checks in place.
+
+  `ppml_relu_screen()` takes one step from one solve of the regressors
   and the indicator and their weighted cross products, and ends the check when
   every fitted value of the zero outcomes lies inside the band that counts as
   zero, with the margin `PPML_RELU_SCREEN_MARGIN` (when the cross products
@@ -442,6 +701,13 @@ The simplex and ReLU checks then ask the coefficient solver first:
   row iteration stops by the weighted residual, which the zero rows, weighted
   2^-26 of the others, hardly enter: it took a step that had not touched them
   for a step that found nothing, or never settled.
+
+In the million-row, five-effect `cppmlhdfe` case of `benchmarks/profiles.do`
+with 12 threads on Apple silicon, the median simplex and ReLU checks took
+2.1 and 0.9 ms, respectively, against 6.35 and 8.45 ms with the full
+screens. Some projection setup then moves to the starting values.
+`tests/stata/shared/hdfe/panel_screens.do` covers a design in which
+three effects jointly separate rows even though every pair is connected.
 
 `tests/stata/commands/cppmlhdfe/separation.do` has the cases: panels of few
 moves, three effects that separate what no two do, and a 20,000-row panel of
@@ -467,17 +733,38 @@ Only the row iteration reads the factors' weighted level counts. They are summed
 when a projection on the rows is about to run or the loop ends
 (`ppml_projection.counts_stale`), not after every weight update.
 
-An update takes two passes over the rows: `ppml_irls_step_eta()` forms the
-linear predictor; `ppml_irls_step_means()` forms eta, the means, the largest
-change of eta, the deviance and the next weights. With `separation(mu)`, which
+An update takes two passes over the rows. `ppml_irls_step_eta()` forms the
+linear predictor in blocks of 4,096 rows. With two regressors and no
+offset it adds both terms and the working residual in one vectorizable
+loop. Only blocks with a predictor above 709 need a second check for
+overflow of the exponential. `ppml_irls_step_means()` computes 256
+exponentials at a time, then updates eta, its largest change and the
+weights. A separate loop uses the original 2 KiB of means for the deviance,
+before the floor applied to the weights. The compensated deviance sum and the weight sum still
+follow row order within the same 32,768-row blocks. With `separation(mu)`, which
 can take rows out of the fit in between, and in the bootstrap replicates,
 `ppml_irls_step_weights()` forms the weights in a pass of its own. Each pass
 keeps the arithmetic and summation order of a separate loop per quantity. After
 changing them, compare `e(b)`, `e(V)`, `e(ll)` and the iteration counts with the
 previous build to 15 digits, not within a tolerance.
 
+For the final refit, `ppml_fixed_effect_part()` saves the loop's predictor
+as it forms the fixed effects. If the refit worsens the deviance the fit
+can still recover the saved predictor. `ppml_means_deviance()` computes
+the final exponentials in the same groups of 256. Each worker sums the
+deviance using the raw means before storing the floored means. Workers
+take blocks as they become free and the fit combines them in block order.
+
 `verbose` shows the plugin's time by step, from the scalars
-`_cppmlhdfe_time_*`.
+`_cppmlhdfe_time_*`. In the million-row, five-effect case of
+`benchmarks/profiles.do` in period order on Apple silicon with 12 threads,
+median update and deviance time across the iterations fell from 13.80 to
+11.55 ms. The final projection and solve, including the refit and final
+deviance, fell from 8.50 to 7.90 ms. Weighted projections took 18.25 ms.
+The working variable converged before both regressors in five iterations,
+so 13 of the 25 conjugate-gradient sweeps could omit its column.
+The eliminated effect has 200 rows per level,
+so the solver can gather weights and sum levels together.
 
 ## Quantile regression: cqreg
 

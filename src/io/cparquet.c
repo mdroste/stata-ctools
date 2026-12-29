@@ -937,8 +937,10 @@ static int store_rows(int j, size_t i0, size_t i1, char *buf)
 
 /* Rows per unit of the parallel store. A unit stores its rows of every
  * column in turn, so the rows' records in Stata's observation-major data
- * stay in cache while each column is written. */
-#define PQ_STORE_ROWS 8192
+ * stay in cache while each column is written. With benchmarks/profiles.do
+ * (import_pq, 200k rows), 1024 vs 8192 rows reduced the store from 3.0 to
+ * 2.6 ms on arm64. At 1M both took about 12 ms. */
+#define PQ_STORE_ROWS 1024
 
 static int load(void)
 {

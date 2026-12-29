@@ -100,9 +100,10 @@ message, as in `rangejoin`).
 
 ## If something fails
 
-By default, an error or Break restores the master data. The copy is kept in
-memory on Stata 16 or later; Stata 14 and 15 use `preserve`. `snapshot` uses
-`preserve` on every version, and `fast` keeps no copy. See
+By default, an error or Break restores the master data. On Stata 16 or later
+the plugin copies the master in memory only if the join adds rows. Otherwise
+it writes only the new variables. Stata 14 and 15 use `preserve`. `snapshot`
+uses `preserve` on every version, and `fast` skips rollback. See
 [When a command fails](../COMPATIBILITY.md#when-a-command-fails).
 
 ## Stored results

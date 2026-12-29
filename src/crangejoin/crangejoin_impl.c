@@ -1,6 +1,7 @@
-/* Inclusive interval join. Sort the using index once; two binary searches per
- * master row. Output size is checked before Stata's dataset is resized.
- * write keeps the master copy prepare loaded until "clear" (or "rollback",
+/* Inclusive interval join. Sort the using index once and search for the
+ * upper bound only when a second match exists. Check the output size
+ * before resizing Stata's dataset.
+ * For expanding joins write keeps the master copy until "clear" (or "rollback",
  * which writes the master observations back) ends the join; a write that
  * fails part way restores them at once unless told norestore. */
 #include <stdlib.h>
@@ -19,7 +20,7 @@
 
 static struct {
     ctools_filtered_data using, master;
-    int *ukeys, *mkeys;
+    int *ukeys;
     size_t *lo, *hi, *offset, *groups;
     double *sorted_key;
     size_t ngroups;
@@ -31,7 +32,7 @@ void crangejoin_cleanup_cache(void)
 {
     ctools_filtered_data_free(&state.using);
     ctools_filtered_data_free(&state.master);
-    free(state.ukeys); free(state.mkeys);
+    free(state.ukeys);
     free(state.lo); free(state.hi); free(state.offset);
     free(state.groups); free(state.sorted_key);
     memset(&state, 0, sizeof(state));
@@ -39,7 +40,7 @@ void crangejoin_cleanup_cache(void)
 
 static int compare_group(size_t m, size_t u)
 {
-    return ctools_compare_rows(&state.master.data, m, state.mkeys,
+    return ctools_compare_rows(&state.master.data, m, state.ukeys,
                               &state.using.data, u, state.ukeys, state.nby);
 }
 
@@ -56,6 +57,16 @@ static size_t bound(double value, int upper, size_t l, size_t r)
 
 static size_t find_group(size_t m)
 {
+    /* Consecutive numeric identifiers need no search. Check the candidate
+     * itself so gaps, fractional keys and rounded differences are safe. */
+    if (state.nby == 1 && state.using.data.vars[0].type == STATA_TYPE_DOUBLE) {
+        const double *u = state.using.data.vars[0].data.dbl;
+        const perm_idx_t *order = state.using.data.sort_order;
+        double x = state.master.data.vars[0].data.dbl[m];
+        double d = x - u[order[0]];
+        if (d >= 0 && d < (double)state.ngroups && u[order[state.groups[(size_t)d]]] == x)
+            return (size_t)d;
+    }
     size_t l = 0, r = state.ngroups;
     while (l < r) {
         size_t mid = l + (r-l)/2;
@@ -66,8 +77,6 @@ static size_t find_group(size_t m)
     return state.ngroups;
 }
 
-/* Write the master observations back over the first rows of the master
- * variables, which lead the plugin varlist. */
 /* Count before resizing Stata or allocating output. Kept separate so the
  * INT_MAX boundary can be tested with small synthetic ranges. */
 static int rangejoin_offsets(const size_t *lo, const size_t *hi, size_t n, size_t *offset)
@@ -98,9 +107,10 @@ static int save_times(const char *const *names, const double *t, int n)
 static int restore_master(void)
 {
     size_t n = state.master.data.nobs;
+    if (state.nout == n) return 0; /* only the new columns were written */
     if ((size_t)SF_nobs() < n || SF_nvars() < state.nm) return 198;
     int rc = 0;
-    const size_t tile = 4096;
+    enum { tile = 4096 };
     #pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) if(n > 10000) reduction(max:rc)
     for (size_t begin = 0; begin < n; begin += tile) {
         size_t end = begin + tile < n ? begin + tile : n;
@@ -181,31 +191,34 @@ ST_retcode crangejoin_main(const char *args)
         args += 8;
         if (state.ready != 1 || ctools_parse_next_int(&args, &state.nm) || state.nm < 1 ||
             SF_nvars() != state.nm + 2 + (int)state.using.data.nvars - state.nby) { rc = 198; goto fail; }
-        state.mkeys = malloc((state.nby+1) * sizeof(*state.mkeys));
-        int *vars = malloc((state.nm+2) * sizeof(*vars));
-        if (!state.mkeys || !vars) { free(vars); rc = 920; goto fail; }
+        /* First read just the grouping keys and bounds. Each row survives
+         * even when unmatched, so only expansion needs a master copy. */
+        if (state.nby > state.nm) { rc = 198; goto fail; }
+        int *vars = malloc((state.nby+2) * sizeof(*vars));
+        if (!vars) { rc = 920; goto fail; }
         for (int k = 0; k < state.nby; k++) {
-            if (ctools_parse_next_int(&args, &state.mkeys[k]) || state.mkeys[k] < 1 || state.mkeys[k] > state.nm) {
+            if (ctools_parse_next_int(&args, &vars[k]) || vars[k] < 1 || vars[k] > state.nm) {
                 free(vars); rc = 198; goto fail;
             }
-            state.mkeys[k]--;
         }
-        for (int k = 0; k < state.nm+2; k++) vars[k] = k+1;
+        vars[state.nby] = state.nm+1;
+        vars[state.nby+1] = state.nm+2;
         double start = ctools_timer_seconds();
-        rc = ctools_data_load(&state.master, vars, state.nm+2, 0, 0, CTOOLS_LOAD_SKIP_IF);
+        const int flags = CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_NO_SORT_ORDER;
+        rc = ctools_data_load(&state.master, vars, state.nby+2, 0, 0, flags);
         free(vars);
         if (rc) { rc = ctools_stata_rc(rc); goto fail; }
         for (int k = 0; k < state.nby; k++)
-            if (state.master.data.vars[state.mkeys[k]].type != state.using.data.vars[k].type) { rc = 106; goto fail; }
-        if (state.master.data.vars[state.nm].type != STATA_TYPE_DOUBLE || state.master.data.vars[state.nm+1].type != STATA_TYPE_DOUBLE) { rc = 109; goto fail; }
+            if (state.master.data.vars[k].type != state.using.data.vars[k].type) { rc = 106; goto fail; }
+        if (state.master.data.vars[state.nby].type != STATA_TYPE_DOUBLE || state.master.data.vars[state.nby+1].type != STATA_TYPE_DOUBLE) { rc = 109; goto fail; }
         size_t n = state.master.data.nobs;
         if (!n) { rc = 2000; goto fail; }
         state.lo = malloc(n * sizeof(*state.lo)); state.hi = malloc(n * sizeof(*state.hi));
         state.offset = malloc((n+1) * sizeof(*state.offset));
         if (!state.lo || !state.hi || !state.offset) { rc = 920; goto fail; }
         double loaded = ctools_timer_seconds();
-        const double *low = state.master.data.vars[state.nm].data.dbl;
-        const double *high = state.master.data.vars[state.nm+1].data.dbl;
+        const double *low = state.master.data.vars[state.nby].data.dbl;
+        const double *high = state.master.data.vars[state.nby+1].data.dbl;
         #pragma omp parallel num_threads(ctools_get_max_threads()) if(n > 10000)
         {
             size_t previous = n, group = state.ngroups;
@@ -213,15 +226,22 @@ ST_retcode crangejoin_main(const char *args)
             for (size_t i = 0; i < n; i++) {
                 if (low[i] > high[i]) { state.lo[i] = state.hi[i] = 0; continue; }
                 if (!state.nby) group = 0;
-                else if (previous == n || ctools_compare_rows(&state.master.data, previous, state.mkeys,
-                                                              &state.master.data, i, state.mkeys, state.nby))
+                else if (previous == n || ctools_compare_rows(&state.master.data, previous, state.ukeys,
+                                                              &state.master.data, i, state.ukeys, state.nby))
                     group = find_group(i);
                 previous = i;
                 if (group == state.ngroups) state.lo[i] = state.hi[i] = 0;
                 else {
                     size_t end = state.groups[group+1];
-                    state.lo[i] = bound(low[i], 0, state.groups[group], end);
-                    state.hi[i] = bound(high[i], 1, state.lo[i], end);
+                    size_t lo = bound(low[i], 0, state.groups[group], end);
+                    size_t hi = lo;
+                    if (lo < end && state.sorted_key[lo] <= high[i]) {
+                        hi++;
+                        if (hi < end && state.sorted_key[hi] <= high[i])
+                            hi = bound(high[i], 1, hi+1, end);
+                    }
+                    state.lo[i] = lo;
+                    state.hi[i] = hi;
                 }
             }
         }
@@ -230,6 +250,17 @@ ST_retcode crangejoin_main(const char *args)
             goto fail;
         }
         state.nout = state.offset[n];
+        if (state.nout != n) {
+            double matched = ctools_timer_seconds();
+            ctools_filtered_data_free(&state.master);
+            vars = malloc(state.nm * sizeof(*vars));
+            if (!vars) { rc = 920; goto fail; }
+            for (int k = 0; k < state.nm; k++) vars[k] = k+1;
+            rc = ctools_data_load(&state.master, vars, state.nm, 0, 0, flags);
+            free(vars);
+            if (rc) { rc = ctools_stata_rc(rc); goto fail; }
+            loaded += ctools_timer_seconds() - matched;
+        }
         char result[32]; snprintf(result, sizeof(result), "%zu", state.nout);
         rc = SF_macro_save("_crangejoin_nout", result);
         if (rc) goto fail;
@@ -251,7 +282,9 @@ ST_retcode crangejoin_main(const char *args)
         int norestore = ctools_parse_bool_option(args + 5, "norestore");
         int nu = (int)state.using.data.nvars - state.nby;
         if (state.ready != 2 || (size_t)SF_nobs() != state.nout || SF_nvars() != state.nm+2+nu) { rc = 198; goto fail; }
-        for (int col = 0; col < state.nm+nu; col++) {
+        const size_t nm = state.master.data.nobs;
+        const int first_col = state.nout == nm ? state.nm : 0;
+        for (int col = first_col; col < state.nm+nu; col++) {
             int ismaster = col < state.nm;
             int dest = ismaster ? col+1 : col+3;
             const stata_variable *v = ismaster ? state.master.data.vars+col : state.using.data.vars+state.nby+col-state.nm;
@@ -261,35 +294,52 @@ ST_retcode crangejoin_main(const char *args)
         /* Tile by output rows, not columns: narrow results and a single
          * master row with millions of matches can both use every worker.
          * Workers own disjoint row ranges, avoiding cross-column false sharing. */
-        const size_t tile = 4096, nm = state.master.data.nobs;
-        /* Each master contributes at least one row. Equal counts leave
-         * every master value at its original position, even for no match. */
-        const int first_col = state.nout == nm ? state.nm : 0;
+        enum { tile = 4096 };
         const size_t nwrite = fault_store ? state.nout / 2 : state.nout;
         #pragma omp parallel for schedule(dynamic, 1) num_threads(ctools_get_max_threads()) if(state.nout > 10000) reduction(max:rc)
         for (size_t begin = 0; begin < nwrite; begin += tile) {
             size_t end = begin + tile < nwrite ? begin + tile : nwrite;
-            size_t l = 0, r = nm;
-            while (l < r) {
-                size_t mid = l + (r-l)/2;
-                if (state.offset[mid+1] <= begin) l = mid+1;
-                else r = mid;
+            /* Resolve each source once per tile, including when a match
+             * list spans tiles. A negative using index denotes no match. */
+            ST_int master_row[tile], using_row[tile];
+            const perm_idx_t *order = state.using.data.sort_order;
+            if (state.nout == nm) {
+                for (size_t j = begin; j < end; j++)
+                    using_row[j-begin] = state.lo[j] < state.hi[j] ? (ST_int)order[state.lo[j]] : -1;
+            }
+            else {
+                size_t l = 0, r = nm;
+                while (l < r) {
+                    size_t mid = l + (r-l)/2;
+                    if (state.offset[mid+1] <= begin) l = mid+1;
+                    else r = mid;
+                }
+                for (size_t i = l; i < nm && state.offset[i] < end; i++) {
+                    size_t first = state.offset[i] > begin ? state.offset[i] : begin;
+                    size_t stop = state.offset[i+1] < end ? state.offset[i+1] : end;
+                    for (size_t j = first; j < stop; j++) {
+                        master_row[j-begin] = (ST_int)i;
+                        using_row[j-begin] = state.lo[i] < state.hi[i]
+                            ? (ST_int)order[state.lo[i]+j-state.offset[i]] : -1;
+                    }
+                }
             }
             for (int col = first_col; col < state.nm+nu; col++) {
                 int ismaster = col < state.nm;
                 int dest = ismaster ? col+1 : col+3;
                 const stata_variable *v = ismaster ? state.master.data.vars+col : state.using.data.vars+state.nby+col-state.nm;
-                for (size_t i = l; i < nm && state.offset[i] < end; i++) {
-                    int matched = state.hi[i] > state.lo[i];
-                    size_t first = state.offset[i] > begin ? state.offset[i] : begin;
-                    size_t stop = state.offset[i+1] < end ? state.offset[i+1] : end;
-                    for (size_t j = first; j < stop; j++) {
-                        size_t source = ismaster ? i : (matched ? state.using.data.sort_order[state.lo[i]+j-state.offset[i]] : 0);
-                        int err;
-                        if (v->type == STATA_TYPE_STRING)
-                            err = SF_sstore(dest, (ST_int)(j+1), (ismaster || matched) ? v->data.str[source] : "");
-                        else
-                            err = SF_vstore(dest, (ST_int)(j+1), (ismaster || matched) ? v->data.dbl[source] : SV_missval);
+                const ST_int *source = ismaster ? master_row : using_row;
+                if (v->type == STATA_TYPE_STRING) {
+                    for (size_t j = begin; j < end; j++) {
+                        ST_int row = source[j-begin];
+                        int err = SF_sstore(dest, (ST_int)(j+1), row < 0 ? "" : v->data.str[row]);
+                        if (err > rc) rc = err;
+                    }
+                }
+                else {
+                    for (size_t j = begin; j < end; j++) {
+                        ST_int row = source[j-begin];
+                        int err = SF_vstore(dest, (ST_int)(j+1), row < 0 ? SV_missval : v->data.dbl[row]);
                         if (err > rc) rc = err;
                     }
                 }

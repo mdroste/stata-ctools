@@ -99,4 +99,19 @@ typedef struct
 int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out,
                               ST_int *num_levels, HDFE_RemapOrder *order);
 
+/* The same ordered remap for up to HDFE_REMAP_BATCH columns at once.
+ * Each column supplies values and output buffers, as above. The result
+ * for each is in status, including when its codes need the full remap. */
+typedef struct
+{
+    const double *values;
+    ST_int *levels;
+    ST_int *num_levels;
+    HDFE_RemapOrder *order;
+    int status;
+} HDFE_RemapColumn;
+
+#define HDFE_REMAP_BATCH 10
+void hdfe_remap_columns_ordered(HDFE_RemapColumn *cols, ST_int G, ST_int N);
+
 #endif /* CTOOLS_HDFE_REMAP_H */

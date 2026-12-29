@@ -158,6 +158,15 @@ static int rle_decode(const uint8_t *p, size_t n, int width, uint32_t *out, size
     return 0;
 }
 
+/* An optional column without missing values typically has one RLE run
+ * of ones. Match rle_decode's rule for a run covering the remaining rows. */
+static int all_present(const uint8_t *p, size_t n, size_t count)
+{
+    const uint8_t *end = p + n;
+    uint64_t h;
+    return count && !uleb(&p, end, &h) && !(h & 1) && (h >> 1) >= count && p < end && *p == 1;
+}
+
 /* DELTA_BINARY_PACKED; *used receives the bytes consumed. bits is 32 or 64:
  * arithmetic wraps at that width, as the encoding requires. */
 static int delta_decode(const uint8_t *p, size_t n, int bits, int64_t *out, size_t count,
@@ -1135,7 +1144,7 @@ static void kept_rows(int64_t p0, size_t nv, int64_t first, int64_t last, size_t
 
 /* Stores the kept rows of a numeric page (as emit() does row by row). defs
  * is NULL for a required column. */
-static void page_numbers(pq_values *out, const pq_field *fd, const pq_vals *v,
+static void page_numbers(pq_values *out, const pq_field *fd, const uint8_t *src,
                          const uint32_t *defs, size_t nv, int64_t p0, int64_t first, int64_t last)
 {
     size_t lo, hi, k = 0;
@@ -1148,7 +1157,6 @@ static void page_numbers(pq_values *out, const pq_field *fd, const pq_vals *v,
     else
         k = lo;
     const size_t base = (size_t)(p0 - first); /* idx = base + i */
-    const uint8_t *src = v->fixed;
     uint8_t *nulls = out->nulls;
     int any_null = out->any_null;
     pq_arrow a = fd->arrow;
@@ -1578,22 +1586,27 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
             rc = fail(c, "uncompressed page sizes are inconsistent");
             break;
         }
-        /* A dictionary page keeps its own buffer: string values point into it */
-        if (!(h.type == 2 ? scratch_reserve((void **)&b->dictpage, &b->dictpage_cap, usize + 1)
-                          : scratch_reserve((void **)&b->page, &b->page_cap, usize + 1)))
+        /* The entire chunk stays alive through this row group. Uncompressed
+         * pages (including dictionaries) can borrow its bytes directly. */
+        const uint8_t *page = body;
+        if (codec != PQ_UNCOMPRESSED)
         {
-            rc = 909;
-            break;
-        }
-        uint8_t *page = h.type == 2 ? b->dictpage : b->page;
-        memcpy(page, body, lev);
-        /* An uncompressed v2 page is the UNCOMPRESSED codec's copy */
-        const char *msg = pq_decompress_with(codec, body + lev, (size_t)h.csize - lev, page + lev,
-                                             usize - lev, &b->zstd);
-        if (msg)
-        {
-            rc = fail(c, msg);
-            break;
+            if (!(h.type == 2 ? scratch_reserve((void **)&b->dictpage, &b->dictpage_cap, usize + 1)
+                              : scratch_reserve((void **)&b->page, &b->page_cap, usize + 1)))
+            {
+                rc = 909;
+                break;
+            }
+            uint8_t *dst = h.type == 2 ? b->dictpage : b->page;
+            memcpy(dst, body, lev);
+            const char *msg = pq_decompress_with(codec, body + lev, (size_t)h.csize - lev,
+                                                 dst + lev, usize - lev, &b->zstd);
+            if (msg)
+            {
+                rc = fail(c, msg);
+                break;
+            }
+            page = dst;
         }
         if (h.type == 2)
         {
@@ -1631,60 +1644,58 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
         /* Definition levels (flat columns: 0 null, 1 present) */
         const uint8_t *vp = page;
         size_t vn = usize;
-        if (!scratch_reserve((void **)&b->defs, &b->defs_cap, (nv + 1) * sizeof(uint32_t)))
-        {
-            rc = 909;
-            break;
-        }
-        uint32_t *defs = b->defs;
         size_t present = nv;
+        const uint32_t *page_defs = NULL;
+        if (h.type == 3)
+        {
+            vp += lev;
+            vn -= lev;
+        }
         if (fd->max_def)
         {
-            int bad = 0;
+            const int packed = h.type != 3 && h.def_enc == PQ_BIT_PACKED;
+            const uint8_t *levels = page;
+            size_t dl;
             if (h.type == 3)
             {
-                bad = rle_decode(page + h.rep_len, (size_t)h.def_len, 1, defs, nv);
-                vp = page + lev;
-                vn = usize - lev;
-            }
-            else if (h.def_enc == PQ_BIT_PACKED)
-            {
-                /* The format specifies most significant bit first; Arrow,
-                   and so import parquet, reads least significant first. */
-                size_t bytes = (nv + 7) / 8;
-                if (bytes > usize)
-                    bad = 1;
-                else
-                    for (size_t i = 0; i < nv; i++)
-                        defs[i] = (page[i >> 3] >> (i & 7)) & 1;
-                vp = page + bytes;
-                vn = usize - bytes;
+                levels += h.rep_len;
+                dl = (size_t)h.def_len;
             }
             else
             {
-                if (usize < 4 || le32(page) > usize - 4)
-                    bad = 1;
+                if (packed)
+                    dl = (nv + 7) / 8;
                 else
                 {
-                    uint32_t dl = le32(page);
-                    bad = rle_decode(page + 4, dl, 1, defs, nv);
-                    vp = page + 4 + dl;
-                    vn = usize - 4 - dl;
+                    if (usize < 4)
+                        return fail(c, "definition levels are corrupt");
+                    dl = le32(page);
+                    levels += 4;
+                    vn -= 4;
                 }
+                if (dl > vn)
+                    return fail(c, "definition levels are corrupt");
+                vp = levels + dl;
+                vn -= dl;
             }
-            if (bad)
+            if (packed || !all_present(levels, dl, nv))
             {
-                rc = fail(c, "definition levels are corrupt");
-                break;
+                if (!scratch_reserve((void **)&b->defs, &b->defs_cap, (nv + 1) * sizeof(uint32_t)))
+                    return 909;
+                if (packed)
+                {
+                    /* Arrow reads the least significant bit first. */
+                    for (size_t i = 0; i < nv; i++)
+                        b->defs[i] = (levels[i >> 3] >> (i & 7)) & 1;
+                }
+                else if (rle_decode(levels, dl, 1, b->defs, nv))
+                    return fail(c, "definition levels are corrupt");
+                present = 0;
+                for (size_t i = 0; i < nv; i++)
+                    present += b->defs[i];
+                if (present < nv)
+                    page_defs = b->defs;
             }
-            present = 0;
-            for (size_t i = 0; i < nv; i++)
-                present += defs[i];
-        }
-        else if (h.type == 3)
-        {
-            vp = page + lev;
-            vn = usize - lev;
         }
         /* Rows of this page that are needed at all */
         int64_t p0 = c->row + done, p1 = p0 + (int64_t)nv - 1;
@@ -1721,7 +1732,7 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
             }
             if (!e)
                 e = page_texts_direct(c->out, vp, vp + vn, codes, b->dict.strs,
-                                      fd->max_def ? defs : NULL, nv, p0, c->first, c->last);
+                                      page_defs, nv, p0, c->first, c->last);
             if (e)
             {
                 rc = e == 909 ? 909 : fail(c, "page values are corrupt");
@@ -1732,7 +1743,13 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
                 break;
             continue;
         }
-        int d = decode_values(vp, vn, h.encoding, fd, have_dict ? &b->dict : NULL, &b->vals, present);
+        /* Plain numeric values are already the exact fixed-width input
+         * page_numbers consumes. Validate the payload before borrowing it. */
+        const int numeric = fast_numbers(fd);
+        const int direct = numeric && h.encoding == PQ_PLAIN;
+        int d = direct ? present > vn / (size_t)fixed_width(fd->physical, 0)
+                       : decode_values(vp, vn, h.encoding, fd, have_dict ? &b->dict : NULL,
+                                       &b->vals, present);
         if (d)
         {
             rc = d == 909 ? 909
@@ -1741,11 +1758,10 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
             break;
         }
         /* The common types a page at a time; the rest row by row */
-        const uint32_t *page_defs = fd->max_def ? defs : NULL;
         int whole = 0;
-        if (fast_numbers(fd) && b->vals.fixed && b->vals.width == fixed_width(fd->physical, 0))
+        if (direct || (numeric && b->vals.fixed && b->vals.width == fixed_width(fd->physical, 0)))
         {
-            page_numbers(c->out, fd, &b->vals, page_defs, nv, p0, c->first, c->last);
+            page_numbers(c->out, fd, direct ? vp : b->vals.fixed, page_defs, nv, p0, c->first, c->last);
             whole = 1;
         }
         else if (fast_texts(fd) && b->vals.strs)
@@ -1760,7 +1776,7 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
         {
             int64_t r = p0 + (int64_t)i;
             size_t idx = (r >= c->first && r <= c->last) ? (size_t)(r - c->first) : SIZE_MAX;
-            if (fd->max_def && !defs[i])
+            if (page_defs && !page_defs[i])
             {
                 if (idx != SIZE_MAX && c->out->off)
                     c->out->off[idx + 1] = c->out->nbytes;

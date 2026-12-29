@@ -242,10 +242,31 @@ void ppml_irls_step_eta(const ST_double *X_part, ST_int N, ST_int K, const ST_do
     const ST_int nblocks = N / PPML_STEP_BLOCK + (N % PPML_STEP_BLOCK != 0);
     int bad = 0, over = 0;
     ST_int b;
-    #pragma omp parallel for schedule(static) reduction(| : bad, over) if (N > 100000)
+    #pragma omp parallel for schedule(dynamic, 1) reduction(| : bad, over) if (N > 100000)
     for (b = 0; b < nblocks; b++) {
         const ST_int lo = b * PPML_STEP_BLOCK;
         const ST_int hi = N - lo > PPML_STEP_BLOCK ? lo + PPML_STEP_BLOCK : N;
+        if (K == 2 && !offset) {
+            const ST_double b0 = beta[0], b1 = beta[1];
+            int large = 0;
+            for (ST_int i = lo; i < hi; i++) {
+                ST_double xb = 0.0 + X_part[i] * b0;
+                xb += X_part[(size_t)N + i] * b1;
+                const ST_double v = xb + (z[i] - z_part[i]);
+                eta_new[i] = v;
+                bad |= !isfinite(v);
+                large |= v > 709.0;
+            }
+            /* Keep the ordinary loop vectorizable. Only a block near
+             * overflow needs to check the actual exponentials. */
+            if (large) {
+                for (ST_int i = lo; i < hi; i++) {
+                    const ST_double v = eta_new[i];
+                    if (isfinite(v) && v > 709.0 && !isfinite(exp(v))) over |= 1;
+                }
+            }
+            continue;
+        }
         /* X~ b, each row accumulated over the regressors in order */
         for (ST_int i = lo; i < hi; i++) eta_new[i] = 0.0;
         for (ST_int k = 0; k < K; k++) {
@@ -268,8 +289,8 @@ void ppml_irls_step_eta(const ST_double *X_part, ST_int N, ST_int K, const ST_do
     *mu_overflow |= over;
 }
 
-/* The row loop of ppml_irls_step_means is a function of its own that starts
- * on a 4 KB page boundary. Measured on a Ryzen 9 9950X: where
+/* The row loop of ppml_irls_step_means is a separate function so we can
+ * align it to a 4 KB page boundary. Measured on a Ryzen 9 9950X: where
  * this loop sits within its page decides whether a hardware thread running
  * it slows the other hardware thread of its core. At one position in eight
  * of the loop as it was (inlined in the parallel region, with a call of fmax
@@ -284,6 +305,10 @@ void ppml_irls_step_eta(const ST_double *X_part, ST_int N, ST_int K, const ST_do
  * places that cost 5 to 9%, and aligning them showed no gain in a plugin. */
 #if defined(__GNUC__) && !defined(__clang__)
 #define PPML_ONE_PAGE __attribute__((noinline, noclone, aligned(4096)))
+#elif defined(__clang__) && defined(__APPLE__) && defined(__aarch64__)
+/* With full LTO on Apple silicon, page alignment here also adds padding
+ * between unrelated functions in __text. Keep the loop out of line. */
+#define PPML_ONE_PAGE __attribute__((noinline))
 #elif defined(__clang__)
 #define PPML_ONE_PAGE __attribute__((noinline, aligned(4096)))
 #else
@@ -294,16 +319,18 @@ void ppml_irls_step_eta(const ST_double *X_part, ST_int N, ST_int K, const ST_do
 #define PPML_ROWS_OVERFLOW 2
 #define PPML_ROWS_FLOORED 4
 
+/* Keep the raw means in cache for the deviance before flooring them. */
+#define PPML_MEAN_TILE 256
+
 /* Rows lo..hi-1 of ppml_irls_step_means: returns their deviance sum (before
  * the factor 2), the largest change of eta in *change and PPML_ROWS_* bits
  * in *flags. With next_w, also the rows' next weights, their sum in
  * sums[0] and the extremes of the positive ones in sums[1] and sums[2]. */
-PPML_ONE_PAGE
-static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new,
-                                    const ST_double *offset, const ST_double *w_user,
-                                    ST_int lo, ST_int hi, ST_double *eta, ST_double *mu,
-                                    ST_double *change, int *flags, ST_double *next_w,
-                                    ST_double scale, ST_double *sums)
+static CTOOLS_INLINE dd_real ppml_means_rows(const ST_double *y, const ST_double *eta_new,
+                                             const ST_double *offset, const ST_double *w_user,
+                                             ST_int lo, ST_int hi, ST_double *eta, ST_double *mu,
+                                             ST_double *change, int *flags, ST_double *next_w,
+                                             ST_double scale, ST_double *sums)
 {
     dd_real dev = {0.0, 0.0};
     ST_double max_change = 0.0;
@@ -311,42 +338,63 @@ static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new
     int bad = 0, over = 0, floored = 0;
     ppml_log_memo memo;
     memset(memo.key, 0, sizeof(memo.key));
-    for (ST_int i = lo; i < hi; i++) {
-        const ST_double z_hat = eta_new[i];
-        const ST_double off = (offset != NULL) ? offset[i] : 0.0;
-        if (!isfinite(z_hat)) { bad = 1; continue; }
-        const ST_double yi = y[i];
-        /* Zero outcomes with negligible means may have no finite FE
-         * coefficient after a tolerance-limited separation check. They
-         * must not prevent convergence of the identified parameters.
-         * Compares instead of a call of fmax and of branches on the
-         * outcome: the largest change is the same number (a NaN difference
-         * is skipped as fmax skips it, and no change is below +0). */
-        const ST_double moved = ((yi > 0) | (mu[i] > 1e-12)) ? fabs(z_hat - eta[i]) : 0.0;
-        if (moved > max_change) max_change = moved;
-        eta[i] = z_hat;
-        const ST_double eta_total = z_hat + off;
-        ST_double m = exp(eta_total);
-        /* the deviance takes the mean before the floor */
-        const ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
-        dev = dd_add_d(dev, w * (yi <= 0.0 ? m
-                                           : ppml_unit_deviance_pos(yi, m, eta_total, &memo)));
-        /* As ppmlhdfe: floor mu for the weights only, never cap it (a
-           capped mean no longer agrees with eta and can stall the
-           deviance at a wrong point); an overflowing mean stops the fit */
-        over |= !isfinite(m);
-        if (m < PPML_MU_FLOOR) m = PPML_MU_FLOOR;
-        mu[i] = m;
-        floored |= (yi > 0) & (m <= PPML_MU_FLOOR);
-        if (next_w) {
-            /* as ppml_irls_step_weights() */
-            ST_double nw = m * (w / scale);
-            if (nw < DBL_MIN) nw = DBL_MIN;
-            next_w[i] = nw;
-            sum_w += nw;
-            low = nw > 0.0 && nw < low ? nw : low;
-            high = nw > high ? nw : high;
+    /* Keep the exponential and weight calculations independent of the
+     * branches and compensated sum in the deviance. A tile of means is
+     * 2 KiB. Preserve the original block boundaries and both sum orders. */
+    ST_double unfloored[PPML_MEAN_TILE];
+    for (ST_int base = lo; base < hi;) {
+        const ST_int end = hi - base < PPML_MEAN_TILE ? hi : base + PPML_MEAN_TILE;
+        int invalid = 0;
+        for (ST_int i = base; i < end; i++) {
+            const ST_double z = eta_new[i];
+            if (!isfinite(z)) { invalid = 1; continue; }
+            unfloored[i - base] = exp(z + (offset ? offset[i] : 0.0));
         }
+        bad |= invalid;
+        for (ST_int i = base; i < end; i++) {
+            const ST_double z_hat = eta_new[i];
+            if (invalid && !isfinite(z_hat)) continue;
+            const ST_double yi = y[i];
+            /* Zero outcomes with negligible means may have no finite FE
+             * coefficient after a tolerance-limited separation check. They
+             * must not prevent convergence of the identified parameters.
+             * Compares instead of a call of fmax and of branches on the
+             * outcome: the largest change is the same number (a NaN difference
+             * is skipped as fmax skips it, and no change is below +0). */
+            const ST_double moved = ((yi > 0) | (mu[i] > 1e-12)) ? fabs(z_hat - eta[i]) : 0.0;
+            if (moved > max_change) max_change = moved;
+            eta[i] = z_hat;
+            ST_double m = unfloored[i - base];
+            /* the deviance takes the mean before the floor */
+            const ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
+            /* As ppmlhdfe: floor mu for the weights only, never cap it (a
+               capped mean no longer agrees with eta and can stall the
+               deviance at a wrong point); an overflowing mean stops the fit */
+            over |= !isfinite(m);
+            if (m < PPML_MU_FLOOR) m = PPML_MU_FLOOR;
+            mu[i] = m;
+            floored |= (yi > 0) & (m <= PPML_MU_FLOOR);
+            if (next_w) {
+                /* as ppml_irls_step_weights() */
+                ST_double nw = m * (w / scale);
+                if (nw < DBL_MIN) nw = DBL_MIN;
+                next_w[i] = nw;
+                sum_w += nw;
+                low = nw > 0.0 && nw < low ? nw : low;
+                high = nw > high ? nw : high;
+            }
+        }
+        for (ST_int i = base; i < end; i++) {
+            const ST_double z_hat = eta_new[i];
+            if (invalid && !isfinite(z_hat)) continue;
+            const ST_double m = unfloored[i - base];
+            const ST_double yi = y[i];
+            const ST_double w = w_user ? w_user[i] : 1.0;
+            const ST_double eta_total = z_hat + (offset ? offset[i] : 0.0);
+            dev = dd_add_d(dev, w * (yi <= 0.0 ? m
+                                               : ppml_unit_deviance_pos(yi, m, eta_total, &memo)));
+        }
+        base = end;
     }
     sums[0] = sum_w;
     sums[1] = low;
@@ -355,6 +403,21 @@ static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new
     *flags = (bad ? PPML_ROWS_NOT_FINITE : 0) | (over ? PPML_ROWS_OVERFLOW : 0) |
              (floored ? PPML_ROWS_FLOORED : 0);
     return dev;
+}
+
+PPML_ONE_PAGE
+static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new,
+                                    const ST_double *offset, const ST_double *w_user,
+                                    ST_int lo, ST_int hi, ST_double *eta, ST_double *mu,
+                                    ST_double *change, int *flags, ST_double *next_w,
+                                    ST_double scale, ST_double *sums)
+{
+    /* Let the compiler remove the weight and offset branches in a plain fit. */
+    if (!offset && !w_user && next_w)
+        return ppml_means_rows(y, eta_new, NULL, NULL, lo, hi, eta, mu,
+                               change, flags, next_w, scale, sums);
+    return ppml_means_rows(y, eta_new, offset, w_user, lo, hi, eta, mu,
+                           change, flags, next_w, scale, sums);
 }
 
 ST_retcode ppml_irls_step_means(const ST_double *y, const ST_double *eta_new,
@@ -378,7 +441,7 @@ ST_retcode ppml_irls_step_means(const ST_double *y, const ST_double *eta_new,
     ST_int b;
     ST_double *next_w = next ? next->w : NULL;
     const ST_double scale = next ? next->user_weight_scale : 1.0;
-    #pragma omp parallel for schedule(static) reduction(max : max_change, heaviest)                \
+    #pragma omp parallel for schedule(dynamic, 1) reduction(max : max_change, heaviest)            \
         reduction(min : lightest) reduction(| : flags) if (N > 100000)
     for (b = 0; b < nblocks; b++) {
         const ST_int lo = b * PPML_SUM_BLOCK;
@@ -471,12 +534,20 @@ static dd_real ppml_means_deviance_block(const ST_double *y, const ST_double *et
                                          ST_int lo, ST_int hi, ST_double *mu)
 {
     dd_real dev = {0.0, 0.0};
-    for (ST_int i = lo; i < hi; i++) {
-        ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
-        ST_double eta_total = eta[i] + (offset != NULL ? offset[i] : 0.0);
-        const ST_double m = exp(eta_total);
-        dev = dd_add_d(dev, w * ppml_unit_deviance_mu(y[i], m, eta_total));
-        mu[i] = m < PPML_MU_FLOOR ? PPML_MU_FLOOR : m;
+    ppml_log_memo memo;
+    memset(memo.key, 0, sizeof(memo.key));
+    for (ST_int base = lo; base < hi;) {
+        const ST_int end = hi - base < PPML_MEAN_TILE ? hi : base + PPML_MEAN_TILE;
+        for (ST_int i = base; i < end; i++)
+            mu[i] = exp(eta[i] + (offset ? offset[i] : 0.0));
+        for (ST_int i = base; i < end; i++) {
+            const ST_double m = mu[i], yi = y[i];
+            const ST_double w = w_user ? w_user[i] : 1.0;
+            const ST_double z = eta[i] + (offset ? offset[i] : 0.0);
+            dev = dd_add_d(dev, w * (yi <= 0.0 ? m : ppml_unit_deviance_pos(yi, m, z, &memo)));
+            mu[i] = m < PPML_MU_FLOOR ? PPML_MU_FLOOR : m;
+        }
+        base = end;
     }
     return dev;
 }
@@ -494,7 +565,7 @@ ST_double ppml_means_deviance(const ST_double *y, const ST_double *eta, const ST
         }
         return 2.0 * (dev.hi + dev.lo);
     }
-    #pragma omp parallel for schedule(static)
+    #pragma omp parallel for schedule(dynamic, 1)
     for (ST_int b = 0; b < nblocks; b++) {
         ST_int lo = b * PPML_SUM_BLOCK, hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
         part[b] = ppml_means_deviance_block(y, eta, offset, w_user, lo, hi, mu);
@@ -509,15 +580,26 @@ ST_double ppml_means_deviance(const ST_double *y, const ST_double *eta, const ST
 #define PPML_PART_BLOCK 4096
 
 void ppml_fixed_effect_part(const ST_double *X, ST_int N, ST_int K, const ST_double *beta,
-                            const ST_double *eta, ST_double *fe)
+                            const ST_double *eta, ST_double *fe, ST_double *save)
 {
     const ST_int nblocks = N / PPML_PART_BLOCK + (N % PPML_PART_BLOCK != 0);
     ST_int b;
-    #pragma omp parallel for schedule(static) if (N > 100000)
+    #pragma omp parallel for schedule(dynamic, 1) if (N > 100000)
     for (b = 0; b < nblocks; b++) {
         const ST_int lo = b * PPML_PART_BLOCK;
         const ST_int hi = N - lo > PPML_PART_BLOCK ? lo + PPML_PART_BLOCK : N;
         const ST_int n = hi - lo;
+        if (K == 2) {
+            const ST_double b0 = beta[0], b1 = beta[1];
+            for (ST_int i = lo; i < hi; i++) {
+                ST_double xb = 0.0 + X[i] * b0;
+                xb += X[(size_t)N + i] * b1;
+                fe[i] = eta[i] - xb;
+                if (save) save[i] = eta[i];
+            }
+            continue;
+        }
+        if (save) memcpy(save + lo, eta + lo, (size_t)n * sizeof(*eta));
         /* X b of the block, which stays in the cache: nothing else reads it */
         ST_double xb[PPML_PART_BLOCK];
         for (ST_int i = 0; i < n; i++) xb[i] = 0.0;

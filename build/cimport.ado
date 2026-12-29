@@ -657,7 +657,16 @@ program define _cimport_dispatch, rclass
         capture erase `"`__cimport_blobpath'"'
         mata: _cimport_addvars(st_local("case"), 2)
     }
-    else if `nobs' & !`__cimport_loaded' quietly set obs `nobs'
+    else if `nobs' & !`__cimport_loaded' {
+        * The fixed-width store writes every cell, including missing fields
+        * in ragged rows. Skip initializing them only when an interrupted
+        * load restores the old data. strL transfers can leave empty cells.
+        local __added 1
+        if "`longcolumns'`fast'" == "" {
+            mata: st_local("__added", strofreal(_st_addobs(`nobs', 1))); st_updata(1)
+        }
+        if "`__added'" != "0" quietly set obs `nobs'
+    }
 
     * =========================================================================
     * PHASE 3: Load data into variables
@@ -707,8 +716,7 @@ program define _cimport_dispatch, rclass
     }
 
     * Native shows a numeric column in the format of the type it infers from
-    * a sample of lines (see _cimport_sample_formats), whatever the final
-    * storage.
+    * a sample of lines (see _cimport_sample_formats).
     if `nobs' mata: _cimport_sample_formats(`hasheader', "`opt_asdouble'" != "")
 
     * Like native, explicit names rename imported variables 1..k as typed
@@ -1227,44 +1235,76 @@ void _cimport_addvars(string scalar lettercase, real scalar mode)
    from the second line, group b when b is a power of two from 2, and a last
    group that is not full. Integers there display as %8.0g, or %12.0g in long
    range; a non-integer as float (%9.0g), or double (%10.0g) with asdouble or
-   an integer beyond long range in the sample. The sample is read 256 numeric
-   variables at a time. */
+   an integer beyond long range in the sample. Read up to 256 unresolved
+   columns at a time. Avoiding the full matrix of integer indicators and
+   skipping settled formats cut post-load work from 3.4 to 0.4 ms on the
+   million-row benchmarks/profiles.do panel (arm64). */
 void _cimport_sample_formats(real scalar hasheader, real scalar asdouble)
 {
-    real scalar j, n, b, last, first, stop
+    real scalar j, n, b, last, first, stop, value
     real colvector obs
-    real rowvector numvars, idx, count, nonint, nint, lo, hi
-    real matrix x, isint
+    real rowvector numvars, idx, nonint, bounds, forced
+    real matrix x, limits
+    real colvector column
+    string scalar storage, token
     n = st_nobs()
     if (n < 1) return
+    numvars = J(1, 0, .)
+    for (j = 1; j <= st_nvar(); j++) {
+        /* Byte and int already have %8.0g for every possible sample.
+           A fraction on the first row settles a float or asdouble format
+           immediately. Large integers in longer files require double
+           storage, so they cannot widen a float's format. */
+        storage = st_vartype(j)
+        if (storage == "float" | (storage == "double" & asdouble)) {
+            value = st_data(1, j)
+            if (n > 513 & value < . & value != floor(value)) continue
+        }
+        if (storage == "float" | storage == "double" | storage == "long") numvars = numvars, j
+    }
+    if (!cols(numvars)) return
     obs = 1::min((n, 513 - hasheader))
     for (b = 2; 512 * b + 2 - hasheader <= n; b = 2 * b) {
         obs = obs \ ((512 * b + 2 - hasheader)::min((n, 512 * b + 513 - hasheader)))
     }
     last = n - 2 + hasheader
     if (last >= 512 & mod(last + 1, 512)) obs = obs \ ((512 * floor(last / 512) + 2 - hasheader)::n)
-    obs = uniqrows(obs)
-    numvars = J(1, 0, .)
-    for (j = 1; j <= st_nvar(); j++) {
-        if (st_isnumvar(j)) numvars = numvars, j
+    /* The last partial group can repeat a group above. Repeating a row
+       changes neither extrema nor whether the sample has a fraction. */
+    /* When an inferred string looked numeric throughout the sample,
+       native restarts with storage-based formats for all columns. */
+    if (n > 513) {
+        forced = strtoreal(tokens(st_local("stringcols")))
+        for (j = 1; j <= st_nvar(); j++) {
+            if (st_isnumvar(j) | anyof(forced, j)) continue
+            for (b = 1; b <= rows(obs); b++) {
+                token = st_sdata(obs[b], j)
+                if (token != "" & strtoreal(token) >= .) break
+            }
+            if (b > rows(obs)) return
+        }
     }
     for (first = 1; first <= cols(numvars); first = stop + 1) {
         stop = min((first + 255, cols(numvars)))
         idx = numvars[|first \ stop|]
         x = st_data(obs, idx)
-        count = colsum(x :< .)
-        isint = (x :< .) :& (x :== floor(x))
-        nint = colsum(isint)
-        nonint = count - nint
-        x = editmissing(x, 0)
-        lo = colmin(isint :* x + (!isint) :* maxdouble())
-        hi = colmax(isint :* x - (!isint) :* maxdouble())
+        limits = colminmax(x)
+        nonint = colsum((x :< .) :& (x :!= floor(x)))
         for (j = 1; j <= cols(idx); j++) {
-            if (!count[j]) continue
-            if (!nint[j]) lo[j] = hi[j] = 0
-            if (nonint[j]) st_varformat(idx[j], asdouble | lo[j] < -2147483647 | hi[j] > 2147483620 ? "%10.0g" : "%9.0g")
-            else if (lo[j] >= -32767 & hi[j] <= 32740) st_varformat(idx[j], "%8.0g")
-            else if (lo[j] >= -2147483647 & hi[j] <= 2147483620) st_varformat(idx[j], "%12.0g")
+            if (limits[1,j] >= .) continue
+            if (nonint[j]) {
+                /* Only an out-of-range integer widens the format. */
+                if (asdouble) st_varformat(idx[j], "%10.0g")
+                else if (limits[1,j] >= -2147483647 & limits[2,j] <= 2147483620)
+                    st_varformat(idx[j], "%9.0g")
+                else {
+                    column = x[.,j]
+                    bounds = minmax(select(column, (column :< .) :& (column :== floor(column))))
+                    st_varformat(idx[j], bounds[1] < -2147483647 | (bounds[2] > 2147483620 & bounds[2] < .) ? "%10.0g" : "%9.0g")
+                }
+            }
+            else if (limits[1,j] >= -32767 & limits[2,j] <= 32740) st_varformat(idx[j], "%8.0g")
+            else if (limits[1,j] >= -2147483647 & limits[2,j] <= 2147483620) st_varformat(idx[j], "%12.0g")
             else st_varformat(idx[j], "%10.0g")
         }
     }
@@ -2711,20 +2751,21 @@ void _cpq_prepare(string scalar list, string scalar rowrange)
    column is named that way. */
 string rowvector _cpq_varnames(string rowvector names)
 {
-    real scalar i, j
+    real scalar i
     string rowvector out
     out = J(1, cols(names), "")
     for (i = 1; i <= cols(names); i++) {
+        if (strlen(names[i]) <= 32 & regexm(names[i], "^[a-zA-Z_]") &
+            !regexm(names[i], "[^a-zA-Z0-9_]")) {
+            out[i] = names[i]
+            continue
+        }
         out[i] = ustrregexra(names[i], "[^\p{L}\p{Nd}_]", "")
         out[i] = ustrregexrf(out[i], "^\p{Nd}+", "")
         out[i] = usubstr(out[i], 1, 32)
         if (out[i] == "") out[i] = "v" + strofreal(i - 1)
     }
-    for (i = 1; i <= cols(out); i++) {
-        for (j = i + 1; j <= cols(out); j++) {
-            if (out[i] == out[j]) return("v" :+ strofreal(0..cols(out) - 1))
-        }
-    }
+    if (rows(uniqrows(out')) != cols(out)) return("v" :+ strofreal(0..cols(out) - 1))
     return(out)
 }
 
@@ -2955,7 +2996,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

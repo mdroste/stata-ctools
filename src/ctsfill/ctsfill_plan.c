@@ -22,7 +22,7 @@
     runs tsfill itself, whose expand of fractional counts and float roundings
     are not worth reproducing.
 
-    Work is split by panel: one parallel pass over the positions finds the
+    Work is split at panel and worker boundaries: one parallel pass finds the
     panels, checks for repeated and missing times and takes min and max; a
     second counts each panel's added rows; a prefix sum places every panel in
     the output; a third writes the layout.
@@ -42,6 +42,7 @@ typedef struct
 {
     const double *panel, *time;
     const perm_idx_t *order;
+    size_t n;
     double delta, tmin, tmax;
     int full, ttype;
 } ctsf_ctx;
@@ -107,8 +108,8 @@ static double ctsf_step(double base, double delta, size_t k)
     return base + product;
 }
 
-/* One panel, positions [b, e). Without src it only counts the added rows;
- * with src it writes output rows from out0 and added rows from fill0. Sets
+/* Part of one panel, positions [b, e). Without ft only count added rows.
+ * Otherwise write added rows from fill0 and, if requested, the layout from out0. Sets
  * CTSF_BAD or CTSF_HUGE in *flag and returns 0 when the panel cannot take
  * the fast route. */
 static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, double *ft,
@@ -118,6 +119,8 @@ static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, d
     size_t fills = 0, o = out0, f = fill0;
     double last = -INFINITY;
     const double pv = c->panel ? c->panel[ctsf_row(c, b)] : 0;
+    const int first = !b || (c->panel && c->panel[ctsf_row(c, b - 1)] != pv);
+    const int more = e < c->n && (!c->panel || c->panel[ctsf_row(c, e)] == pv);
 #define CTSF_EMIT_ORIG(row, t)                                                                     \
     do                                                                                             \
     {                                                                                              \
@@ -127,7 +130,7 @@ static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, d
                 goto bad;                                                                          \
             last = (t);                                                                            \
         }                                                                                          \
-        src[o++] = (uint32_t)(row);                                                                \
+        if (src) src[o++] = (uint32_t)(row);                                                       \
     } while (0)
 #define CTSF_EMIT_FILL(v)                                                                          \
     do                                                                                             \
@@ -138,7 +141,7 @@ static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, d
         ft[f] = (v);                                                                               \
         if (fp)                                                                                    \
             fp[f] = pv;                                                                            \
-        src[o++] = CTSF_FILL_BIT | (uint32_t)f;                                                    \
+        if (src) src[o++] = CTSF_FILL_BIT | (uint32_t)f;                                           \
         f++;                                                                                       \
     } while (0)
 
@@ -147,14 +150,14 @@ static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, d
         const size_t r = ctsf_row(c, s);
         const double t = c->time[r];
         double td, base = t;
-        if (s + 1 < e)
+        if (s + 1 < e || more)
         {
             const double tn = c->time[ctsf_row(c, s + 1)];
             td = (t < mv && tn < mv) ? tn - t : mv;
         }
         else
             td = c->full ? (c->tmax - t) + c->delta : 0.0;
-        const int lead = c->full && s == b;
+        const int lead = c->full && first && s == b;
         if (lead)
         {
             /* tsfill's timedif + timevar - r(min): Stata evaluates a + b - c
@@ -200,7 +203,7 @@ static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, d
                 matched += ctsf_step(base, c->delta, j) == t;
             if (matched != 1)
                 goto bad;
-            if (!src)
+            if (!ft)
                 continue;
             CTSF_EMIT_FILL(base);
             for (size_t j = 1; j <= k; j++)
@@ -212,7 +215,7 @@ static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, d
                     CTSF_EMIT_FILL(v);
             }
         }
-        else if (!src)
+        else if (!ft)
             continue;
         else
         {
@@ -226,6 +229,10 @@ static size_t ctsf_group(const ctsf_ctx *c, size_t b, size_t e, uint32_t *src, d
     }
 #undef CTSF_EMIT_ORIG
 #undef CTSF_EMIT_FILL
+    /* The left piece owns the gap across the cut, including the check
+     * that rounding never reaches the first observation of the right. */
+    if (ft && more && !(last < c->time[ctsf_row(c, e)]))
+        goto bad;
     return fills;
 bad:
     *flag |= CTSF_BAD;
@@ -269,7 +276,7 @@ int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan)
         plan->status = CTSF_FALLBACK;
         return 0;
     }
-    ctsf_ctx c = {in->panel, in->time, in->order, in->delta, 0, 0, in->full, in->time_type};
+    ctsf_ctx c = {in->panel, in->time, in->order, n, in->delta, 0, 0, in->full, in->time_type};
     const double mv = SV_missval;
 
     /* Pass 1: panels, repeated and missing times, min and max */
@@ -322,6 +329,20 @@ int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan)
             tmax = chunk[k].tmax;
     }
     plan->ngroups = ng;
+    /* A long series may be the whole dataset. Let every worker own a
+     * piece, without counting cuts as panels or applying full at a cut.
+     * At 1M rows of benchmarks/profiles.do tsfill_ts, finding the gaps
+     * took 1.0 ms across workers vs 3.9 ms with one piece. */
+    for (int part = 1; part < threads; part++)
+    {
+        size_t start, end;
+        ctsf_share(n, (size_t)threads, (size_t)part, &start, &end);
+        if (!c.panel || c.panel[ctsf_row(&c, start - 1)] == c.panel[ctsf_row(&c, start)])
+        {
+            chunk[part].starts++;
+            ng++;
+        }
+    }
     /* tsfill checks full's missing times before repeated times */
     if (in->full && missing)
     {
@@ -361,7 +382,7 @@ int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan)
             for (size_t s = start; s < end; s++)
             {
                 const double p = c.panel ? c.panel[ctsf_row(&c, s)] : 0;
-                if (s == 0 || (c.panel && p != prev_p))
+                if (s == start || (c.panel && p != prev_p))
                     starts[w++] = s;
                 prev_p = p;
             }
@@ -371,8 +392,9 @@ int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan)
 
     /* Pass 2: added rows per panel */
     int flag = 0;
-    const int gthreads = ng > 1 ? threads : 1;
-#pragma omp parallel for schedule(dynamic, 64) reduction(| : flag) num_threads(gthreads) if (gthreads > 1)
+    const int batch = ng >= 64 * (size_t)threads ? 64 : 1;
+    (void)batch;
+#pragma omp parallel for schedule(dynamic, batch) reduction(| : flag) num_threads(threads) if (threads > 1)
     for (size_t g = 0; g < ng; g++)
     {
         int gflag = 0;
@@ -411,12 +433,12 @@ int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan)
 
     /* Pass 3: the layout. Added rows are needed by both routes; src only by
      * the staged one. */
-    if (nadd > 0 || want_src)
+    if (nadd > 0)
     {
-        plan->fill_time = (double *)malloc((nadd ? nadd : 1) * sizeof(double));
-        plan->fill_panel = c.panel ? (double *)malloc((nadd ? nadd : 1) * sizeof(double)) : NULL;
-        uint32_t *src = (uint32_t *)malloc(plan->nout * sizeof(uint32_t));
-        if (!plan->fill_time || (c.panel && !plan->fill_panel) || !src)
+        plan->fill_time = (double *)malloc(nadd * sizeof(double));
+        plan->fill_panel = c.panel ? (double *)malloc(nadd * sizeof(double)) : NULL;
+        uint32_t *src = want_src ? (uint32_t *)malloc(plan->nout * sizeof(uint32_t)) : NULL;
+        if (!plan->fill_time || (c.panel && !plan->fill_panel) || (want_src && !src))
         {
             free(src);
             free(starts);
@@ -426,7 +448,7 @@ int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan)
             return STATA_ERR_MEMORY;
         }
         flag = 0;
-#pragma omp parallel for schedule(dynamic, 64) reduction(| : flag) num_threads(gthreads) if (gthreads > 1)
+#pragma omp parallel for schedule(dynamic, batch) reduction(| : flag) num_threads(threads) if (threads > 1)
         for (size_t g = 0; g < ng; g++)
         {
             int gflag = 0;
@@ -443,10 +465,7 @@ int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan)
             plan->status = CTSF_FALLBACK;
             return 0;
         }
-        if (want_src)
-            plan->src = src;
-        else
-            free(src);
+        plan->src = src;
     }
     free(starts);
     free(fill_off);

@@ -793,50 +793,18 @@ static int cio_dbf_row(const cio_dbf_writer *w, int i, unsigned char *row)
     return 0;
 }
 
-/* Encodes the records in chunks side by side and writes them in order, so
- * that the first observation to fail is the one reported */
-static int cio_dbf_rows(const cio_dbf_writer *w, const cio_rows *rows, FILE *fp)
+static void cio_dbf_encode(const void *writer, const cio_rows *rows, size_t first, size_t count,
+                           cio_chunk *chunk)
 {
-    if (!rows->n)
-        return 0;
-    const size_t per = w->record < (1 << 18) ? (1 << 18) / w->record : 1;
-    const size_t chunks = (rows->n + per - 1) / per;
-    const int threads = cio_threads(chunks);
-    int result = 0;
-    atomic_int stop = 0;
-#pragma omp parallel num_threads(threads) if (threads > 1)
-    {
-        unsigned char *buffer = malloc(per * w->record);
-#pragma omp for ordered schedule(static, 1)
-        for (size_t c = 0; c < chunks; c++)
-        {
-            const size_t first = c * per;
-            const size_t count = first + per < rows->n ? per : rows->n - first;
-            int failed = buffer ? 0 : 909;
-            if (!failed && !atomic_load(&stop))
-            {
-                if (ctools_cancel_requested())
-                    failed = 1;
-                for (size_t r = 0; !failed && r < count; r++)
-                    failed = cio_dbf_row(w, cio_row(rows, first + r), buffer + r * w->record);
-            }
-#pragma omp ordered
-            {
-                if (!atomic_load(&stop))
-                {
-                    if (!failed && fwrite(buffer, w->record, count, fp) != count)
-                        failed = 603;
-                    if (failed)
-                    {
-                        result = failed;
-                        atomic_store(&stop, 1);
-                    }
-                }
-            }
-        }
-        free(buffer);
-    }
-    return result;
+    const cio_dbf_writer *w = writer;
+    for (size_t r = 0; r < count && !chunk->rc; r++)
+        chunk->rc = cio_dbf_row(w, cio_row(rows, first + r), chunk->data + r * w->record);
+    chunk->bytes = count * w->record;
+}
+
+static int cio_dbf_flush(void *out, const cio_chunk *chunk)
+{
+    return fwrite(chunk->data, 1, chunk->bytes, out) == chunk->bytes ? 0 : 603;
 }
 
 /* Native's integer fields truncate the most negative values: byte -100..-127
@@ -1051,7 +1019,7 @@ int cio_export_dbf(const char *selection)
         goto done;
     }
     cio_dbf_writer writer = {k, fields, kinds, isstr, fmtvar, !strcmp(datafmt, "1"), record};
-    if ((rc = cio_dbf_rows(&writer, &rows, fp)))
+    if ((rc = cio_write_chunks(&rows, record, 0, &writer, cio_dbf_encode, fp, cio_dbf_flush)))
         goto done;
     if (fputc(26, fp) == EOF)
     {

@@ -62,8 +62,6 @@ typedef struct {
     bool use_strl;
     CImportNumericSubtype num_subtype;
     bool is_integer;
-    double min_value;
-    double max_value;
     double int_min_value;    /* Extrema over the integer-valued entries */
     double int_max_value;
     bool column_has_quotes;  /* Aggregated from all chunks: any quotes in this column */
@@ -76,8 +74,6 @@ typedef struct {
     bool num_nonint;      /* A parsed numeric value was not an integer */
     int max_decoded_len;  /* Longest value after quote/line-ending decoding */
     uint64_t decoded_bytes;  /* Sum of decoded lengths (strL width heuristic) */
-    double num_min;       /* Numeric extrema over parsed values */
-    double num_max;
     double int_min;       /* Extrema over integer-valued parsed values */
     double int_max;
 } CImportColumnParseStats;

@@ -570,7 +570,7 @@ program define csummarize, rclass byable(onecall)
 
     * ---- compute
     capture plugin call ctools_plugin, "version"
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" _ctools_load
     local wtype = cond("`weight'" == "", "none", "`weight'")
     local width = cond("`detail'" != "", 27, 8)
@@ -892,7 +892,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

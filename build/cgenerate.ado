@@ -32,12 +32,15 @@
 * and, from the expression and condition, __cg_scan (0: not for the C
 * grammar), __cg_sources (the variables named, once each, every one an
 * exact name), __cg_strings (one is a string), __cg_quotes (a string
-* literal), __cg_rng (a random-number function) and __cg_literals (the
+* literal), __cg_rng (a random-number function), __cg_normal (a call to
+* rnormal()) and __cg_literals (the
 * texts of decimal, exponent and 16-digit or longer literals, once each).
 * Names followed by "(" must be functions of the C grammar; compound quotes,
 * macro characters, abbreviations, scalars and strL variables are refused.
 * _cgenerate_minimum(): the size crossover of the caller's command line
-* (local 0) in local minimum, and in __cg_comma whether it has a comma.
+* (local 0) in local minimum, whether it has a comma in __cg_comma, and
+* whether it can skip splitting qualifiers and options in __cg_simple.
+* For a simple in qualifier it also sets anything, __cg_in1 and __cg_in2.
 * _cgenerate_native(): the caller's local native, the statement without
 * cgenerate's own options, from what syntax left in its locals.
 * These read the statement through st_local(): its string literals can hold a
@@ -45,7 +48,7 @@
 * apostrophe, which would end a compound-quoted copy. For the same reason the
 * ado code copies it with : copy local and passes it on through macval().
 * _cgenerate_strvar(): __cg_hasstr is 1 when a name in the caller's
-* command line (local 0, outside string literals and not followed by "(")
+* right-hand side (outside string literals and not followed by "(")
 * is a string variable. Cheaper than the full parse, for statements below
 * their minimum size that only strings would put in C.
 capture mata: mata drop _cgenerate_minimum()
@@ -64,18 +67,41 @@ real scalar _cgenerate_isvar(string scalar name)
 }
 void _cgenerate_minimum(real scalar by)
 {
-    string scalar s
-    real scalar minimum
+    string scalar s, bounds, lower, upper
+    real scalar minimum, pos, slash, first, last, n, simple
     s = st_local("0")
-    minimum = 120000
+    simple = !sum(strpos(s, (",", "if", "in", char(34))))
+    minimum = 100000
     if (sum(strpos(s, ("rnormal", "runiformint", "rexponential", "rlogistic", char(34)))))
         minimum = 20000
     else if (strpos(s, "runiform")) minimum = 30000
-    else if (by) minimum = 300000
+    else if (by) minimum = 150000
     else if (sum(strpos(s, ("[", "sum(", " if ")))) minimum = 35000
     else if (strpos(s, "(")) minimum = 50000
+    else if ((pos = strpos(s, " in "))) {
+        minimum = 120000
+        // The unqualified expression and an ordinary in range can be
+        // split here. Leave options, other bounds and errors to syntax.
+        bounds = strtrim(substr(s, pos + 4, .))
+        if (!strpos(s, ",") & regexm(bounds, "^([1-9][0-9]*|f|l)(/([1-9][0-9]*|l))?$")) {
+            n = st_nobs()
+            slash = strpos(bounds, "/")
+            lower = slash ? substr(bounds, 1, slash - 1) : bounds
+            upper = slash ? substr(bounds, slash + 1, .) : lower
+            first = lower == "f" ? 1 : (lower == "l" ? n : strtoreal(lower))
+            last = slash ? (upper == "l" ? n : strtoreal(upper)) : first
+            if (first >= 1 & first <= last & last <= n) {
+                simple = 1
+                st_local("anything", substr(s, 1, pos - 1))
+                st_local("__cg_in1", strtrim(strofreal(first, "%12.0f")))
+                st_local("__cg_in2", strtrim(strofreal(last, "%12.0f")))
+                if (n < 135000 & last - first < 20000) st_local("__cg_short", "1")
+            }
+        }
+    }
     st_local("minimum", strofreal(minimum))
     st_local("__cg_comma", strofreal(strpos(s, ",") > 0))
+    st_local("__cg_simple", strofreal(simple))
 }
 void _cgenerate_native()
 {
@@ -93,7 +119,7 @@ void _cgenerate_strvar()
     n = strlen(s)
     c = ascii(s)
     found = 0
-    i = 1
+    i = strpos(s, "=") + 1
     while (i <= n & !found) {
         if (c[i] == 34) {
             for (j = i + 1; j <= n; j++) if (c[j] == 34) break
@@ -107,7 +133,8 @@ void _cgenerate_strvar()
             for (k = j; k <= n; k++) if (c[k] != 32) break
             if (k > n | c[min((k, n))] != 40) {
                 token = substr(s, i, j - i)
-                if (_cgenerate_isvar(token)) found = st_isstrvar(token)
+                if (token != "_n" & token != "_N" & token != "_pi")
+                    if (_cgenerate_isvar(token)) found = st_isstrvar(token)
             }
             i = j
         }
@@ -121,7 +148,7 @@ void _cgenerate_parse()
     string scalar all, s, token, type, name, lbl, vtype, functions, random
     real rowvector c
     real scalar eq, colon, f, i, j, k, n, ok, scan, strings, quotes, rng
-    real scalar fraction, exponent, strtype
+    real scalar fraction, exponent, strtype, hasnormal
     all = st_local("anything")
     eq = strpos(all, "=")
     lhs = tokens(strtrim(substr(all, 1, eq - 1)))
@@ -173,6 +200,7 @@ void _cgenerate_parse()
     strings = 0
     quotes = 0
     rng = 0
+    hasnormal = 0
     for (f = 1; f <= 2 & scan; f++) {
         s = fields[f]
         n = strlen(s)
@@ -197,7 +225,10 @@ void _cgenerate_parse()
                 // (a blank before the parenthesis is an error in generate)
                 if (j <= n & c[min((j, n))] == 40) {
                     if (!strpos(functions, " " + token + " ")) scan = 0
-                    else if (strpos(random, " " + token + " ")) rng = 1
+                    else if (strpos(random, " " + token + " ")) {
+                        rng = 1
+                        if (token == "rnormal") hasnormal = 1
+                    }
                 }
                 else if (token != "_n" & token != "_N" & token != "_pi" &
                     !anyof(sources, token)) {
@@ -258,6 +289,7 @@ void _cgenerate_parse()
     st_local("__cg_strings", strofreal(strings))
     st_local("__cg_quotes", strofreal(quotes))
     st_local("__cg_rng", strofreal(rng))
+    st_local("__cg_normal", strofreal(hasnormal))
     st_local("__cg_literals", invtokens(literals))
 }
 end
@@ -274,7 +306,8 @@ program define cgenerate, byable(onecall)
     }
     * The size crossover, from benchmarks/cgenerate.do (route c, 12 ctools
     * threads): plain numeric statements break even with generate near
-    * 120,000 observations, by-groups near 300,000; functions win from
+    * 100,000 observations (120,000 with in), by-groups near 150,000.
+    * Functions win from
     * 50,000, conditions, subscripts and running sums from 35,000, runiform()
     * from 30,000, the other random-number functions and anything with
     * strings from 20,000. String variables show only in the scan, so every
@@ -283,11 +316,19 @@ program define cgenerate, byable(onecall)
     * parsing unless options must be removed.
     local route "$CTOOLS_cgenerate_route"
     mata: _cgenerate_minimum(`=_by()')
-    if "`route'" == "" & !`__cg_comma' & (_N < min(`minimum', 20000) | `caller' < 14.1) {
+    if "`route'" == "" & !`__cg_comma' & (_N < min(`minimum', 20000) | `caller' < 14.1 | "`__cg_short'" == "1") {
         version `caller': `by' generate `macval(0)'
         exit
     }
-    if "`route'" == "" & !`__cg_comma' & _N < `minimum' {
+    * With a hidden e(sample), creating an empty column already costs
+    * about as much as generate's plain arithmetic (benchmarks/cgenerate.do,
+    * esample). Leave that single pass to generate.
+    local postest 0
+    if inlist(`minimum', 100000, 120000) & "`route'" == "" {
+        local functions : e(functions)
+        local postest = `: list posof "sample" in functions' > 0
+    }
+    if "`route'" == "" & !`__cg_comma' & (_N < `minimum' | `postest') {
         mata: _cgenerate_strvar()
         if !`__cg_hasstr' {
             version `caller': `by' generate `macval(0)'
@@ -299,27 +340,35 @@ program define cgenerate, byable(onecall)
     * and records the route taken in CTOOLS_cgenerate_used; "native" runs
     * generate.)
     if "`route'" != "" global CTOOLS_cgenerate_used generate
-    local original : copy local 0
-    capture syntax anything(equalok) [if] [in] ///
-        [, Verbose THReads(integer 0) COMPat(string) EXact *]
-    if _rc {
-        version `caller': `by' generate `macval(original)'
-        exit
+    * No remaining qualifiers or options to split. The expression parser still
+    * checks every name and literal before the plugin runs.
+    local native : copy local 0
+    if `__cg_simple' {
+        if "`__cg_in1'" == "" local anything : copy local 0
+        local threads 0
     }
-    if !inlist(`"`macval(compat)'"', "", "generate") {
-        di as error "cgenerate: compat() must be compat(generate)"
-        exit 198
-    }
-    if !inrange(`threads', 0, 256) {
-        di as error "cgenerate: threads() must be between 0 and 256"
-        exit 198
+    else {
+        capture syntax anything(equalok) [if] [in] ///
+            [, Verbose THReads(integer 0) COMPat(string) EXact *]
+        if _rc {
+            version `caller': `by' generate `macval(native)'
+            exit
+        }
+        if !inlist(`"`macval(compat)'"', "", "generate") {
+            di as error "cgenerate: compat() must be compat(generate)"
+            exit 198
+        }
+        if !inrange(`threads', 0, 256) {
+            di as error "cgenerate: threads() must be between 0 and 256"
+            exit 198
+        }
+        mata: _cgenerate_native()
     }
     * exact (or global CTOOLS_EXACT on, from ctools, exact(on)): the C
     * library's math functions, as generate calls them, for generate's bits.
     * Otherwise ctools' own kernels compute exp(), ln(), sin() and the like
     * within 2 ulp (src/ctools_fastmath.h).
     local __cg_exact = "`exact'" != "" | "$CTOOLS_EXACT" == "on"
-    mata: _cgenerate_native()
     local timing = "`verbose'" != ""
     if `timing' quietly _ctools_clock __cg_c0
     if `"`compat'"' != "" | "`route'" == "native" | `caller' < 14.1 | _N > 2147483647 | ///
@@ -351,23 +400,38 @@ program define cgenerate, byable(onecall)
         local __cg_ok = !_rc & ("`before'" == "" | "`after'" == "")
     }
     local in `"`inrange'"'
-    if `__cg_strings' local minimum = min(`minimum', 20000)
-    * Versioned seed commands can change normal draws without changing
-    * rng_current or rngstate. Let Stata draw them. The internal forced-C
-    * validation hook exercises the compiled kernel in a fresh session.
-    local native_normal 0
-    if `__cg_rng' & "`route'" != "c" {
-        mata: st_local("native_normal", strofreal(strpos(st_local("native"), "rnormal(") != 0))
+    if `__cg_strings' {
+        local minimum = min(`minimum', 20000)
+        local postest 0
     }
-    if !`__cg_ok' | !`__cg_scan' | `native_normal' | (`__cg_rng' & "`c(rng_current)'" != "mt64") | ///
+    local __cg_rngstate
+    local native_normal 0
+    if `__cg_rng' & "`c(rng_current)'" == "mt64" {
+        local __cg_rngstate `"`c(rngstate)'"'
+        * A legacy versioned seed can change the normal acceptance test
+        * while leaving rng_current and rngstate identical. The first
+        * draw at seed 986843 distinguishes the two rules. Probe only a
+        * seeded mt64 stream (index 0139 means uninitialized) and always
+        * restore it, including on an error or Break, before dispatch.
+        if `__cg_normal' & "`route'" != "c" & `__cg_scan' {
+            local native_normal 1
+            if strlen("`__cg_rngstate'") == 5011 & substr("`__cg_rngstate'", 1, 3) == "XAA" & ///
+                substr("`__cg_rngstate'", -8, 4) != "0139" {
+                nobreak {
+                    capture quietly set seed 986843
+                    if !_rc capture local native_normal = rnormal() != -1.46550863f5d39X+000
+                    quietly set rngstate `__cg_rngstate'
+                }
+            }
+        }
+    }
+    if !`__cg_ok' | !`__cg_scan' | `postest' | `native_normal' | (`__cg_rng' & "`c(rng_current)'" != "mt64") | ///
         ("`route'" != "c" & _N < `minimum') {
         if `timing' quietly _ctools_clock __cg_c1
         version `caller': `by' generate `macval(native)'
         if `timing' _cgenerate_timing, start(`__cg_c0') parsed(`__cg_c1')
         exit
     }
-    local __cg_rngstate
-    if `__cg_rng' local __cg_rngstate `"`c(rngstate)'"'
     * Stata parses each literal once, into a temporary scalar that the
     * plugin reads exactly, so no second decimal-to-binary parser is needed.
     local __cg_scalars
@@ -401,8 +465,10 @@ program define cgenerate, byable(onecall)
             local plugvars : list plugvars | v
         }
     }
-    local __cg_in1 1
-    local __cg_in2 = _N
+    if "`__cg_in1'" == "" {
+        local __cg_in1 1
+        local __cg_in2 = _N
+    }
     if `"`in'"' != "" {
         local range = substr("`in'", 4, .)
         gettoken first last : range, parse("/")
@@ -433,7 +499,7 @@ program define cgenerate, byable(onecall)
     * the variable is created.)
     local fault "$CTOOLS_cgenerate_fault"
     local faultopt = cond("`fault'" == "write", "fault", "")
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     capture plugin call ctools_plugin, "version"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -459,9 +525,7 @@ program define cgenerate, byable(onecall)
     }
     local changed0 = c(changed)
     local __cg_done 0
-    foreach t in setup load eval store free groups rand sums create order {
-        local __cg_t_`t'
-    }
+
     if `numeric' {
         if "`type'" == "" local type = c(type)
         local __cg_type `type'
@@ -561,7 +625,7 @@ program define cgenerate, byable(onecall)
             local __cg_t_order = `__cg_c3' - `__cg_c2'
         }
     }
-    if `__cg_nmiss' {
+    if `__cg_nmiss' & c(noisily) {
         local count : display %20.0gc `__cg_nmiss'
         local count = strtrim("`count'")
         local plural = cond(`__cg_nmiss' == 1, "value", "values")
@@ -761,7 +825,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

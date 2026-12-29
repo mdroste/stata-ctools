@@ -13,6 +13,10 @@
 * a variable created since, which Stata keeps behind its hidden e(sample)
 * variable. Prints the median of each case and writes every timing to the
 * CSV. Request sum_if and by_sum_if in cases to time selected running sums.
+* in_one, in_short and in_mid select 1, 1,000 and 10,000 rows.
+* Additional draw cases are runiform_ab, rexponential, rlogistic, rlogistic_ms,
+* runiform_if, runiform_sparse, rnormal_if, rexponential_if, runiform_var,
+* rnormal_var and rexponential_var. Check the final RNG state outside timing.
 args output sizes reps workers builddir cases route mode
 if `"`output'"' == "" local output "temp/cgenerate/timings.csv"
 if `"`sizes'"' == "" local sizes "100000 1000000"
@@ -79,6 +83,9 @@ foreach n of local sizes {
         if "`case'" == "byte" local stmt "byte r = x1 > 0 & x2 < 0"
         if "`case'" == "integer" local stmt "long r = id * 2 + month"
         if "`case'" == "in" local stmt "double r = x1 + y in 1/`=floor(`n' / 2)'"
+        if "`case'" == "in_one" local stmt "double r = x1 + y in l"
+        if "`case'" == "in_short" local stmt "double r = x1 + y in 1/`=min(`n', 1000)'"
+        if "`case'" == "in_mid" local stmt "double r = x1 + y in `=max(1,`n'-9999)'/l"
         if "`case'" == "lag" local stmt "double r = x1 - x1[_n-1]"
         if "`case'" == "sum" local stmt "double r = sum(y)"
         if inlist("`case'", "sum_if", "by_sum_if") local stmt "double r = sum(y) if x2 > 0"
@@ -99,9 +106,20 @@ foreach n of local sizes {
         if "`case'" == "invlogit" local stmt "double r = invlogit(x1)"
         if "`case'" == "math5" local stmt "double r = exp(x1) + ln(v1 + 1) + abs(atan(x1)) + cos(x2) * sin(v1) + 1"
         if "`case'" == "runiform" local stmt "double r = runiform()"
+        if "`case'" == "runiform_ab" local stmt "double r = runiform(-3, 7.5)"
+        if "`case'" == "rexponential" local stmt "double r = rexponential(2)"
+        if "`case'" == "rlogistic" local stmt "double r = rlogistic()"
+        if "`case'" == "rlogistic_ms" local stmt "double r = rlogistic(2, 3)"
         if "`case'" == "rnormal" local stmt "double r = rnormal()"
         if "`case'" == "rnormal_ms" local stmt "double r = rnormal(2, 3)"
         if "`case'" == "runiformint" local stmt "double r = runiformint(1, 6)"
+        if "`case'" == "runiform_if" local stmt "double r = runiform() if x2 > 0"
+        if "`case'" == "runiform_sparse" local stmt "double r = runiform() if x2 > 2"
+        if "`case'" == "rnormal_if" local stmt "double r = rnormal() if x2 > 0"
+        if "`case'" == "rexponential_if" local stmt "double r = rexponential(3) if x2 > 0"
+        if "`case'" == "runiform_var" local stmt "double r = runiform(x1, x1 + 2)"
+        if "`case'" == "rnormal_var" local stmt "double r = rnormal(x1, 1)"
+        if "`case'" == "rexponential_var" local stmt "double r = rexponential(v1)"
         local tg
         local tc
         forvalues rep = 1/`reps' {
@@ -117,6 +135,7 @@ foreach n of local sizes {
                 quietly _ctools_clock t0
                 quietly `prefix' `cmd' `stmt'
                 quietly _ctools_clock t1
+                if substr("`case'", 1, 1) == "r" local end_`m' = c(rngstate)
                 local t`m' `t`m'' `=`t1' - `t0''
                 local s_`m' = `t1' - `t0'
                 if "`m'" == "`: word 1 of `order''" rename r reference
@@ -135,6 +154,7 @@ foreach n of local sizes {
                     drop r reference
                 }
             }
+            if substr("`case'", 1, 1) == "r" assert "`end_c'" == "`end_g'"
             file write `results' "`n',`case',`rep',`s_g',`s_c'" _n
             if "`case'" == "esample" {
                 drop later

@@ -136,7 +136,7 @@ The phases below are enforced by `ctools_command_begin()`; see
 | --- | --- | --- |
 | `cmerge` | `describe`, `load_using`, `stream` (and `tail`) or `plan` and `execute`, then `commit` or `rollback` | The master rows, or full columns when strings are too wide to stage |
 | `cjoinby` | `using`, `plan`, `write`, then `clear` or `rollback` | The master rows from the first one that moves; all of them with `update` |
-| `crangejoin` | `using`, `prepare`, `write`, then `clear` or `rollback` | The master variables `prepare` loaded |
+| `crangejoin` | `using`, `prepare`, `write`, then `clear` or `rollback` | The full master when the join expands it. Otherwise the plugin writes only new variables. |
 | `cwinsor` in place | the main call with `undo`, `apply` (without `by()`), then `commit` or `rollback` | The target values and their observation numbers |
 | `creshape` | `plan`, `schema`, `store`; `restore` or `clear` | Every variable of every observation |
 | `ctsfill` | `plan`, `write stage=1`, `write`; `write restore=1` or `clear` | Every variable of every observation |

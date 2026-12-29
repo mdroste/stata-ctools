@@ -129,6 +129,20 @@ estimating the propensity score.
 {phang}
 {opt probit} fits the propensity-score model by probit regression. This is the default.
 
+{pstd}
+On Stata 16 or later, nearest-neighbor matching with replacement and at
+least 100,000 selected observations can use {help clogistic} or {help cprobit}
+and predict in C. This requires a full-rank binary model with ordinary
+numeric regressors. Options such as {opt common}, {opt caliper()},
+{opt ties} and {opt ai()} retain Stata's score estimation.
+
+{pstd}
+Rounding can change the last digits of {cmd:_pscore} and {cmd:_pdif}.
+If adjacent scores within an arm or competing donor distances are
+within 64 double-precision machine epsilons, {cmd:cpsmatch} refits
+with Stata and repeats the match. Use {opt pscore()} with Stata's
+predictions when you need those exact scores.
+
 {phang}
 {opt index} matches on the score model's linear index (its {cmd:predict, xb})
 instead of the probability.

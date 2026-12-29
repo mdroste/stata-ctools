@@ -99,6 +99,7 @@ size_t cexport_timefmt_reserve(const cexport_timefmt *format);
 /* A bounded %w.df renderer. The caller checks every source value before
  * selecting this path; unsupported formats/values keep Stata's formatter. */
 cexport_numfmt *cexport_numfmt_compile(const char *format);
+bool cexport_numfmt_fits(const cexport_numfmt *format, double value);
 int cexport_numfmt_render(const cexport_numfmt *format, double value, char *out);
 
 /* Bytes any numeric cell can take when written as a plain number. */

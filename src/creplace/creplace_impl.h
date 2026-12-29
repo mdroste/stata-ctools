@@ -4,11 +4,12 @@
 #include "ctools_expr.h"
 
 /* A statement that one loop can evaluate and store row by row (op < 0:
- * none): one source variable and up to two constants. */
+ * none): up to two source variables and two constants. */
 typedef struct
 {
     int op, source;
     double b, c;
+    int second; /* second variable for binary arithmetic, otherwise 0 */
 } cr_stream;
 
 ST_retcode creplace_main(const char *args);

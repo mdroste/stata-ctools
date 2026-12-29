@@ -113,6 +113,7 @@ typedef struct
     int effects;           /* save what _cpsmatch_effects reads, per outcome */
     int samplevar;         /* effects: ai() sample variance */
     int warn;              /* report tied scores (warnings) */
+    int check_scores;      /* request a refit if score rounding could change matches */
     int kernel_direct;     /* kernel matching over every pair (no moment sums) */
     int radius_all;        /* radius without caliper(): weights spread over _N */
 } cpsmatch_options;

@@ -124,9 +124,9 @@ to {cmd:.z}; {cmd:_n}, {cmd:_N} and {cmd:_pi}; quoted strings;{p_end}
 {p 8 12 2}o the random-number functions {cmd:runiform()},
 {cmd:runiform(}{it:a}{cmd:,}{it:b}{cmd:)},
 {cmd:runiformint(}{it:a}{cmd:,}{it:b}{cmd:)},
-{cmd:rexponential(}{it:b}{cmd:)} and {cmd:rlogistic()} with up to
-two arguments, whose arguments contain neither random-number functions nor
-{cmd:sum()}.{p_end}
+{cmd:rexponential(}{it:b}{cmd:)}, and {cmd:rnormal()} and {cmd:rlogistic()}
+with up to two arguments. The arguments must contain neither random-number
+functions nor {cmd:sum()}.{p_end}
 
 {pstd}
 Each function follows {cmd:generate}'s definition: the sign of zero,
@@ -146,8 +146,10 @@ This holds for Stata's default generator, the 64-bit Mersenne Twister
 ({cmd:set rng default} or {cmd:mt64}); with {cmd:kiss32} or {cmd:mt64s},
 before the first {cmd:set seed} or random draw of a session, or when both the expression and
 the {cmd:if} condition draw, {cmd:cgenerate} runs {cmd:generate}.
-It also runs {cmd:generate} whenever the expression or the {cmd:if} condition
-uses {cmd:rnormal()}, so draws respect the version used to set the seed.
+A versioned {cmd:set seed} can change the rule for normal draws.
+For {cmd:rnormal()}, {cmd:cgenerate} checks the rule with a trial draw,
+restores the saved state and uses {cmd:generate} if the draw differs
+from the one the plugin expects.
 
 {marker math}{...}
 {pstd}
@@ -185,10 +187,14 @@ names, names with letters outside a-z, A-Z, compound double quotes, scalars,
 {cmd:in}, version control before 14.1, and datasets too small for the plugin
 to save time. The minimum is the first of these that applies: 20,000
 observations with strings or random-number functions other than
-{cmd:runiform()}; 30,000 with {cmd:runiform()}; 300,000 under {cmd:by}; 35,000
+{cmd:runiform()}; 30,000 with {cmd:runiform()}; 150,000 under {cmd:by}; 35,000
 with an {cmd:if} condition, a subscript or {cmd:sum()}; 50,000 with functions
-or parentheses; and 120,000 for other arithmetic. A
-statement that {cmd:generate} would reject runs {cmd:generate}, which reports
+or parentheses. Other arithmetic takes 100,000 without {cmd:in} and 120,000
+with it. A simple {cmd:in} range of up to 20,000 rows with no options takes
+135,000 observations in the dataset, since the new variable needs a missing
+value in every unselected row. When {cmd:e(sample)}
+is present, {cmd:generate} handles plain numeric arithmetic in one pass.
+A statement that {cmd:generate} would reject runs {cmd:generate}, which reports
 the error. Datasets with more than 2,147,483,647 observations also run
 {cmd:generate}.
 

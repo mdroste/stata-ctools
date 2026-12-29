@@ -309,6 +309,12 @@ or time-series terms, `residuals()`, `groupvar()`, saved fixed effects,
 `fweight`s, bootstrap or wild bootstrap, and with unadjusted, robust or one-way
 clustered standard errors, and not to `individual()` or `nosample`.
 
+For these fits, `verbose` shows how long Stata took to post `e(sample)`
+and how long it then waited for and collected the fit. Both times are
+already included in the wall clock total. If collection takes very little
+time, a faster projection may finish earlier without reducing the time
+you wait for the command.
+
 The [README benchmark profile](../benchmarks/readme_profile/results.md) times one
 to five absorbed effects, clusters and weights against `reghdfe`, `fereg` and `xhdfe`. See
 [how it is run](../performance/README.md#run-from-stata).

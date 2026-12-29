@@ -68,6 +68,10 @@ program define cexport, rclass
         di as error "threads() must be an integer from 1 through 256"
         exit 198
     }
+    local threads_code ""
+    if `threads' > 0 local threads_code "threads(`threads')"
+    local check_threads "`threads_code'"
+    if "`noparallel'" != "" local check_threads "threads(1)"
     if `: length local datestring' {
         if !regexm(`"`macval(datestring)'"', "^%-?(t[cdwmyqhCb]|d)") {
             di as error "datestring() requires a Stata date or time display format"
@@ -360,7 +364,7 @@ program define cexport, rclass
             if !`is_time' & "`trim'" == "strtrim" & `__cx_cells' {
                 local __cexport_fmtq `"`fmt'"'
                 local __cexport_fmtok 0
-                capture plugin call ctools_plugin `var', "cexport datafmtcheck"
+                capture plugin call ctools_plugin `var', "cexport `check_threads' datafmtcheck"
                 local __cx_checkrc = _rc
                 if `__cx_checkrc' == 1 exit 1
                 if !`__cx_checkrc' & "`__cexport_fmtok'" == "1" {
@@ -411,14 +415,6 @@ program define cexport, rclass
     local opt_prefault = cond("`prefault'" != "", "prefault", "")
     local opt_crlf = cond("`crlf'" != "", "crlf", "")
     local opt_noparallel = cond("`noparallel'" != "", "noparallel", "")
-
-    * Build threads option string
-    local threads_code ""
-    if `threads' > 0 {
-        local threads_code "threads(`threads')"
-    }
-
-
 
     * Pass variable storage types to the plugin
     * Types: 1=byte, 2=int, 3=long, 4=float, 5=double, 0=string
@@ -1908,7 +1904,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

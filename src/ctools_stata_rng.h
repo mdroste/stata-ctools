@@ -108,6 +108,10 @@ double ctools_srng_draw(ctools_mt64 *g, int kind, double a, double b, double m);
  * ctools_srng_draw; faster for runiform() and rnormal(). */
 void ctools_srng_fill(ctools_mt64 *g, int kind, double a, double b, double m, double *out, int n);
 
+/* Same draws and final state, with independent transforms on workers. */
+void ctools_srng_fill_parallel(ctools_mt64 *g, int kind, double a, double b, double m,
+                               double *out, int n, int workers);
+
 /* rnormal() of each kind: whether it draws for these arguments (otherwise
  * ctools_srng_draw gives its value), and its value for deviate z. */
 int ctools_srng_normal_draws(int kind, double a, double b, double m);

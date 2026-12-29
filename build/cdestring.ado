@@ -164,7 +164,7 @@ program define cdestring
     }
 
     * A loaded plugin can identify itself without another ado-path lookup.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     capture plugin call ctools_plugin, "version"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -801,7 +801,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

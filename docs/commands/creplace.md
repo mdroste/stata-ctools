@@ -32,9 +32,9 @@ large enough for C to pay:
 | Target | Observations |
 |---|---:|
 | integer types, `str#` | 10,000 |
-| `float`, `double` with a function or an `if` condition | 50,000 |
-| `float`, `double` with plain arithmetic | 150,000 |
-| `float`, `double` with `by:` | 20,000 |
+| `float`, `double` with `by:`, a subscript or `sum()` | 20,000 |
+| `float`, `double` with another function or an `if` condition | 50,000 |
+| `float`, `double` with plain arithmetic | 100,000 |
 
 and the expression and condition use only
 
@@ -42,17 +42,29 @@ and the expression and condition use only
   scalars, and results such as `r(mean)`;
 - arithmetic, comparisons, `&`, `|` and `!`;
 - the [functions of `cgenerate`](cgenerate.md), except random numbers;
-- subscripts such as `x[_n-1]`, also of the target itself after an `if`, and with
-  `by:`;
+- subscripts such as `x[_n-1]`, including copies from the target's own rows,
+  lags with an `if` condition and subscripts within `by:` groups;
 - strings, for a `str#` target or in comparisons.
+
+As in `replace`, a reference to an earlier row uses its updated value.
+For example, `creplace x = x[_n-1] if _n > 1` copies the first value to
+every subsequent row. For a `double` target, C also handles recurrences
+such as `creplace x = x[_n-1] + y if _n > 1`.
 
 A quotient below about -1.8e308 is missing at once in C, where `replace` carries
 it through the rest of the expression as minus infinity
 (see [`cgenerate`](cgenerate.md#what-runs-in-c)).
 
-`replace` runs everything else, under the caller's version: a result that needs a
-wider storage type, a `strL`, random numbers, time-series operators and other
-functions. Results are those of `replace` to the last bit: `ctools, exact()` does
+For a range of at least 50,000 observations, `creplace` can accelerate
+numeric assignments that widen an integer variable. For example, in
+`creplace count = count + 0.5`, Stata widens the variable on the first
+fractional result and C fills the widened column. A late promotion, a
+possible second widening or `nopromote` with values that do not fit sends
+the assignment to `replace`.
+
+`replace` runs the remaining statements under the caller's version, including
+`strL`, random numbers and time-series operators.
+Results are those of `replace` to the last bit: `ctools, exact()` does
 not apply. On Linux and Windows a few functions also run in `replace`, because
 Stata's own versions cannot be called there.
 
@@ -91,9 +103,10 @@ against the result of `replace`.
 The ado file checks the statement and hands only the target and the referenced
 variables to the plugin, which recognizes the expression before writing
 anything (with the expression engine it shares with
-[`cgenerate`](cgenerate.md)). It evaluates and stores in parallel over separate observations,
-without temporary variables or a copy of the data. Decimal constants are parsed
-by Stata, so they have the same bits as in `replace`. Break is held while the
+[`cgenerate`](cgenerate.md)). It evaluates independent rows in parallel.
+For a lead or a recurrence it can buffer one numeric value per row of
+the range before writing. Stata parses decimal constants, so they have
+the same bits as in `replace`. Break is held while the
 values are written. If a write fails, `creplace` stops with an error and some
 observations may already have their new values.
 

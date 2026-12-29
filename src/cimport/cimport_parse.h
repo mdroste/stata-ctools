@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 #include "../ctools_eisel_lemire.h"
 #include "../ctools_config.h"
 
@@ -191,6 +192,30 @@ bool cimport_field_looks_unquoted_numeric_sep(const char *src, int len, char dec
 
 bool cimport_field_looks_numeric_sep(const char *src, int len, char dec_sep, char grp_sep);
 
+/* Unaligned little-endian load. Callers ensure eight readable input bytes. */
+static inline uint64_t cimport_load8(const char *p)
+{
+    uint64_t word;
+    memcpy(&word, p, sizeof(word));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    word = __builtin_bswap64(word);
+#endif
+    return word;
+}
+
+/* The first non-digit sets a high bit in the subtraction or addition.
+ * Fold adjacent digits into pairs, then groups of four and eight. */
+static inline bool cimport_digits8(uint64_t word, uint32_t *value)
+{
+    uint64_t digits = word - UINT64_C(0x3030303030303030);
+    if ((digits | (word + UINT64_C(0x4646464646464646))) & UINT64_C(0x8080808080808080))
+        return false;
+    uint64_t pairs = (digits * 10 + (digits >> 8)) & UINT64_C(0x00ff00ff00ff00ff);
+    uint64_t groups = (pairs * 100 + (pairs >> 16)) & UINT64_C(0x0000ffff0000ffff);
+    *value = (uint32_t)groups * 10000 + (uint32_t)(groups >> 32);
+    return true;
+}
+
 /*
  * Single-pass parser for plain fields: optional '-', at most 19 digits with at
  * most one '.', optional trailing CR. Valid only for the default grammar
@@ -204,6 +229,26 @@ static inline bool cimport_parse_plain_decimal(const char *src, int len, double 
     const char *p = src, *end = src + len;
     bool negative = p < end && *p == '-';
     if (negative) p++;
+    /* Full-precision Stata floats and doubles often have 8 or 16 digits
+     * plus a decimal point. Locate the first point, close the gap in the
+     * first eight bytes and validate every remaining byte as a digit.
+     * Other lengths, scientific notation and later points use the loop. */
+    if (end - p == 17 || end - p == 9) {
+        uint64_t head = cimport_load8(p);
+        uint64_t x = head ^ UINT64_C(0x2e2e2e2e2e2e2e2e);
+        uint64_t dots = (x - UINT64_C(0x0101010101010101)) & ~x & UINT64_C(0x8080808080808080);
+        if (dots) {
+            int point = __builtin_ctzll(dots) / 8;
+            uint64_t prefix = (UINT64_C(1) << (8 * point)) - 1;
+            uint64_t packed = (head & prefix) | (cimport_load8(p + 1) & ~prefix);
+            uint32_t hi, lo;
+            if (cimport_digits8(packed, &hi)) {
+                if (end - p == 9) return eisel_lemire_compute(hi, point - 8, negative, value);
+                if (cimport_digits8(cimport_load8(p + 9), &lo))
+                    return eisel_lemire_compute((uint64_t)hi * 100000000 + lo, point - 16, negative, value);
+            }
+        }
+    }
     uint64_t mantissa = 0;
     int digits = 0, frac = -1, exp10 = 0;
     bool scientific = false;
@@ -215,6 +260,14 @@ static inline bool cimport_parse_plain_decimal(const char *src, int len, double 
             if (frac >= 0) frac++;
         } else if (*p == '.' && frac < 0) {
             frac = 0;
+            uint32_t group;
+            while (end - p > 8 && cimport_digits8(cimport_load8(p + 1), &group)) {
+                if (digits > 11) return false;
+                mantissa = mantissa * 100000000 + group;
+                digits += 8;
+                frac += 8;
+                p += 8;
+            }
         } else if ((*p == 'e' || *p == 'E') && digits) {
             /* An exponent of one to four digits, as the generic parser
              * reads it: the value is mantissa * 10^(exponent - frac) */

@@ -325,7 +325,7 @@ program define _ccollapse_impl
     * Once registered here the plugin stays loaded for the Stata session: it
     * then answers for its protocol itself, and the loader's search of the
     * ado-path (most of 0.1 ms) is needed only on first use or after discard.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     capture plugin call ctools_plugin, "version"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -976,7 +976,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

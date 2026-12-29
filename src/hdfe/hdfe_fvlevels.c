@@ -212,7 +212,7 @@ ST_retcode hdfe_fvlevels_main(const char *args)
         unsigned char keep[CTOOLS_FVL_BLOCK];
         int my_bad[64] = {0};   /* k is checked below */
         int *badv = k <= 64 ? my_bad : NULL;
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 1)
         for (size_t b = 0; b < blocks; b++) {
             const size_t offset = b * CTOOLS_FVL_BLOCK;
             const size_t count = n - offset < CTOOLS_FVL_BLOCK ? n - offset : CTOOLS_FVL_BLOCK;

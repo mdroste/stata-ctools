@@ -463,8 +463,8 @@ static bool cimport_header_names_variable(const char *text) {
  * ============================================================================ */
 
 static CImportNumericSubtype cimport_determine_numeric_subtype(CImportColumnInfo *col, bool past_sample) {
-    double low = col->is_integer ? col->min_value : col->int_min_value;
-    double high = col->is_integer ? col->max_value : col->int_max_value;
+    double low = col->int_min_value;
+    double high = col->int_max_value;
     if (low < -2147483647.0 || high > 2147483620.0) {
         return CIMPORT_NUM_DOUBLE;
     }
@@ -480,10 +480,10 @@ static CImportNumericSubtype cimport_determine_numeric_subtype(CImportColumnInfo
         return CIMPORT_NUM_FLOAT;
     }
 
-    if (col->min_value >= -127 && col->max_value <= 100) return CIMPORT_NUM_BYTE;
+    if (low >= -127 && high <= 100) return CIMPORT_NUM_BYTE;
 
     /* Every numeric value is checked before choosing integer storage. */
-    if (col->min_value >= -32767 && col->max_value <= 32740) {
+    if (low >= -32767 && high <= 32740) {
         return CIMPORT_NUM_INT;
     }
 
@@ -646,11 +646,37 @@ static int cimport_resolve_col_force(CImportContext *ctx, int from, int to) {
 static void cimport_init_col_stats(CImportColumnParseStats *stats, int count) {
     memset(stats, 0, (size_t)count * sizeof(*stats));
     for (int i = 0; i < count; i++) {
-        stats[i].num_min = DBL_MAX;
-        stats[i].num_max = -DBL_MAX;
         stats[i].int_min = DBL_MAX;
         stats[i].int_max = -DBL_MAX;
     }
+}
+
+/* Left-pad a short integer to eight digits. The surplus bytes from the
+ * mapping are shifted out before validation. Leave signed numbers, CR,
+ * fractions and other tokens to the ordinary parser. */
+static inline bool cimport_short_integer(const char *src, int len, const char *end, double *val)
+{
+    if (len < 1 || len > 8 || end - src < 8) return false;
+    unsigned shift = 8 * (8 - len);
+    uint64_t pad = UINT64_C(0x3030303030303030) & ~(UINT64_MAX << shift);
+    uint32_t v;
+    if (!cimport_digits8((cimport_load8(src) << shift) | pad, &v)) return false;
+    *val = (double)v;
+    return true;
+}
+
+static inline void cimport_record_width(CImportColumnParseStats *stats, int width)
+{
+    if (width > stats->max_decoded_len) stats->max_decoded_len = width;
+    stats->decoded_bytes += (uint64_t)width;
+}
+
+/* Only the integer extrema determine the required storage, even in a
+ * column that also contains fractions. num_nonint records the latter. */
+static inline void cimport_record_integer(CImportColumnParseStats *stats, double val)
+{
+    if (val < stats->int_min) stats->int_min = val;
+    if (val > stats->int_max) stats->int_max = val;
 }
 
 /* Gather every per-field statistic type inference needs while the parse
@@ -666,6 +692,21 @@ static inline uint64_t cimport_accumulate_known(CImportContext *ctx, CImportColu
 
     const char *src = ctx->file_data + field->offset;
     bool quoted = (field->length & CIMPORT_FIELD_QUOTED_FLAG) != 0;
+    /* A column forced or already inferred to be text needs only its
+     * decoded width. In particular, a string ID can look numeric. */
+    if (force == CIMPORT_FORCE_STRING || (stats->seen_string && force != CIMPORT_FORCE_NUMERIC)) {
+        stats->seen_string = true;
+        int width = (int)flen;
+        if (quoted) {
+            stats->has_quotes = true;
+            width = cimport_extract_field_fast(ctx->file_data, (CImportFieldRef *)field, NULL, INT_MAX,
+                                                cimport_extract_quote(ctx));
+        } else {
+            while (width > 0 && (src[width-1] == '\r' || src[width-1] == '\n')) width--;
+        }
+        cimport_record_width(stats, width);
+        return CIMPORT_NO_VALUE;
+    }
     double val;
     bool have_value = false;
     int decoded = (int)flen;
@@ -692,41 +733,35 @@ static inline uint64_t cimport_accumulate_known(CImportContext *ctx, CImportColu
         val = *known;
         have_value = true;
         decoded = (int)flen - (src[flen-1] == '\r');
+    } else if (!quoted && ctx->plain_numbers &&
+               cimport_short_integer(src, plain_len, ctx->file_data + ctx->file_size, &val)) {
+        cimport_record_width(stats, decoded);
+        cimport_record_integer(stats, val);
+        uint64_t bits;
+        memcpy(&bits, &val, sizeof(bits));
+        return bits;
     } else if (plain_candidate && ctx->plain_numbers && cimport_parse_plain_decimal(plain, plain_len, &val)) {
         /* Plain numbers pass the numeric test; one scan suffices. */
         have_value = true;
         decoded = quoted ? plain_len : (int)flen - (src[flen-1] == '\r');
     } else {
-        bool need_number = !stats->seen_string || force == CIMPORT_FORCE_NUMERIC;
-        if (need_number) {
-            have_value = cimport_context_number_decoded(ctx, (CImportFieldRef *)field, &val, &decoded);
-            if (!have_value) stats->seen_string = true;
-        }
-        if ((ctx->retain_quotes || quoted) && !need_number) {
-            decoded = cimport_extract_field_fast(ctx->file_data, (CImportFieldRef *)field, NULL, INT_MAX,
-                                                 cimport_extract_quote(ctx));
-        } else if (!quoted) {
+        have_value = cimport_context_number_decoded(ctx, (CImportFieldRef *)field, &val, &decoded);
+        if (!have_value) stats->seen_string = true;
+        if (!quoted) {
             decoded = (int)flen;
             while (decoded > 0 && (src[decoded-1] == '\r' || src[decoded-1] == '\n')) decoded--;
         }
     }
-    if (decoded > stats->max_decoded_len) stats->max_decoded_len = decoded;
-    stats->decoded_bytes += (uint64_t)decoded;
+    cimport_record_width(stats, decoded);
 
     uint64_t cached = CIMPORT_NO_VALUE;
     if (have_value) memcpy(&cached, &val, sizeof(cached));
 
-    if (force == CIMPORT_FORCE_STRING || (force != CIMPORT_FORCE_NUMERIC && stats->seen_string)) return cached;
     if (!have_value || !isfinite(val) || val >= SV_missval) {
         return cached;
     }
     if (!cimport_integral(val)) stats->num_nonint = true;
-    else {
-        if (val < stats->int_min) stats->int_min = val;
-        if (val > stats->int_max) stats->int_max = val;
-    }
-    if (val < stats->num_min) stats->num_min = val;
-    if (val > stats->num_max) stats->num_max = val;
+    else cimport_record_integer(stats, val);
     return cached;
 }
 
@@ -751,6 +786,69 @@ static inline void cimport_type_retained_row(CImportContext *ctx, CImportParsedC
         values[f] = cimport_accumulate_known(ctx, &chunk->col_stats[f], &fields[f],
                                              ctx->col_force[f], known ? known + f : NULL);
     for (int f = stop; f < row->num_fields; f++) values[f] = CIMPORT_NO_VALUE;
+}
+
+/* A sample inferred as long promotes to double on a later fraction. Only
+ * mixed columns with a long-range integer can need this check. For retained
+ * rows use the cached values, visiting the same groups as _cimport_sample_formats
+ * and skipping whole gaps between groups. For an inferred string, check
+ * whether the sample contained any text that would have revealed its type. */
+static bool cimport_sample_numeric_column(CImportContext *ctx, int col, size_t rows, bool want_long)
+{
+    size_t first = 0, group = 0;
+    size_t extra = ctx->has_header ? 0 : 1;
+    size_t tail = (rows - extra) / 512 * 512 + extra;
+    size_t base = 0;
+    int c = 0;
+    bool wide = false;
+    while (first < rows) {
+        size_t end = first + 512 + (first == 0 ? extra : 0);
+        if (end > rows) end = rows;
+        for (size_t i = first; i < end; i++) {
+            size_t header = c == 0 && ctx->has_header;
+            while (i - base >= ctx->chunks[c].num_rows - header) {
+                base += ctx->chunks[c++].num_rows - header;
+                header = 0;
+            }
+            const CImportParsedRow *row = ctx->chunks[c].rows[i - base + header];
+            if (col >= row->num_fields || !(row->lengths[col] & ~CIMPORT_FIELD_QUOTED_FLAG)) continue;
+            uint64_t bits = cimport_row_values(row)[col];
+            double value;
+            if (bits == CIMPORT_NO_VALUE) {
+                CImportFieldRef field = cimport_row_field(row, col);
+                if (!cimport_context_number(ctx, &field, &value)) return false;
+            } else memcpy(&value, &bits, sizeof(value));
+            if (!want_long || value >= SV_missval) continue;
+            if (!cimport_integral(value)) return false;
+            if (value < -32767 || value > 32740) wide = true;
+        }
+        if (end == rows) break;
+        group = group ? 2 * group : 2;
+        first = group * 512 + extra;
+        if (first > tail) first = tail;
+    }
+    return !want_long || wide;
+}
+
+static void cimport_promote_sampled_longs(CImportContext *ctx, size_t rows)
+{
+    if (rows <= 513 || ctx->compact_rows || ctx->stream_rows) return;
+    int stop = cimport_col_stop(ctx);
+    bool checked_text = false;
+    for (int col = ctx->col_first; col < stop; col++) {
+        CImportColumnInfo *info = &ctx->columns[col];
+        if (info->type != CIMPORT_COL_NUMERIC || info->num_subtype != CIMPORT_NUM_FLOAT ||
+            info->is_integer || (info->int_min_value >= -32767 && info->int_max_value <= 32740)) continue;
+        if (!cimport_sample_numeric_column(ctx, col, rows, true)) continue;
+        if (!checked_text) {
+            /* A string discovered after sampling restarts native inference. */
+            for (int j = ctx->col_first; j < stop; j++)
+                if (ctx->columns[j].type == CIMPORT_COL_STRING && ctx->col_force[j] != CIMPORT_FORCE_STRING &&
+                    cimport_sample_numeric_column(ctx, j, rows, false)) return;
+            checked_text = true;
+        }
+        info->num_subtype = CIMPORT_NUM_DOUBLE;
+    }
 }
 
 static void cimport_infer_column_types(CImportContext *ctx) {
@@ -784,8 +882,6 @@ static void cimport_infer_column_types(CImportContext *ctx) {
         uint64_t textbytes = 0;
 
         colinfo->is_integer = true;
-        colinfo->min_value = DBL_MAX;
-        colinfo->max_value = -DBL_MAX;
         colinfo->int_min_value = DBL_MAX;
         colinfo->int_max_value = -DBL_MAX;
         colinfo->num_subtype = CIMPORT_NUM_DOUBLE;
@@ -799,8 +895,6 @@ static void cimport_infer_column_types(CImportContext *ctx) {
             if (stats->max_decoded_len > decoded_len) decoded_len = stats->max_decoded_len;
             textbytes += stats->decoded_bytes;
             if (stats->num_nonint) colinfo->is_integer = false;
-            if (stats->num_min < colinfo->min_value) colinfo->min_value = stats->num_min;
-            if (stats->num_max > colinfo->max_value) colinfo->max_value = stats->num_max;
             if (stats->int_min < colinfo->int_min_value) colinfo->int_min_value = stats->int_min;
             if (stats->int_max > colinfo->int_max_value) colinfo->int_max_value = stats->int_max;
         }
@@ -848,7 +942,7 @@ static void cimport_infer_column_types(CImportContext *ctx) {
         colinfo->type = CIMPORT_COL_NUMERIC;
         if (!colinfo->is_integer && ctx->numeric_type_mode == CIMPORT_NUMTYPE_DOUBLE) {
             colinfo->num_subtype = CIMPORT_NUM_DOUBLE;
-        } else if (colinfo->min_value == DBL_MAX) {
+        } else if (colinfo->is_integer && colinfo->int_min_value == DBL_MAX) {
             /* No number in the column. Text that numericcols() forces to
              * missing takes the type native gives it, by the column's string
              * width: 1 byte, 2 int, 3 long, 4 float, 5 double, wider byte.
@@ -862,6 +956,7 @@ static void cimport_infer_column_types(CImportContext *ctx) {
                 colinfo, total_data_rows > (size_t)(513 - ctx->has_header));
         }
     }
+    cimport_promote_sampled_longs(ctx, total_data_rows);
 }
 
 /* ============================================================================
@@ -977,6 +1072,22 @@ static void *cimport_byte_scan_portable(void *arg) {
         }
         p += 16;
     }
+#elif CTOOLS_HAS_NEON
+    while ((size_t)(end - p) >= 32) {
+        uint8x16_t a = vld1q_u8((const uint8_t *)p);
+        uint8x16_t b = vld1q_u8((const uint8_t *)p + 16);
+        if (vmaxvq_u8(vorrq_u8(a, b)) >= 128) break;
+        nul |= vminvq_u8(vminq_u8(a, b)) == 0;
+        uint8x16_t cr = vdupq_n_u8('\r');
+        if (!lone_cr && vmaxvq_u8(vorrq_u8(vceqq_u8(a, cr), vceqq_u8(b, cr)))) {
+            for (const char *at = p; at < p + 32; at++)
+                if (*at == '\r' && (at + 1 == scan->limit || at[1] != '\n')) {
+                    lone_cr = true;
+                    break;
+                }
+        }
+        p += 32;
+    }
 #else
     while ((size_t)(end - p) >= 32) {
         uint64_t w[4];
@@ -1024,6 +1135,29 @@ static void *cimport_byte_scan_task(void *arg) {
     return cimport_byte_scan_portable(arg);
 }
 
+/* Inference on retained rows, after row selection or a ragged row added
+ * columns. Each worker owns one chunk's statistics and cached values. */
+static void cimport_type_columns(CImportContext *ctx, int c, int first) {
+    CImportParsedChunk *chunk = &ctx->chunks[c];
+    int stop = cimport_col_stop(ctx);
+    if (first < ctx->col_first) first = ctx->col_first;
+    if (stop > chunk->num_col_stats) stop = chunk->num_col_stats;
+    if (first >= stop) return;
+    size_t start = (c == 0 && ctx->has_header) ? 1 : 0;
+    for (size_t r = start; r < chunk->num_rows; r++) {
+        CImportParsedRow *row = chunk->rows[r];
+        if (row->num_fields <= first) continue;
+        uint64_t *values = cimport_row_values(row);
+        CImportFieldRef field = {row->offset, 0};
+        for (int f = 0; f < row->num_fields && f < stop; f++) {
+            field.length = row->lengths[f];
+            if (f >= first)
+                values[f] = cimport_accumulate_field(ctx, &chunk->col_stats[f], &field, ctx->col_force[f]);
+            field.offset += CIMPORT_FIELD_LENGTH(field) + 1;
+        }
+    }
+}
+
 /* Stats of one chunk for the columns a wider row added after it was parsed. */
 typedef struct {
     CImportContext *ctx;
@@ -1043,25 +1177,9 @@ static void *cimport_expand_task(void *arg) {
     if (!new_stats) { task->rc = 920; return NULL; }
     cimport_init_col_stats(new_stats + chunk->num_col_stats, new_num - chunk->num_col_stats);
     chunk->col_stats = new_stats;
-    int stop = cimport_col_stop(ctx);
-    if (cimport_has_rowrange(ctx) || stop <= chunk->num_col_stats || stop <= ctx->col_first) {
-        chunk->num_col_stats = new_num;
-        return NULL;
-    }
-    size_t start_row = (task->chunk == 0 && ctx->has_header) ? 1 : 0;
-    for (size_t r = start_row; r < chunk->num_rows; r++) {
-        CImportParsedRow *row = chunk->rows[r];
-        if (row->num_fields <= chunk->num_col_stats) continue;
-        uint64_t *values = cimport_row_values(row);
-        CImportFieldRef field = {row->offset, 0};
-        for (int f = 0; f < row->num_fields && f < stop; f++) {
-            field.length = row->lengths[f];
-            if (f >= chunk->num_col_stats && f >= ctx->col_first)
-                values[f] = cimport_accumulate_field(ctx, &new_stats[f], &field, ctx->col_force[f]);
-            field.offset += CIMPORT_FIELD_LENGTH(field) + 1;
-        }
-    }
+    int first = chunk->num_col_stats;
     chunk->num_col_stats = new_num;
+    if (!cimport_has_rowrange(ctx)) cimport_type_columns(ctx, task->chunk, first);
     return NULL;
 }
 
@@ -2724,10 +2842,11 @@ static void *cimport_store_tile_worker(void *arg) {
     CImportStoreTile *task = (CImportStoreTile *)arg;
     CImportContext *ctx = task->ctx;
     CImportParsedChunk *chunk = &ctx->chunks[task->chunk];
-    const int ncols = ctx->num_columns;
     const double missing = SV_missval;
     const char quote = cimport_extract_quote(ctx);
     ST_IIID store = task->sink ? NULL : (_stata_)->safestore;
+    const int first = ctx->col_first;
+    const int stop = cimport_col_stop(ctx);
     char buf[CTOOLS_MAX_STRING_LEN + 1];
 
     task->error = 0;
@@ -2737,7 +2856,9 @@ static void *cimport_store_tile_worker(void *arg) {
         ST_int obs = task->obs_start + (ST_int)(r - task->row_start);
         int nfields = row->num_fields;
         CImportFieldRef field = {row->offset, 0};
-        for (int col = 0; col < ncols; col++) {
+        for (int col = 0; col < first && col < nfields; col++)
+            field.offset += (row->lengths[col] & ~CIMPORT_FIELD_QUOTED_FLAG) + 1;
+        for (int col = first; col < stop; col++) {
             ST_retcode rc = 0;
             int kind = task->kind[col];
             if (col >= nfields) {
@@ -2749,6 +2870,8 @@ static void *cimport_store_tile_worker(void *arg) {
                     double val;
                     if (values[col] != CIMPORT_NO_VALUE) {
                         memcpy(&val, &values[col], sizeof(val));
+                    } else if (!CIMPORT_FIELD_LENGTH(field)) {
+                        val = missing;
                     } else if (!cimport_context_number(ctx, &field, &val)) {
                         rc = atomic_load(&ctx->error_code);
                         val = missing;

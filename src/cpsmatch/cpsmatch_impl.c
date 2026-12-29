@@ -143,22 +143,20 @@ static psm_radix_t *psm_radix_sort(psm_radix_t *keys, psm_radix_t *spare, size_t
             {
                 skip = 0;
                 size_t sum = 0;
-                for (size_t b = 0; b < PSM_RADIX_BUCKETS && !skip; b++)
+                for (size_t b = 0; b < PSM_RADIX_BUCKETS; b++)
                 {
-                    size_t total = 0;
+                    const size_t start = sum;
                     for (int t = 0; t < team_size; t++)
-                        total += hist[(size_t)t * PSM_RADIX_BUCKETS + b];
-                    if (total == n) skip = 1;
-                }
-                if (!skip)
-                {
-                    for (size_t b = 0; b < PSM_RADIX_BUCKETS; b++)
-                        for (int t = 0; t < team_size; t++)
-                        {
-                            size_t c = hist[(size_t)t * PSM_RADIX_BUCKETS + b];
-                            hist[(size_t)t * PSM_RADIX_BUCKETS + b] = sum;
-                            sum += c;
-                        }
+                    {
+                        size_t *bucket = hist + (size_t)t * PSM_RADIX_BUCKETS + b;
+                        const size_t count = *bucket;
+                        *bucket = sum;
+                        sum += count;
+                    }
+                    if (sum == n) {
+                        skip = start == 0; /* all keys have the same digit */
+                        break;
+                    }
                 }
             }
             if (!skip)
@@ -185,12 +183,15 @@ static void psm_sort_block(psm_order_t *block, size_t n, psm_order_t *tmp, psm_r
                            psm_radix_t *spare, size_t *hist, int threads)
 {
     if (n < 2) return;
-#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+    int inverted = 0;
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1) reduction(|:inverted)
     for (size_t i = 0; i < n; i++)
     {
+        inverted |= i && block[i].key < block[i - 1].key;
         keys[i].key = psm_radix_key(block[i].key);
         keys[i].at = (uint32_t)i;
     }
+    if (!inverted) return;
     keys = psm_radix_sort(keys, spare, n, hist, threads);
 #pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
     for (size_t i = 0; i < n; i++) tmp[i] = block[keys[i].at];
@@ -416,23 +417,54 @@ static size_t psm_lower_bound(const double *x, size_t n, double target)
     return lo;
 }
 
+/* The binary engine and Stata sum derivatives in different orders. Screen
+ * for close decisions on the unit probability scale, allowing 16 double
+ * epsilons per fitted score. A difference of two distances contains four
+ * score terms. Apply the same screen to adjacent scores, since a target
+ * can cross a donor under rounding. This triggers a refit, never a tie. */
+#define PSM_CLOSE_GAP (4.0 * 16.0 * DBL_EPSILON)
+
 /* The same pass with replacement and without ties, one target at a time:
- * lists have at most neighbors entries, at stride neighbors. */
-static void psm_nearest(const double *ps, ssize_t i0, ssize_t i1, ssize_t j0, ssize_t j1,
-                        int neighbors, double cal, psm_lists *out, int threads)
+ * lists have at most neighbors entries, at stride neighbors. When checking
+ * fitted probabilities, flag a close choice at any rank, including the
+ * choice between the last selected donor and the first excluded donor. */
+static int psm_nearest(const double *ps, ssize_t i0, ssize_t i1, ssize_t j0, ssize_t j1,
+                       int neighbors, double cal, psm_lists *out, int threads, int check)
 {
     const double *donor = ps + j0;
     const size_t n_donors = (size_t)(j1 - j0 + 1);
     const ssize_t n_targets = i1 - i0 + 1;
-#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+    /* Each worker's targets are in ascending score order. Advance from
+     * the preceding lower bound, bracketing large jumps exponentially.
+     * Keep the first donor of the preceding run for the left-hand tie
+     * rule, even when many targets fall beyond the same run. */
+    size_t at = 0, left = 0;
+    int close = 0;
+#pragma omp parallel for schedule(static) firstprivate(at, left) num_threads(threads)              \
+    if (threads > 1) reduction(| : close)
     for (ssize_t t = 0; t < n_targets; t++) {
         const double p = ps[i0 + t];
         perm_idx_t *list = out->item + (size_t)t * (size_t)neighbors;
         out->start[t] = (size_t)t * (size_t)neighbors;
         out->count[t] = 0;
-        size_t at = psm_lower_bound(donor, n_donors, p), jm = at;
+        if (at < n_donors && donor[at] < p) {
+            size_t prev = at++;
+            size_t span = 1;
+            while (span < n_donors - at && donor[at + span - 1] < p) {
+                at += span;
+                span *= 2;
+            }
+            if (span > n_donors - at) span = n_donors - at;
+            at += psm_lower_bound(donor + at, span, p);
+            left = at - 1;
+            if (left > prev && donor[left-1] == donor[left])
+                left = prev + psm_lower_bound(donor + prev, left - prev, donor[left]);
+        }
+        size_t jm = at;
+        if (check && at > 0 && at < n_donors)
+            close |= fabs((p - donor[at - 1]) - (donor[at] - p)) <= PSM_CLOSE_GAP;
         if (at == n_donors || (at > 0 && fabs(p - donor[at - 1]) <= fabs(p - donor[at])))
-            jm = psm_lower_bound(donor, n_donors, donor[at - 1]);
+            jm = left;
         if (!(fabs(p - donor[jm]) < cal)) continue;
         uint32_t n = 0;
         list[n++] = (perm_idx_t)(j0 + (ssize_t)jm);
@@ -440,6 +472,8 @@ static void psm_nearest(const double *ps, ssize_t i0, ssize_t i1, ssize_t j0, ss
         size_t p1 = jm + 1;
         while ((int)n < neighbors) {
             size_t pick;
+            if (check && p0 >= 0 && p1 < n_donors)
+                close |= fabs(fabs(p - donor[p0]) - fabs(p - donor[p1])) <= PSM_CLOSE_GAP;
             if (p0 >= 0 && (p1 >= n_donors || fabs(p - donor[p0]) <= fabs(p - donor[p1])))
                 pick = (size_t)p0--;
             else if (p1 < n_donors)
@@ -452,6 +486,7 @@ static void psm_nearest(const double *ps, ssize_t i0, ssize_t i1, ssize_t j0, ss
         out->count[t] = n;
     }
     out->len = (size_t)n_targets * (size_t)neighbors;
+    return close;
 }
 
 /* Outputs, by filtered row */
@@ -460,6 +495,7 @@ typedef struct
     double *weight, *support, *nn, *id, *ids, *pdif;
     double **matched; /* ny outcomes */
     double **self;    /* nself: the outcomes' same-arm values, then the score columns' */
+    size_t rows;      /* column stride of _n1, ..., _nK in ids */
     int neighbors, ny, nself;
 } psm_outputs;
 
@@ -490,7 +526,7 @@ static void psm_apply(const psm_lists *l, ssize_t i0, ssize_t i1, const psm_orde
         o->nn[row] = (double)n;
         if (o->ids) {
             for (uint32_t m = 0; m < n && (int)m < o->neighbors; m++)
-                o->ids[row * (size_t)o->neighbors + m] = (double)list[m] + 1.0;
+                o->ids[m * o->rows + row] = (double)list[m] + 1.0;
         }
         if (o->pdif) o->pdif[row] = fabs(ps[i0 + t] - ps[list[0]]);
         for (int k = 0; k < o->ny; k++) {
@@ -832,6 +868,7 @@ static ST_retcode psm_store(const psm_store_col *cols, size_t ncols, size_t n,
 {
     const size_t rows = fill_rows ? fill_rows : n;
     if (!ncols || !rows) return 0;
+    if (fill_rows == n) fill_rows = 0; /* no gaps in the observation map */
     const int threads = psm_threads(rows);
     ST_retcode first_rc = 0;
 #pragma omp parallel num_threads(threads) if (threads > 1)
@@ -1707,6 +1744,7 @@ static int psm_outside_build(psm_outside *o, const perm_idx_t *obs_map, size_t n
         o->obs[k++] = (perm_idx_t)obs;
     }
     o->n = k;
+    int inverted = 0;
     for (size_t j = 0; j < k; j++) {
         double v = SV_missval;
         int rc = SF_vdata(pscore_var, (ST_int)o->obs[j], &v);
@@ -1714,10 +1752,64 @@ static int psm_outside_build(psm_outside *o, const perm_idx_t *obs_map, size_t n
         o->score[j] = v;
         keys[j].key = psm_radix_key(descending && !psm_missing(v, SV_missval) ? -v : v);
         keys[j].at = (uint32_t)j;
+        inverted |= j && keys[j].key < keys[j - 1].key;
     }
-    psm_radix_t *sorted = psm_radix_sort(keys, spare, k, hist, psm_threads(k));
+    /* Estimated scores outside the sample are usually all missing. */
+    psm_radix_t *sorted = inverted ? psm_radix_sort(keys, spare, k, hist, psm_threads(k)) : keys;
     for (size_t r = 0; r < k; r++) o->id[sorted[r].at] = (double)(first + r + 1);
     return 0;
+}
+
+/* Probability prediction for a complete, full-rank binary fit. The plugin
+ * list contains the regressors in e(b) order followed by the destination.
+ * Compute the index in column order and add the intercept last. */
+static ST_retcode psm_predict(const char *args)
+{
+    char name[64];
+    int probit;
+    const int k = SF_nvars() - 1;
+    if (k < 1 || sscanf(args, " %63s %d", name, &probit) != 2 || (probit != 0 && probit != 1))
+        return 198;
+    double *b = ctools_safe_malloc2((size_t)k + 1, sizeof(double));
+    if (!b) return 920;
+    for (int j = 0; j <= k; j++) {
+        ST_retcode rc = SF_mat_el(name, 1, j + 1, &b[j]);
+        if (rc) {
+            free(b);
+            return rc;
+        }
+    }
+    const size_t n = (size_t)SF_nobs();
+    const int threads = psm_threads(n);
+    int error = 0, saturated = 0;
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)                  \
+    reduction(max : error) reduction(| : saturated)
+    for (size_t i = 0; i < n; i++) {
+        const ST_int obs = (ST_int)(i + 1);
+        double xb = 0.0;
+        int rc = 0;
+        for (int j = 0; j < k; j++) {
+            double x;
+            rc = SF_vdata(j + 1, obs, &x);
+            if (rc) break;
+            xb += x * b[j];
+        }
+        if (!rc) {
+            xb += b[k];
+            double p;
+            if (probit) p = 0.5 * erfc(-xb * 0.70710678118654752440);
+            else {
+                const double e = exp(-fabs(xb));
+                p = xb < 0.0 ? e / (1.0 + e) : 1.0 / (1.0 + e);
+            }
+            if (!(p > 0.0 && p < 1.0)) saturated = 1;
+            else rc = SF_vstore(k + 1, obs, p);
+        }
+        if (rc > error) error = rc;
+    }
+    free(b);
+    if (error) return error;
+    return saturated ? 498 : 0;
 }
 
 ST_retcode cpsmatch_main(const char *args)
@@ -1734,6 +1826,7 @@ ST_retcode cpsmatch_main(const char *args)
     {
         const char *a = args;
         while (*a == ' ') a++;
+        if (!strncmp(a, "predict ", 8)) return psm_predict(a + 8);
         if (!strncmp(a, "ai2016", 6) && (a[6] == ' ' || a[6] == '\0'))
             return cpsmatch_ai2016_main(a + 6);
         if (!strncmp(a, "mnn", 3) && (a[3] == ' ' || a[3] == '\0'))
@@ -1789,8 +1882,12 @@ ST_retcode cpsmatch_main(const char *args)
 
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
-    int load_flags =
-        CTOOLS_LOAD_NO_SORT_ORDER | (opts.touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF);
+    /* The ado counted the final marker after score and outcome exclusions.
+     * An all-row sample needs neither another marker scan nor compaction. */
+    int selection = CTOOLS_LOAD_CHECK_IF;
+    if (opts.touse)
+        selection = opts.nobs == (size_t)SF_nobs() ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_MARKER;
+    int load_flags = CTOOLS_LOAD_NO_SORT_ORDER | selection;
     stata_retcode load_rc =
         ctools_data_load(&filtered, var_indices, (size_t)nvars, 0, 0, load_flags);
     free(var_indices);
@@ -1812,6 +1909,7 @@ ST_retcode cpsmatch_main(const char *args)
     /* Every buffer is allocated before the first store */
     const size_t nr = n_rows ? n_rows : 1;
     psm_outputs out = {0};
+    out.rows = n_rows;
     out.neighbors = K;
     out.ny = ny;
     out.nself = nself;
@@ -1830,10 +1928,10 @@ ST_retcode cpsmatch_main(const char *args)
     size_t *chunk = ctools_safe_calloc2((size_t)threads + 1, sizeof(size_t));
     double *ps_pos = ctools_safe_malloc2(nr, sizeof(double));
     double *wpos = nearest ? ctools_safe_malloc2(nr, sizeof(double)) : NULL;
-    unsigned char *used = ctools_safe_malloc2(nr, 1);
-    size_t *target_rows = ctools_safe_malloc2(nr, sizeof(size_t));
-    size_t *donor_rows = ctools_safe_malloc2(nr, sizeof(size_t));
-    sorted_control_t *donor_sorted = ctools_safe_malloc2(nr, sizeof(sorted_control_t));
+    unsigned char *used = nearest ? ctools_safe_malloc2(nr, 1) : NULL;
+    size_t *target_rows = nearest ? NULL : ctools_safe_malloc2(nr, sizeof(size_t));
+    size_t *donor_rows = nearest ? NULL : ctools_safe_malloc2(nr, sizeof(size_t));
+    sorted_control_t *donor_sorted = nearest ? NULL : ctools_safe_malloc2(nr, sizeof(sorted_control_t));
     double *arm_made = opts.make_arm ? ctools_safe_malloc2(nr, sizeof(double)) : NULL;
     cpsmatch_xsum *xwork =
         opts.effects ? ctools_safe_malloc2((size_t)threads * CPSMATCH_EFFECT_SUMS,
@@ -1849,7 +1947,7 @@ ST_retcode cpsmatch_main(const char *args)
     out.pdif = opts.pdif_idx > 0 ? ctools_safe_malloc2(nr, sizeof(double)) : NULL;
     int failed = !ycol || !yeff || !xcol || !ypos || !out.matched || !out.self || !order ||
                  !order_tmp || !radix || !radix_spare || !hist || !chunk || !ps_pos ||
-                 (nearest && !wpos) || !used || !target_rows || !donor_rows || !donor_sorted ||
+                 (nearest ? (!wpos || !used) : (!target_rows || !donor_rows || !donor_sorted)) ||
                  (opts.make_arm && !arm_made) || (opts.effects && !xwork) || !store_cols ||
                  !out.weight || !out.support || !out.nn || (opts.out_match_idx > 0 && !out.id) ||
                  (opts.neighbor_ids_idx > 0 && !out.ids) || (opts.pdif_idx > 0 && !out.pdif);
@@ -1867,17 +1965,15 @@ ST_retcode cpsmatch_main(const char *args)
     /* rows outside the sample, for _id (and the one-row ai() arm) */
     psm_outside outside = {0};
     const int need_outside = nearest && (opts.outside_ids || (opts.single && opts.ai > 0));
-    size_t nobs_all = 0;
-    if (!failed && need_outside) {
-        nobs_all = (size_t)SF_nobs();
-        size_t n_out = nobs_all > n_rows ? nobs_all - n_rows : 0;
-        size_t m = n_out ? n_out : 1;
+    const size_t nobs_all = need_outside ? (size_t)SF_nobs() : 0;
+    if (!failed && nobs_all > n_rows) {
+        const size_t m = nobs_all - n_rows;
         outside.obs = ctools_safe_malloc2(m, sizeof(perm_idx_t));
         outside.score = ctools_safe_malloc2(m, sizeof(double));
         outside.id = ctools_safe_malloc2(m, sizeof(double));
         psm_radix_t *ok = ctools_safe_malloc2(m, sizeof(psm_radix_t));
         psm_radix_t *os = ctools_safe_malloc2(m, sizeof(psm_radix_t));
-        size_t *oh = ctools_safe_malloc2((size_t)psm_threads(n_out) * PSM_RADIX_BUCKETS, sizeof(size_t));
+        size_t *oh = ctools_safe_malloc2((size_t)psm_threads(m) * PSM_RADIX_BUCKETS, sizeof(size_t));
         if (!outside.obs || !outside.score || !outside.id || !ok || !os || !oh) failed = 1;
         else if ((rc = psm_outside_build(&outside, obs_map, n_rows, nobs_all, opts.pscore_idx,
                                          opts.descending, n_rows, ok, os, oh)))
@@ -1956,7 +2052,7 @@ ST_retcode cpsmatch_main(const char *args)
         for (size_t i = lo; i < hi; i++) {
             out.weight[i] = out.support[i] = out.nn[i] = SV_missval;
             if (out.id) out.id[i] = SV_missval;
-            if (out.ids) for (int m = 0; m < K; m++) out.ids[i * (size_t)K + m] = SV_missval;
+            if (out.ids) for (int m = 0; m < K; m++) out.ids[m * n_rows + i] = SV_missval;
             if (out.pdif) out.pdif[i] = SV_missval;
             for (int k = 0; k < ny; k++) if (out.matched[k]) out.matched[k][i] = SV_missval;
             for (int j = 0; j < nself; j++) out.self[j][i] = SV_missval;
@@ -2006,9 +2102,12 @@ ST_retcode cpsmatch_main(const char *args)
     }
     const ssize_t c0 = (ssize_t)bin_start[1], c1 = (ssize_t)bin_start[2] - 1;
     const ssize_t t0 = (ssize_t)bin_start[3], t1 = (ssize_t)bin_start[4] - 1;
-#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+    int refit = 0;
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1) reduction(| : refit)
     for (size_t p = 0; p < n_valid; p++) {
         const size_t row = order[p].row;
+        if (opts.check_scores && p && order[p].arm == order[p - 1].arm)
+            refit |= order[p].key - order[p - 1].key <= PSM_CLOSE_GAP;
         ps_pos[p] = ps[row];
         if (out.id) out.id[row] = (double)p + 1.0;
         if (wpos) wpos[p] = out.weight[row];
@@ -2023,20 +2122,28 @@ ST_retcode cpsmatch_main(const char *args)
     if (nearest) {
         /* passes: with ate the controls to the treated first, then the
          * treated to the controls */
-        for (int pass = opts.ate ? 0 : 1; pass < 2 && !rc; pass++) {
+        for (int pass = opts.ate ? 0 : 1; pass < 2 && !rc && !refit; pass++) {
             ssize_t i0 = pass ? t0 : c0, i1 = pass ? t1 : c1;
             ssize_t j0 = pass ? c0 : t0, j1 = pass ? c1 : t1;
             size_t n_t = i1 >= i0 ? (size_t)(i1 - i0 + 1) : 0;
             int fast = opts.with_replace && !opts.ties && j1 >= j0;
             if (psm_lists_init(&lists, n_t, fast ? n_t * (size_t)K : n_t + 16)) { rc = 920; break; }
-            if (fast && n_t) psm_nearest(ps_pos, i0, i1, j0, j1, K, cal, &lists, psm_threads(n_t));
+            if (fast && n_t)
+                refit = psm_nearest(ps_pos, i0, i1, j0, j1, K, cal, &lists, psm_threads(n_t),
+                                    opts.check_scores);
             else if (n_t && psm_scan(ps_pos, (ssize_t)n_valid, i0, i1, j0, j1, 0, K, cal,
                                      opts.ties, !opts.with_replace, used, &lists)) {
                 rc = 920;
                 break;
             }
+            if (refit) break;
             if (n_t) psm_apply(&lists, i0, i1, order, ps_pos, wpos, ypos, &out, psm_threads(n_t));
             psm_lists_free(&lists);
+        }
+        if (refit) {
+            /* No observations or effect statistics have been published. */
+            rc = SF_macro_save("_psm_refit", "1");
+            goto cleanup;
         }
 #pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
         for (size_t p = 0; p < n_valid; p++) out.weight[order[p].row] = wpos[p];
@@ -2289,15 +2396,11 @@ ST_retcode cpsmatch_main(const char *args)
             store_cols[nc++] = (psm_store_col){out.self[j], var};
         }
         if (opts.make_arm && opts.arm_idx > 0) store_cols[nc++] = (psm_store_col){arm_made, opts.arm_idx};
+        /* Write every neighbor ID in the same tile pass as the outcomes. */
+        for (int m = 0; out.ids && m < K; m++)
+            store_cols[nc++] = (psm_store_col){out.ids + m * n_rows, opts.neighbor_ids_idx + m};
         const size_t fill_rows = opts.fill ? (size_t)SF_nobs() : 0;
         rc = psm_store(store_cols, nc, n_rows, obs_map, fill_rows);
-        /* _n1.._nK: column m of the row-major ids, through a strided copy */
-        for (int m = 0; out.ids && m < K && !rc; m++) {
-            double *col = ps_pos; /* free by now: reuse as the column */
-            for (size_t i = 0; i < n_rows; i++) col[i] = out.ids[i * (size_t)K + m];
-            psm_store_col one = {col, opts.neighbor_ids_idx + m};
-            rc = psm_store(&one, 1, n_rows, obs_map, fill_rows);
-        }
         if (!rc && out.id && opts.outside_ids && outside.n) {
             psm_store_col one = {outside.id, opts.out_match_idx};
             rc = psm_store(&one, 1, outside.n, outside.obs, 0);

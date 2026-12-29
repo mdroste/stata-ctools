@@ -1,5 +1,6 @@
 #include "cppmlhdfe_internal.h"
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include "cppmlhdfe_separation.h"
 
@@ -503,6 +504,128 @@ static ST_int ppml_relu_nothing_left(const PPML_Options *options, HDFE_State *S,
                               plan);
 }
 
+/* To rule out separation by the effects alone, it suffices to prove that
+ * their design on positive outcomes has full rank after omitting one
+ * reference level per effect except the largest. Difference within that
+ * effect, using one positive row per level. A full set of pivots modulo
+ * two exhibits an odd determinant, hence a nonsingular real minor. Failure
+ * to find it says nothing and leaves the ordinary screen in charge. */
+static int ppml_positive_fe_rank(const HDFE_State *S, const ST_double *y, ST_int N)
+{
+    enum { max_cols = 1024 };
+    if (S->G < 3 || S->G > 10 || N < 100000)
+        return 0;
+    ST_int base[10], order[10], m = 0;
+    /* Eliminate the sparsest columns first. */
+    for (ST_int g = 0; g < S->G; g++)
+    {
+        if (S->factors[g].slope || S->factors[g].num_levels < 1)
+            return 0;
+        ST_int j = g;
+        while (j && S->factors[g].num_levels > S->factors[order[j - 1]].num_levels)
+        {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = g;
+    }
+    const ST_int B = order[0];
+    const ST_int L = S->factors[B].num_levels;
+    if (L > N / 32 || L > 65536)
+        return 0;
+    for (ST_int j = 1; j < S->G; j++)
+    {
+        const ST_int g = order[j];
+        if (S->factors[g].num_levels - 1 > max_cols - m)
+            return 0;
+        base[g] = m;
+        m += S->factors[g].num_levels - 1;
+    }
+    if (!m)
+        return 0;
+    const ST_int words = (m + 63) / 64;
+    const ST_int *lev = S->factors[B].levels;
+    ST_int *anchor = calloc((size_t)L, sizeof(*anchor));
+    uint64_t *basis = calloc((size_t)m * words, sizeof(*basis));
+    int rank = 0;
+    if (!anchor || !basis)
+        goto done;
+    ST_int left = L;
+    /* A firm-sorted panel can have its last new level near the very
+     * end. Try the start of every run before scanning the prefix. Only
+     * observed positive rows with the corresponding level count. */
+    if (lev[0] == lev[1] && N % L == 0)
+    {
+        const ST_int width = N / L;
+        for (ST_int start = 0; start < N; start += width)
+            for (ST_int i = start; i < start + 16; i++)
+                if (y[i] > 0 && !anchor[lev[i] - 1])
+                {
+                    anchor[lev[i] - 1] = i + 1;
+                    left--;
+                    break;
+                }
+    }
+    const ST_int stop = N / 8 < 24 * L ? N / 8 : 24 * L;
+    for (ST_int i = 0; i < stop && left; i++)
+        if (y[i] > 0 && !anchor[lev[i] - 1])
+        {
+            anchor[lev[i] - 1] = i + 1;
+            left--;
+        }
+    if (left)
+        goto done;
+    /* Spread the probes over the sample to include time effects. Bound
+     * the work on dependent rows, which may eliminate many pivots without
+     * adding one. The 1,024-column limit caps the basis at 128 KiB. */
+    int budget = 512 * m;
+    for (ST_int i = 0; i < 12 * m && rank < m; i++)
+    {
+        const ST_int r = (ST_int)((long long)(i % 127) * N / 127) + i / 127;
+        if (r >= N)
+            break;
+        const ST_int q = anchor[lev[r] - 1] - 1;
+        if (r == q || !(y[r] > 0))
+            continue;
+        uint64_t row[max_cols / 64] = {0};
+        for (ST_int g = 0; g < S->G; g++)
+        {
+            if (g == B)
+                continue;
+            const ST_int *v = S->factors[g].levels;
+            const ST_int a = base[g] + v[r] - 2, b = base[g] + v[q] - 2;
+            if (v[r] > 1)
+                row[a / 64] ^= UINT64_C(1) << (a % 64);
+            if (v[q] > 1)
+                row[b / 64] ^= UINT64_C(1) << (b % 64);
+        }
+        for (ST_int j = 0; j < words; j++)
+        {
+            while (row[j])
+            {
+                const int pivot = 64 * j + __builtin_ctzll(row[j]);
+                uint64_t *p = basis + (size_t)pivot * words;
+                if (!p[j])
+                {
+                    memcpy(p + j, row + j, (size_t)(words - j) * sizeof(*row));
+                    rank++;
+                    break;
+                }
+                if (--budget == 0)
+                    goto done;
+                for (ST_int k = j; k < words; k++)
+                    row[k] ^= p[k];
+            }
+            if (row[j])
+                break;
+        }
+    }
+done:
+    free(basis);
+    free(anchor);
+    return rank == m;
+}
+
 ST_int ppml_relu_ex4(const PPML_Options *options, HDFE_State *S, const ST_double *y,
                      const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
                      ST_double *certificate, ST_int *iterations, hdfe_coef_plan *plan,
@@ -518,6 +641,8 @@ ST_int ppml_relu_ex4(const PPML_Options *options, HDFE_State *S, const ST_double
     for (ST_int i = 0; i < N; i++)
         zeros += y[i] == 0;
     if (!zeros)
+        return 0;
+    if (known && known->pairs && (known->clear || !K) && ppml_positive_fe_rank(S, y, N))
         return 0;
     /* q (N (K + 1)) and u (N), from the caller's scratch when there is one;
      * r, fit and last only past the screen */

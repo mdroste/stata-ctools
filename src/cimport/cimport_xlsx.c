@@ -688,6 +688,36 @@ static bool shared_strings_callback(const xlsx_xml_event *event, void *user_data
     return true;
 }
 
+static const char *xlsx_markup_end(const char *lt, const char *end);
+
+/* After validation and the opening sst event, consume complete, plain
+ * <si><t> items directly into the preallocated pool. Hand everything from
+ * the first other item (rich text, CDATA, underestimated uniqueCount, ...)
+ * to the event parser, still at the same element depth. */
+static const char *xlsx_plain_items(XLSXContext *ctx, const char *p, const char *end)
+{
+    while (ctx->num_shared_strings < ctx->shared_strings_capacity) {
+        while (p < end && isspace((unsigned char)*p)) p++;
+        if (end - p < 16 || memcmp(p, "<si><t>", 7)) break;
+        const char *value = p + 7;
+        const char *lt = memchr(value, '<', (size_t)(end - value));
+        if (!lt || end - lt < 9 || memcmp(lt, "</t></si>", 9)) break;
+        size_t n = (size_t)(lt - value);
+        if (n >= ctx->shared_strings_pool_size - ctx->shared_strings_pool_used) break;
+        char *dst = ctx->shared_strings_pool + ctx->shared_strings_pool_used;
+        memcpy(dst, value, n);
+        dst[n] = 0;
+        if (memchr(dst, '&', n) || memchr(dst, '\r', n))
+            n = xlsx_xml_decode_text(dst, n);
+        if (memchr(dst, '_', n)) n = xlsx_decode_ooxml(dst, n);
+        ctx->shared_strings[ctx->num_shared_strings] = dst;
+        ctx->shared_string_lengths[ctx->num_shared_strings++] = (uint32_t)n;
+        ctx->shared_strings_pool_used += n + 1;
+        p = lt + 9;
+    }
+    return p;
+}
+
 /* Inner: parse shared strings from pre-extracted buffer (does not free data) */
 static ST_retcode xlsx_parse_shared_strings_buf(XLSXContext *ctx, const void *data, size_t size)
 {
@@ -697,8 +727,24 @@ static ST_retcode xlsx_parse_shared_strings_buf(XLSXContext *ctx, const void *da
     xlsx_xml_parser *parser = xlsx_xml_parser_create(shared_strings_callback, &state);
     if (!parser) return 920;
 
-    bool success = xlsx_xml_validate_document(data, size, "sst") &&
-                   xlsx_xml_parse(parser, (const char *)data, size, true);
+    bool success = xlsx_xml_validate_document(data, size, "sst");
+    if (success) {
+        const char *p = data, *end = p + size;
+        const char *root = p;
+        if (end - root >= 5 && !memcmp(root, "<?xml", 5)) {
+            const char *gt = xlsx_markup_end(root, end);
+            if (gt) root = gt + 1;
+        }
+        while (root < end && isspace((unsigned char)*root)) root++;
+        if (end - root >= 5 && !memcmp(root, "<sst ", 5)) {
+            const char *gt = xlsx_markup_end(root, end);
+            if (gt) {
+                success = xlsx_xml_parse(parser, p, (size_t)(gt + 1 - p), false);
+                if (success) p = xlsx_plain_items(ctx, gt + 1, end);
+            }
+        }
+        if (success) success = xlsx_xml_parse(parser, p, (size_t)(end - p), true);
+    }
     xlsx_xml_parser_destroy(parser);
     free(state.text);
 

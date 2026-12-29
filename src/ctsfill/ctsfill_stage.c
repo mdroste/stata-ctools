@@ -401,19 +401,6 @@ stata_retcode ctsf_store_layout(const ctsf_stage *st, const ctsf_plan *plan, int
     if (rc)
         return rc;
 
-    /* An added row: missing values (empty strings) but for panel and time,
-     * which come from the plan */
-    char *blank = NULL;
-    if (plan)
-    {
-        blank = (char *)calloc(1, stride);
-        if (!blank)
-            return STATA_ERR_MEMORY;
-        for (size_t j = 0; j < nvars; j++)
-            if (st->type[j] != CTSF_TYPE_STR)
-                ctsf_encode(blank + st->offset[j], st->type[j], SV_missval);
-    }
-
     const size_t tile_rows = ctsf_tile_rows(stride);
     const int threads = ctsf_io_threads(n_out, nvars + (gen_var > 0));
     const uint32_t *src = plan ? plan->src : NULL;
@@ -421,88 +408,69 @@ stata_retcode ctsf_store_layout(const ctsf_stage *st, const ctsf_plan *plan, int
     (void)threads;
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
-        /* The restore writes the staged rows in place and allocates nothing,
-         * so that it still works when memory has run out */
-        char *buf = plan ? (char *)ctools_safe_malloc2(tile_rows, stride) : NULL;
-        size_t *fillk = plan ? (size_t *)malloc(tile_rows * sizeof(size_t)) : NULL;
-        if (plan && (!buf || !fillk))
-            ctools_io_record_io_error(&error, STATA_ERR_MEMORY);
+        /* set obs on the empty dataset already initialized added rows
+         * to missing. Write only their keys, then copy the original rows
+         * straight from the stage. A restore overwrites every cell. */
+        const char *row[CTSF_STAGE_TILE_MAX_ROWS];
+        ST_int dest[CTSF_STAGE_TILE_MAX_ROWS];
 #pragma omp for schedule(dynamic, CTSF_CHUNK_TILES)
         for (size_t tile = 0; tile < n_out; tile += tile_rows)
         {
-            if ((plan && (!buf || !fillk)) || atomic_load(&error))
+            if (atomic_load(&error))
                 continue;
             const size_t count = n_out - tile < tile_rows ? n_out - tile : tile_rows;
-            const char *base = plan ? buf : st->rows + tile * stride;
-            for (size_t i = 0; plan && i < count; i++)
+            size_t kept = 0;
+            int key_rc = 0;
+            for (size_t i = 0; i < count && !key_rc; i++)
             {
-                const uint32_t s = src[tile + i];
-#if defined(__GNUC__) || defined(__clang__)
-                if (tile + i + 8 < n_out)
-                {
-                    const uint32_t ahead = src[tile + i + 8];
-                    if (!(ahead & CTSF_FILL_BIT))
-                        __builtin_prefetch(st->rows + (size_t)ahead * stride, 0, 0);
-                }
-#endif
+                const ST_int obs = (ST_int)(1 + tile + i);
+                const uint32_t s = src ? src[tile + i] : (uint32_t)(tile + i);
                 if (s & CTSF_FILL_BIT)
                 {
-                    memcpy(buf + i * stride, blank, stride);
-                    fillk[i] = s & ~CTSF_FILL_BIT;
+                    const size_t k = s & ~CTSF_FILL_BIT;
+                    key_rc = IO_VSTORE_FN(tcol + 1, obs, plan->fill_time[k]);
+                    if (!key_rc && pcol >= 0)
+                        key_rc = IO_VSTORE_FN(pcol + 1, obs, plan->fill_panel[k]);
                 }
                 else
                 {
-                    memcpy(buf + i * stride, st->rows + (size_t)s * stride, stride);
-                    fillk[i] = SIZE_MAX;
+                    dest[kept] = obs;
+                    row[kept] = st->rows + (size_t)s * stride;
+#if defined(__GNUC__) || defined(__clang__)
+                    if (plan && !plan->in_order)
+                        __builtin_prefetch(row[kept], 0, 1);
+#endif
+                    kept++;
                 }
+                if (!key_rc && gen_var > 0)
+                    key_rc = IO_VSTORE_FN(gen_var, obs, (s & CTSF_FILL_BIT) ? 1.0 : 0.0);
             }
-            const ST_int obs = (ST_int)(1 + tile);
+            if (key_rc)
+                ctools_io_record_io_error(&error, ctools_spi_status(key_rc, STATA_ERR_STATA_WRITE));
             for (size_t j = 0; j < nvars && !atomic_load(&error); j++)
             {
                 const ST_int idx = (ST_int)(j + 1);
-                const char *slot = base + st->offset[j];
+                const size_t offset = st->offset[j];
                 const int t = st->type[j];
                 int io_rc = 0;
                 if (t == CTSF_TYPE_STR)
                 {
                     ST_IIIS store_fn = (_stata_)->sstore;
-                    for (size_t i = 0; i < count && !io_rc; i++, slot += stride)
-                        io_rc = store_fn(idx, obs + (ST_int)i, (char *)slot);
+                    for (size_t i = 0; i < kept && !io_rc; i++)
+                        io_rc = store_fn(idx, dest[i], (char *)(row[i] + offset));
                 }
                 else
                 {
                     ST_IIID store_fn = IO_VSTORE_FN;
-                    const double *fill = !plan ? NULL
-                                         : (int)j == tcol ? plan->fill_time
-                                         : (int)j == pcol ? plan->fill_panel
-                                                          : NULL;
-                    for (size_t i = 0; i < count && !io_rc; i++, slot += stride)
-                    {
-                        double d = fill && fillk[i] != SIZE_MAX ? fill[fillk[i]]
-                                                                : ctsf_decode(slot, t);
-                        io_rc = store_fn(idx, obs + (ST_int)i, d);
-                    }
+                    for (size_t i = 0; i < kept && !io_rc; i++)
+                        io_rc = store_fn(idx, dest[i], ctsf_decode(row[i] + offset, t));
                 }
-                if (io_rc)
-                    ctools_io_record_io_error(&error,
-                                              ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
-            }
-            if (plan && gen_var > 0 && !atomic_load(&error))
-            {
-                ST_IIID store_fn = IO_VSTORE_FN;
-                int io_rc = 0;
-                for (size_t i = 0; i < count && !io_rc; i++)
-                    io_rc = store_fn((ST_int)gen_var, obs + (ST_int)i,
-                                     fillk[i] != SIZE_MAX ? 1.0 : 0.0);
                 if (io_rc)
                     ctools_io_record_io_error(&error,
                                               ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
             }
         }
-        free(buf);
-        free(fillk);
     }
-    free(blank);
     ctools_memory_barrier();
     return ctools_io_store_status((int)atomic_load(&error));
 }

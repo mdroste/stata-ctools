@@ -62,7 +62,7 @@ typedef struct
     size_t ngroups;  /* panels */
     size_t nadd;     /* added observations */
     size_t nout;     /* nobs + nadd */
-    uint32_t *src;   /* [nout] output layout, only when asked for */
+    uint32_t *src;   /* [nout] output layout, only if requested and nadd > 0 */
     double *fill_time;  /* [nadd] time of each added row, in output order */
     double *fill_panel; /* [nadd] its panel value (NULL without a panel) */
 } ctsf_plan;
@@ -71,9 +71,9 @@ void ctsf_plan_init(ctsf_plan *plan);
 void ctsf_plan_free(ctsf_plan *plan);
 void ctsf_plan_release(ctsf_plan *plan);
 
-/* Find the gaps as tsfill does and lay out the result. With want_src the
- * output layout src[] is built too. Returns 0, or STATA_ERR_MEMORY; the
- * outcome is plan->status. Nothing is allocated unless status is CTSF_OK. */
+/* Find the gaps as tsfill does. With want_src, build the output layout
+ * src[] if there are gaps. Returns 0 or STATA_ERR_MEMORY. See plan->status
+ * for the outcome. Nothing is allocated unless status is CTSF_OK. */
 int ctsf_plan_build(const ctsf_input *in, int want_src, ctsf_plan *plan);
 
 /*
@@ -110,9 +110,9 @@ int ctsf_parse_types(const char *list, size_t nvars, int *type, int *width);
 stata_retcode ctsf_stage_load(ctsf_stage *st, const int *type, const int *width, size_t nvars,
                               size_t nobs);
 
-/* Write the filled dataset into observations 1..nout: staged rows for the
-   original observations, missing values carrying the panel and time of the
-   added ones. tcol and pcol are the staged columns of the time and panel
+/* Write the filled dataset into observations 1..nout after set obs has
+   initialized every cell to missing. Copy the original rows and write the
+   keys of added rows. tcol and pcol are the staged columns of the time and panel
    variables (pcol < 0 without a panel); gen_var, when positive, is the plugin
    variable that receives 1 for added and 0 for original observations. With
    plan == NULL the staged rows are written back in their order into

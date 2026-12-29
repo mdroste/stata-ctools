@@ -1064,8 +1064,228 @@ static int remap_spec_codes(const double *values, ST_int N, uint32_t *code, int 
     return 0;
 }
 
-int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out,
-                              ST_int *num_levels, HDFE_RemapOrder *order)
+enum { REMAP_SMALL_CODES = 16384 };
+typedef struct
+{
+    ST_int *id, *first;
+    uint64_t *keys;
+    ST_int width; /* if positive, every block of width rows must be constant */
+    ST_int start, count;
+} remap_prefix;
+
+/* Sparse labels use the same prefix numbering with a bounded hash
+ * lookup. The ID, not the key, marks an occupied slot (zero is a key).
+ * Stop on long probe chains and let the ordinary remap handle them. */
+static inline ST_int remap_prefix_slot(const remap_prefix *q, double v)
+{
+    if (!q->keys)
+        return v >= 0 && v < REMAP_SMALL_CODES && (ST_int)v == v ? (ST_int)v : -1;
+    const uint64_t key = remap_key(v);
+    ST_int h = (ST_int)(remap_mix64(key) & (REMAP_SMALL_CODES - 1));
+    for (int i = 0; i < 32; i++)
+    {
+        if (!q->id[h] || q->keys[h] == key)
+            return h;
+        h = (h + 1) & (REMAP_SMALL_CODES - 1);
+    }
+    return -1;
+}
+
+/* When every label occurs twice in the prefix, it determines both
+ * numbering and the absence of singletons if the remaining values all
+ * match. A late code restarts the ordinary remap on the original doubles.
+ * Allow up to 1/12 of the rows for shuffled panels: in benchmarks/profiles.do
+ * the 5,000 firms can take more than 32K draws to occur twice at 1M rows. */
+static void remap_find_prefix(remap_prefix *q, const HDFE_RemapColumn *col, ST_int N)
+{
+    const double *values = col->values;
+    ST_int *levels = col->levels, *id = q->id, *first = q->first;
+    const ST_int limit = REMAP_SMALL_CODES;
+    const ST_int stop = N / 12 < 16 * limit ? N / 12 : 16 * limit;
+    /* A period variable in a balanced panel repeats one value over a
+     * whole block of units. Number the blocks in order, then verify every
+     * row as we fill. Even the last block must have at least two rows. */
+    if (values[0] == values[1] && values[0] == values[63])
+    {
+        ST_int width = 2;
+        while (width < stop && values[width] == values[0])
+            width++;
+        if (width >= 64 && width < stop && N % width == 0)
+        {
+            ST_int blocks = N / width, seen = 0;
+            for (ST_int j = 0; j < blocks; j++)
+            {
+                const double v = values[j * width];
+                if (!(v >= 0 && v < limit) || (ST_int)v != v)
+                    return;
+                if (!id[(ST_int)v])
+                {
+                    first[seen] = j * width;
+                    id[(ST_int)v] = ++seen;
+                }
+            }
+            q->width = width;
+            q->count = seen;
+            return;
+        }
+    }
+    if (remap_prefix_slot(q, values[0]) < 0 || remap_prefix_slot(q, values[63]) < 0)
+    {
+        q->keys = (uint64_t *)malloc(limit * sizeof(*q->keys));
+        if (!q->keys)
+            return;
+    }
+    ST_int L = 0, single = 0, i = 0;
+    for (; i < stop; i++)
+    {
+        const double v = values[i];
+        const ST_int h = remap_prefix_slot(q, v);
+        if (h < 0)
+            return;
+        /* Negative IDs have appeared once. The second occurrence clears
+         * the sign. Later repetitions need the same code without a branch. */
+        const ST_int prev = id[h];
+        const ST_int code = prev ? (prev < 0 ? -prev : prev) : L + 1;
+        if (!prev)
+        {
+            if (q->keys)
+            {
+                if (L >= limit / 2)
+                    return;
+                q->keys[h] = remap_key(v);
+            }
+            first[L++] = i;
+        }
+        id[h] = prev ? code : -code;
+        single += (prev == 0) - (prev < 0);
+        levels[i] = code;
+        /* Nearly unique labels are unlikely to fit the sparse table. */
+        if (q->keys && i == 1023 && L > 1000)
+            return;
+        if (!single && (i & 1023) == 1023)
+        {
+            i++;
+            break;
+        }
+    }
+    if (single)
+        return;
+    /* Screen out ordered data before starting another parallel pass. */
+    for (int s = 1; s <= 32; s++)
+    {
+        const double v = values[(size_t)(N - 1) * s / 32];
+        const ST_int h = remap_prefix_slot(q, v);
+        if (h < 0 || !id[h])
+            return;
+    }
+    q->start = i;
+    q->count = L;
+}
+
+/* Verify the proposed numbering and write a disjoint interval of rows.
+ * The first value of each constant run was checked in remap_find_prefix,
+ * even when the run crosses a boundary between workers. */
+static int remap_verify(const remap_prefix *q, const HDFE_RemapColumn *col, ST_int lo, ST_int hi)
+{
+    const double *values = col->values;
+    ST_int *levels = col->levels;
+    const ST_int *id = q->id;
+    int bad = 0;
+    if (q->width)
+    {
+        while (lo < hi)
+        {
+            const ST_int start = lo - lo % q->width;
+            const double v = values[start];
+            const ST_int code = id[(ST_int)v];
+            const ST_int end = start + q->width < hi ? start + q->width : hi;
+            for (ST_int i = lo; i < end; i++)
+            {
+                bad |= values[i] != v;
+                levels[i] = code;
+            }
+            lo = end;
+        }
+        return bad;
+    }
+    if (lo < q->start)
+        lo = q->start;
+    if (q->keys)
+    {
+        for (ST_int r = lo; r < hi; r++)
+        {
+            const ST_int h = remap_prefix_slot(q, values[r]);
+            if (h < 0 || !id[h])
+                return 1;
+            levels[r] = id[h];
+        }
+        return 0;
+    }
+    for (ST_int r = lo; r < hi; r++)
+    {
+        const double v = values[r];
+        const ST_int c = v >= 0 && v < REMAP_SMALL_CODES ? (ST_int)v : 0;
+        const ST_int level = id[c];
+        bad |= (v != c) | (level == 0);
+        levels[r] = level;
+    }
+    return bad;
+}
+
+static void remap_repeated(HDFE_RemapColumn *cols, ST_int G, ST_int N)
+{
+    if (N < 131072 || G < 1 || G > HDFE_REMAP_BATCH)
+        return;
+    remap_prefix q[HDFE_REMAP_BATCH] = {0};
+    ST_int *ids = (ST_int *)calloc((size_t)G * REMAP_SMALL_CODES, sizeof(*ids));
+    if (!ids)
+        return;
+    for (ST_int g = 0; g < G; g++)
+    {
+        q[g].id = ids + (size_t)g * REMAP_SMALL_CODES;
+        q[g].first = (ST_int *)malloc(REMAP_SMALL_CODES * sizeof(ST_int));
+    }
+    /* Number the prefixes independently. A single work queue then
+     * covers all columns, including runs crossing a 16K row boundary.
+     * The reduction records which columns need a full remap. */
+    enum { rows = 16384 };
+    const ST_int blocks = 1 + (N - 1) / rows;
+    unsigned bad = 0;
+#pragma omp parallel
+    {
+#pragma omp for schedule(dynamic, 1)
+        for (ST_int g = 0; g < G; g++)
+            if (q[g].first && cols[g].values && cols[g].levels)
+                remap_find_prefix(q + g, cols + g, N);
+#pragma omp for schedule(dynamic, 1) reduction(| : bad)
+        for (ST_int j = 0; j < G * blocks; j++)
+        {
+            const ST_int g = j / blocks;
+            if (!q[g].count)
+                continue;
+            const ST_int lo = (j % blocks) * rows;
+            const ST_int hi = N - lo < rows ? N : lo + rows;
+            if (remap_verify(q + g, cols + g, lo, hi))
+                bad |= 1u << g;
+        }
+    }
+    free(ids);
+    for (ST_int g = 0; g < G; g++)
+    {
+        free(q[g].keys);
+        if (!q[g].count || (bad & (1u << g)))
+        {
+            free(q[g].first);
+            continue;
+        }
+        *cols[g].num_levels = q[g].count;
+        cols[g].order->first_row = q[g].first;
+        cols[g].order->num_single = 0;
+    }
+}
+
+static int remap_ordered(const double *values, ST_int N, ST_int *levels_out,
+                         ST_int *num_levels, HDFE_RemapOrder *order, int try_prefix)
 {
     if (num_levels)
         *num_levels = 0;
@@ -1088,6 +1308,14 @@ int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out
             return -1;
         *num_levels = L;
         return 0;
+    }
+
+    if (try_prefix && N >= 131072)
+    {
+        HDFE_RemapColumn col = {values, levels_out, num_levels, order, 0};
+        remap_repeated(&col, 1, N);
+        if (*num_levels)
+            return 0;
     }
 
     int64_t vmin = 0, range = 0;
@@ -1139,6 +1367,29 @@ int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out
         remap_first_order(levels_out, N, 1, (size_t)L, B, &L, order, NULL, 0, NULL) == 0)
         return 0;
     return 1;
+}
+
+int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out,
+                              ST_int *num_levels, HDFE_RemapOrder *order)
+{
+    return remap_ordered(values, N, levels_out, num_levels, order, 1);
+}
+
+void hdfe_remap_columns_ordered(HDFE_RemapColumn *cols, ST_int G, ST_int N)
+{
+    for (ST_int g = 0; g < G; g++)
+    {
+        *cols[g].num_levels = 0;
+        *cols[g].order = (HDFE_RemapOrder){NULL, NULL, -1, 0};
+    }
+    if (ctools_hdfe_row_blocks(N) > 1)
+        remap_repeated(cols, G, N);
+    for (ST_int g = 0; g < G; g++)
+    {
+        HDFE_RemapColumn *col = &cols[g];
+        col->status = *col->num_levels ? 0 :
+            remap_ordered(col->values, N, col->levels, col->num_levels, col->order, 0);
+    }
 }
 
 int hdfe_remap_levels(const double *values, ST_int N, ST_int *levels_out, ST_int *num_levels)

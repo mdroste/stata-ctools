@@ -401,6 +401,17 @@ static ST_int ppml_pair_root(ST_int *parent, ST_int node)
     return node;
 }
 
+static inline int ppml_pair_join(ST_int *parent, unsigned char *positive, ST_int a, ST_int b)
+{
+    positive[a] = positive[b] = 1;
+    a = ppml_pair_root(parent, a);
+    b = ppml_pair_root(parent, b);
+    if (a == b) return 0;
+    if (a < b) parent[b] = a;
+    else parent[a] = b;
+    return 1;
+}
+
 ST_int ppml_pair_separated(const ST_double *y, const ST_int *first, ST_int first_levels,
     const ST_int *second, ST_int second_levels, ST_int N, ST_int *mask, int take,
     ST_double *certificate)
@@ -417,15 +428,31 @@ ST_int ppml_pair_separated(const ST_double *y, const ST_int *first, ST_int first
            *path = NULL, *next = NULL, *depth = NULL;
     if (!parent || !positive) goto done;
     for (size_t n = 0; n < nodes; n++) parent[n] = (ST_int)n;
+    /* With the larger effect in runs, a prefix misses most of its
+     * levels. Try two positive edges near each run start. The ordinary
+     * pass can revisit them safely: a repeated edge never joins trees. */
+    const ST_int units = first_levels > second_levels ? first_levels : second_levels;
+    const ST_int *unit = first_levels > second_levels ? first : second;
+    const ST_int width = N >= 100000 && units > 1 && units <= N / 32 && N % units == 0 &&
+                         unit[0] == unit[1] ? N / units : 0;
+    if (width) {
+        for (ST_int lo = 0; lo < N; lo += width) {
+            int hits = 0;
+            for (i = lo; i < lo + 16 && hits < 2; i++) {
+                if (!(y[i] > 0) || (mask && !mask[i])) continue;
+                hits++;
+                if (ppml_pair_join(parent, positive, first[i] - 1, first_levels + second[i] - 1)
+                    && --apart == 0) {
+                    rc = 0;
+                    goto done;
+                }
+            }
+        }
+    }
     for (i = 0; i < N; i++) {
         if (!(y[i] > 0) || (mask && !mask[i])) continue;
-        positive[first[i] - 1] = positive[first_levels + second[i] - 1] = 1;
-        ST_int a = ppml_pair_root(parent, first[i] - 1);
-        ST_int b = ppml_pair_root(parent, first_levels + second[i] - 1);
-        if (a == b) continue;
-        if (a < b) parent[b] = a;
-        else parent[a] = b;
-        if (--apart == 0) {
+        if (ppml_pair_join(parent, positive, first[i] - 1, first_levels + second[i] - 1)
+            && --apart == 0) {
             rc = 0;
             goto done;
         }
@@ -607,14 +634,17 @@ ST_int ppml_effects_settled(const ST_double *y, ST_int *const *levels,
     for (g = 0; g < G; g++) {
         const ST_int *lev = levels[g];
         ST_int *mark = parent + first[g];
-        for (i = 0; i < N; i++)
-            if (y[i] > 0) mark[lev[i] - 1] = 1;
-    }
-    for (size_t n = 0; n < nodes; n++)
-        if (!parent[n]) {
+        ST_int left = num_levels[g];
+        for (i = 0; i < N && left; i++)
+            if (y[i] > 0 && !mark[lev[i] - 1]) {
+                mark[lev[i] - 1] = 1;
+                left--;
+            }
+        if (left) {
             rc = 0;
             goto done;
         }
+    }
     if (G == 2) {
         rc = 1;
         goto done;

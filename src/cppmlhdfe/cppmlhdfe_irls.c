@@ -239,6 +239,30 @@ done:
     return rc;
 }
 
+/* Two regressors give five independent sums. Interleave them so the
+ * processor can work on the other four while a double-double addition
+ * finishes. Keep the same rounded left products, row order and output
+ * layout as the two calls to dd_dot_weighted_multi. */
+static CTOOLS_INLINE void ppml_normal_two_body(const int fused, const double *z,
+                                                const double *x, const double *y,
+                                                const double *w, ST_int len, dd_real *out)
+{
+    dd_real sums[5] = {{0}};
+    for (ST_int i = 0; i < len; i++) {
+        const double wx = w[i] * x[i], wy = w[i] * y[i];
+        const dd_real p[5] = {two_prod_as(fused, wx, z[i]), two_prod_as(fused, wx, x[i]),
+                              two_prod_as(fused, wy, z[i]), two_prod_as(fused, wy, x[i]),
+                              two_prod_as(fused, wy, y[i])};
+        for (int j = 0; j < 5; j++)
+            sums[j] = dd_add_d(dd_add_d(sums[j], p[j].hi), p[j].lo);
+    }
+    memcpy(out, sums, sizeof(sums));
+}
+CTOOLS_FMA_VARIANTS_VOID(static, ppml_normal_two,
+                         (const double *z, const double *x, const double *y, const double *w,
+                          ST_int len, dd_real *out),
+                         z, x, y, w, len, out)
+
 /* X'WX (K x K, symmetric) and X'Wz in double-double precision, matching
  * ppmlhdfe/reghdfe's quadcross(): small differences in each IRLS iteration
  * accumulate in the mu trajectory and are amplified through cond(X'WX) in the
@@ -267,10 +291,12 @@ static ST_retcode ppml_normal_equations(const ST_double *data, ST_int N, const S
     if (!part) return 920;
     int failed = 0;
 #ifdef _OPENMP
-    #pragma omp parallel if (nblocks > 8 && !omp_in_parallel())
+    #pragma omp parallel if (nblocks > 1 && !omp_in_parallel())
 #endif
     {
-        const ST_double **targets = (const ST_double **)malloc(((size_t)K + 1) * sizeof(*targets));
+        const ST_double *small[3];
+        const ST_double **targets = K <= 2 ? small :
+            (const ST_double **)malloc(((size_t)K + 1) * sizeof(*targets));
         if (!targets) {
 #ifdef _OPENMP
             #pragma omp atomic write
@@ -278,13 +304,19 @@ static ST_retcode ppml_normal_equations(const ST_double *data, ST_int N, const S
             failed = 1;
         }
 #ifdef _OPENMP
-        #pragma omp for schedule(static)
+        #pragma omp for schedule(dynamic, 1)
 #endif
         for (ST_int b = 0; b < nblocks; b++) {
             if (!targets) continue;
             const ST_int lo = b * PPML_NORMAL_BLOCK;
             const ST_int len = N - lo < PPML_NORMAL_BLOCK ? N - lo : PPML_NORMAL_BLOCK;
             dd_real *out = part + (size_t)b * npairs;
+            if (K == 2) {
+                const ST_double *x = data + (size_t)(cols ? cols[0] + 1 : 1) * N;
+                const ST_double *y = data + (size_t)(cols ? cols[1] + 1 : 2) * N;
+                ppml_normal_two(data + lo, x + lo, y + lo, w + lo, len, out);
+                continue;
+            }
             targets[0] = data + lo;
             for (ST_int a = 0; a < K; a++) {
                 const ST_double *xa = data + (size_t)((cols ? cols[a] : a) + 1) * N + lo;
@@ -293,7 +325,7 @@ static ST_retcode ppml_normal_equations(const ST_double *data, ST_int N, const S
                 out += a + 2;
             }
         }
-        free(targets);
+        if (targets != small) free(targets);
     }
     if (failed) { free(part); return 920; }
     size_t pair = 0;
@@ -346,8 +378,8 @@ static ST_retcode ppml_column_scale(const ST_double *x, ST_int N, ST_double *mea
     /* the mean's blocks, and in their pass the extremes, which are exact in
      * any order */
     ST_double lowest = DBL_MAX, highest = -DBL_MAX, smallest = DBL_MAX;
-    #pragma omp parallel for schedule(static) reduction(min : lowest, smallest)                   \
-        reduction(max : highest) if (nblocks > 8)
+    #pragma omp parallel for schedule(dynamic, 1) reduction(min : lowest, smallest)               \
+        reduction(max : highest) if (nblocks > 1)
     for (b = 0; b < nblocks; b++) {
         const ST_int lo = b * PPML_SCALE_BLOCK;
         const ST_int hi = (N - lo < PPML_SCALE_BLOCK) ? N : lo + PPML_SCALE_BLOCK;
@@ -383,7 +415,7 @@ static ST_retcode ppml_column_scale(const ST_double *x, ST_int N, ST_double *mea
 
     dd_real squares = {0.0, 0.0};
     if (max_delta > 0.0) {
-        #pragma omp parallel for schedule(static) if (nblocks > 8)
+        #pragma omp parallel for schedule(dynamic, 1) if (nblocks > 1)
         for (b = 0; b < nblocks; b++) {
             const ST_int lo = b * PPML_SCALE_BLOCK;
             const ST_int hi = (N - lo < PPML_SCALE_BLOCK) ? N : lo + PPML_SCALE_BLOCK;
@@ -437,13 +469,13 @@ static int ppml_weights_span_exceeds(const HDFE_State *S, const ppml_projection 
 static ST_retcode ppml_refit_fixed_effects(const PPML_Options *options, HDFE_State *S,
                                            ppml_projection *kept, const ST_double *X, ST_int N,
                                            ST_int K, const ST_double *beta, ST_double *eta,
-                                           ST_double *fe, ST_double *xb, int threads,
+                                           ST_double *fe, ST_double *xb, ST_double *save, int threads,
                                            int report)
 {
     /* f = eta - Xb, with Xb accumulated over the regressors in order from
      * zero (as ctools_matvec_add does): one pass over blocks of rows that
      * stay in the cache, the rows in parallel */
-    ppml_fixed_effect_part(X, N, K, beta, eta, fe);
+    ppml_fixed_effect_part(X, N, K, beta, eta, fe, save);
     HDFE_SolveResult projection = ppml_partial_kept(options, S, kept, fe, N, 1, threads);
     /* fe now holds f - P f to the projection's tolerance, which is relative
      * to f. A row far lighter than the others (a zero outcome whose mean
@@ -967,7 +999,7 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
                 if (!eta_refit || !eta_refit_prev) { output_rc = 920; break; }
                 memcpy(eta_refit, eta, (size_t)N * sizeof(ST_double));
                 output_rc = ppml_refit_fixed_effects(options, g_ppml_state, kept, X, N, K_x, irls_beta,
-                                                     eta_refit, fe_work, xb_work, num_threads, report);
+                                                     eta_refit, fe_work, xb_work, NULL, num_threads, report);
                 if (output_rc) break;
                 if (have_refit_prev) {
                     max_eta_change = 0.0;
@@ -1465,9 +1497,8 @@ ST_retcode ppml_final_solve(ppml_irls_io *io)
             eta_loop = io->eta_refit;
         }
         if (!eta_loop) { free(beta_full); output_rc = 920; goto ppml_cleanup; }
-        ppml_copy_rows(eta_loop, eta, N);
         output_rc = ppml_refit_fixed_effects(options, g_ppml_state, io->kept, X, N, K_x, beta_full,
-                                             eta, fe_work, xb_work, num_threads, report);
+                                             eta, fe_work, xb_work, eta_loop, num_threads, report);
         free(beta_full);
         if (output_rc) goto ppml_cleanup;
         /* mu = exp(eta + offset), floored, and the deviance at eta in one

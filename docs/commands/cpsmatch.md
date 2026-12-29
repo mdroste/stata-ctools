@@ -100,6 +100,35 @@ forms of `llr` ignore `caliper()`.
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display progress and elapsed times |
 
+On Stata 16 or later, `cpsmatch` can fit the score model in a temporary
+frame containing only the model variables and the selected observations.
+For samples of at least 100,000 observations, ordinary nearest-neighbor
+matching with replacement can use the C estimators in [`clogistic`](clogistic.md)
+and [`cprobit`](cprobit.md). The plugin computes the fitted probabilities
+and returns them to their original rows. This path supports multiple
+neighbors and `ate`. It requires a binary treatment, plain numeric
+regressors, full rank and convergence without exclusions.
+
+The order of floating-point operations differs from Stata's. The last
+digits of `_pscore` and `_pdif` can therefore differ. Before publishing
+matches, the plugin checks adjacent scores in each arm and the distances
+to competing donors at each rank. A gap within 64 double-precision
+machine epsilons triggers a refit with Stata and a fresh matching pass.
+This check does not change the tie rule or guarantee identical results
+for every ill-conditioned model. Use `pscore()` with Stata's predictions
+when the exact fitted probabilities matter.
+
+Options that impose score cutoffs, transform the score, or change the
+matching rule (including `common`, `caliper()`, `ties` and `ai()`) retain
+Stata's score estimation. For eligible full-rank fits this can use
+Stata's likelihood evaluator through `moptimize()`. Other fits go through
+`logit` or `probit`.
+
+Matching skips sorting when scores are already ordered within treatment
+and support groups. Equal scores retain their observation order. For
+`neighbor(#)`, the plugin writes all donor IDs in the same pass as the
+matched outcomes.
+
 `help cpsmatch` describes each option in full, including how `llr`, `ai()`,
 `noreplacement` and `ties` choose their matches.
 

@@ -319,17 +319,36 @@ static inline double csb_reg_col(const csb_job *job, size_t c, size_t i)
 }
 
 /* pass 1: nv; sc = (sum w, sum w x_c for c = 0..M-1) */
-static void csb_reg_pass1(const csb_job *job, const perm_idx_t *rows, size_t lo, size_t hi,
+static void csb_reg_pass1(const csb_job *job, int complete, size_t lo, size_t hi,
                           size_t *nv, double *sc)
 {
     const size_t M = job->K + 1;
     memset(sc, 0, 2 * (M + 1) * sizeof(double));
-    size_t cnt = 0;
-    for (size_t k = lo; k < hi; k++)
+    if (complete && !job->w)
     {
-        size_t i = rows ? rows[k] : k;
+        for (size_t c = 0; c < M; c++)
+        {
+            const double *x = c ? job->x[c - 1] : job->y;
+            double sum = 0, err = 0;
+            for (size_t i = lo; i < hi; i++)
+            {
+                dd_real t = two_sum(sum, x[i]);
+                sum = t.hi;
+                err += t.lo;
+            }
+            sc[2 + 2 * c] = sum;
+            sc[3 + 2 * c] = err;
+        }
+        *nv = hi - lo;
+        return;
+    }
+    size_t cnt = 0;
+    for (size_t i = lo; i < hi; i++)
+    {
         double wi;
-        if (!csb_reg_row(job, i, &wi))
+        if (complete)
+            wi = job->w ? job->w[i] : 1.0;
+        else if (!csb_reg_row(job, i, &wi))
             continue;
         cnt++;
         if (job->w)
@@ -352,18 +371,42 @@ static void csb_reg_pass1(const csb_job *job, const perm_idx_t *rows, size_t lo,
 }
 
 /* pass 2: sc = the upper triangle of sum (w' d_c1) d_c2, row by row */
-static void csb_reg_pass2(const csb_job *job, const perm_idx_t *rows, size_t lo, size_t hi,
+static void csb_reg_pass2(const csb_job *job, int complete, size_t lo, size_t hi,
                           double scale, const double *means, double *sc)
 {
     const size_t M = job->K + 1;
     const size_t npair = M * (M + 1) / 2;
     double d[CSB_MAX_REG + 1];
-    memset(sc, 0, 2 * npair * sizeof(double));
-    for (size_t k = lo; k < hi; k++)
+    /* Gathered groups and a complete first pass need no further row
+     * checks. Keep each compensated sum in registers, preserving the
+     * order of products and additions within each fixed block. */
+    if (complete && !job->w)
     {
-        size_t i = rows ? rows[k] : k;
+        size_t q = 0;
+        for (size_t a = 0; a < M; a++)
+        {
+            const double *x = a ? job->x[a - 1] : job->y;
+            const double mx = job->cons ? means[a] : 0;
+            for (size_t b = a; b < M; b++, q++)
+            {
+                const double *y = b ? job->x[b - 1] : job->y;
+                const double my = job->cons ? means[b] : 0;
+                double sum = 0, err = 0;
+                for (size_t i = lo; i < hi; i++)
+                    csb_acc(&sum, &err, x[i] - mx, y[i] - my);
+                sc[2 * q] = sum;
+                sc[2 * q + 1] = err;
+            }
+        }
+        return;
+    }
+    memset(sc, 0, 2 * npair * sizeof(double));
+    for (size_t i = lo; i < hi; i++)
+    {
         double wi;
-        if (!csb_reg_row(job, i, &wi))
+        if (complete)
+            wi = job->w ? job->w[i] : 1.0;
+        else if (!csb_reg_row(job, i, &wi))
             continue;
         for (size_t c = 0; c < M; c++)
             d[c] = csb_reg_col(job, c, i) - (job->cons ? means[c] : 0.0);
@@ -386,16 +429,17 @@ static void csb_reg_pass2(const csb_job *job, const perm_idx_t *rows, size_t lo,
 }
 
 /* pass 3: sc = (residual sum of squares, sum of the log scaled weights) */
-static void csb_reg_pass3(const csb_job *job, const perm_idx_t *rows, size_t lo, size_t hi,
+static void csb_reg_pass3(const csb_job *job, int complete, size_t lo, size_t hi,
                           double scale, const double *means, const double *b, double *sc)
 {
     const size_t K = job->K;
     memset(sc, 0, 4 * sizeof(double));
-    for (size_t k = lo; k < hi; k++)
+    for (size_t i = lo; i < hi; i++)
     {
-        size_t i = rows ? rows[k] : k;
         double wi;
-        if (!csb_reg_row(job, i, &wi))
+        if (complete)
+            wi = job->w ? job->w[i] : 1.0;
+        else if (!csb_reg_row(job, i, &wi))
             continue;
         double e = job->y[i] - (job->cons ? means[0] : 0.0);
         for (size_t j = 0; j < K; j++)
@@ -437,7 +481,7 @@ enum
 /* One pass over the blocks of the sample, the totals into tot (npair). With
  * threads > 1 the blocks run in parallel. Returns 0, or -1 when memory runs
  * out. */
-static int csb_reg_blocks(const csb_job *job, const perm_idx_t *rows, size_t n, int pass,
+static int csb_reg_blocks(const csb_job *job, int complete, size_t n, int pass,
                           double scale, const double *means, const double *b, int threads,
                           size_t *nv, dd_real *tot, size_t npair)
 {
@@ -461,11 +505,11 @@ static int csb_reg_blocks(const csb_job *job, const perm_idx_t *rows, size_t n, 
             size_t lo = blk * CSB_BLOCK, hi = lo + CSB_BLOCK < n ? lo + CSB_BLOCK : n;
             double *mine = sc + blk * 2 * npair;
             if (pass == CSB_PASS1)
-                csb_reg_pass1(job, rows, lo, hi, &cnt[blk], mine);
+                csb_reg_pass1(job, complete, lo, hi, &cnt[blk], mine);
             else if (pass == CSB_PASS2)
-                csb_reg_pass2(job, rows, lo, hi, scale, means, mine);
+                csb_reg_pass2(job, complete, lo, hi, scale, means, mine);
             else
-                csb_reg_pass3(job, rows, lo, hi, scale, means, b, mine);
+                csb_reg_pass3(job, complete, lo, hi, scale, means, b, mine);
         }
         for (size_t blk = 0; blk < nb; blk++)
         {
@@ -483,11 +527,11 @@ static int csb_reg_blocks(const csb_job *job, const perm_idx_t *rows, size_t n, 
             size_t lo = blk * CSB_BLOCK, hi = lo + CSB_BLOCK < n ? lo + CSB_BLOCK : n;
             size_t c = 0;
             if (pass == CSB_PASS1)
-                csb_reg_pass1(job, rows, lo, hi, &c, buf);
+                csb_reg_pass1(job, complete, lo, hi, &c, buf);
             else if (pass == CSB_PASS2)
-                csb_reg_pass2(job, rows, lo, hi, scale, means, buf);
+                csb_reg_pass2(job, complete, lo, hi, scale, means, buf);
             else
-                csb_reg_pass3(job, rows, lo, hi, scale, means, b, buf);
+                csb_reg_pass3(job, complete, lo, hi, scale, means, b, buf);
             csb_reg_add(tot, buf, npair);
             count += c;
         }
@@ -511,7 +555,7 @@ static int csb_reg_gather(const csb_job *job, const perm_idx_t *rows, size_t n, 
         s->buf = grown;
         s->cap = n ? n : 1;
     }
-    double *y = s->buf, *w = s->buf + (K + 1) * s->cap;
+    double *y = s->buf, *w = job->w ? s->buf + (K + 1) * s->cap : NULL;
     size_t m = 0;
     for (size_t k = 0; k < n; k++)
     {
@@ -522,7 +566,7 @@ static int csb_reg_gather(const csb_job *job, const perm_idx_t *rows, size_t n, 
         y[m] = job->y[i];
         for (size_t j = 0; j < K; j++)
             s->buf[(j + 1) * s->cap + m] = job->x[j][i];
-        w[m] = wi;
+        if (w) w[m] = wi;
         m++;
     }
     *view = *job;
@@ -530,7 +574,7 @@ static int csb_reg_gather(const csb_job *job, const perm_idx_t *rows, size_t n, 
     for (size_t j = 0; j < K; j++)
         xcols[j] = s->buf + (j + 1) * s->cap;
     view->x = xcols;
-    view->w = job->w ? w : NULL;
+    view->w = w;
     *nv = m;
     return 0;
 }
@@ -558,12 +602,11 @@ static int csb_regress(const csb_job *job0, const perm_idx_t *rows, size_t n, cs
         if (csb_reg_gather(job0, rows, n, s, &gathered, xcols, &n))
             return -1;
         job = &gathered;
-        rows = NULL;
     }
 
     /* The complete rows, their weights and the weighted sums */
     size_t nv = 0;
-    if (csb_reg_blocks(job, rows, n, CSB_PASS1, 0.0, NULL, NULL, threads, &nv, tot, M + 1))
+    if (csb_reg_blocks(job, rows != NULL, n, CSB_PASS1, 0.0, NULL, NULL, threads, &nv, tot, M + 1))
         return -1;
     if (nv == 0)
         return CSB_FAIL; /* regress: no observations */
@@ -605,7 +648,7 @@ static int csb_regress(const csb_job *job0, const perm_idx_t *rows, size_t n, cs
         means[c] = (tot[1 + c].hi + tot[1 + c].lo) / (job->w ? W_raw : (double)nv);
 
     /* Cross products of [y, X] about the means (with a constant) */
-    if (csb_reg_blocks(job, rows, n, CSB_PASS2, scale, means, NULL, threads, NULL, tot, npair))
+    if (csb_reg_blocks(job, nv == n, n, CSB_PASS2, scale, means, NULL, threads, NULL, tot, npair))
         return -1;
     {
         size_t q = 0;
@@ -644,7 +687,7 @@ static int csb_regress(const csb_job *job0, const perm_idx_t *rows, size_t n, cs
     }
 
     /* Residuals */
-    if (csb_reg_blocks(job, rows, n, CSB_PASS3, scale, means, b, threads, NULL, tot, 2))
+    if (csb_reg_blocks(job, nv == n, n, CSB_PASS3, scale, means, b, threads, NULL, tot, 2))
         return -1;
     double rss = tot[0].hi + tot[0].lo;
     const double lnw = tot[1].hi + tot[1].lo;

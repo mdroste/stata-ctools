@@ -50,7 +50,7 @@ plugin to save time and the expression and `if` condition use only:
 - `substr()`, `strlen()`, `length()`, `strpos()`, `upper()`, `lower()`,
   `trim()`, `ltrim()` and `rtrim()`, and their `str*()` names;
 - the random-number functions `runiform()`, `runiform(a,b)`,
-  `runiformint(a,b)`,
+  `runiformint(a,b)`, `rnormal()`, `rnormal(m)`, `rnormal(m,s)`,
   `rexponential(b)`, `rlogistic()`, `rlogistic(s)` and `rlogistic(m,s)`,
   whose arguments contain neither random-number functions nor `sum()`.
 
@@ -60,10 +60,15 @@ The minimum size is the first of these that applies:
 |---|---:|
 | Strings, or a random-number function other than `runiform()` | 20,000 |
 | `runiform()` | 30,000 |
-| `by:` | 300,000 |
+| `by:` | 150,000 |
 | An `if` condition, a subscript or `sum()` | 35,000 |
 | Functions or parentheses | 50,000 |
-| Other arithmetic | 120,000 |
+| Plain arithmetic with a simple `in` range of up to 20,000 rows and no options | 135,000 |
+| Other arithmetic with `in` | 120,000 |
+| Other arithmetic | 100,000 |
+
+The threshold for `in` refers to the whole dataset. Even for a single
+selected row, the new variable needs a missing value in every other row.
 
 Every result follows `generate`'s definition: the sign of zero, each extended
 missing value, `exp()`'s limits at ±709 and `x^y`'s term-by-term products for
@@ -83,9 +88,10 @@ Random-number functions continue Stata's own stream. After `set seed`,
 holds for Stata's default generator, the 64-bit Mersenne Twister (`set rng
 default` or `mt64`). With `kiss32` or `mt64s`, before the first `set seed` or
 random draw of a session, and when both the expression and the `if` condition draw,
-`cgenerate` runs `generate`. If the expression or the `if` condition uses
-`rnormal()` with zero, one or two arguments, `cgenerate` also runs `generate`
-so draws respect the version used to set the seed.
+`cgenerate` runs `generate`. A versioned `set seed` can change the rule
+Stata uses for normal draws. For `rnormal()`, `cgenerate` checks the rule
+with a trial draw and restores the saved state. It uses `generate` if the
+draw differs from the one the plugin expects.
 
 ### Math functions
 
@@ -168,13 +174,15 @@ times seven statements, each making ten new variables:
 `benchmarks/cgenerate.do` times these, by-group statements (`_n`, `_N`,
 lags and running sums within groups) and random draws (`runiform()`,
 `rnormal()`, `rnormal(2, 3)`, `runiformint(1, 6)`) at 100,000 and 1M
-observations. Writing a new column takes a large part of the time of arithmetic
+observations. The optional cases `runiform_ab`, `rexponential`, `rlogistic`
+and `rlogistic_ms` cover bounded uniforms and exponential and logistic draws.
+Writing a new column takes a large part of the time of arithmetic
 and functions, and `generate` writes it too; conditions, lags, random draws and
 especially strings gain more. The first
 new numeric variables of a Stata session, and those made after a wide dataset
 has been in memory, take `generate` two to four times as long as later ones;
 the published timings leave this out (see the
-[benchmark notes](../performance/README.md#compare-replace-generate-and-tsfill)). For random draws handled in C, `cgenerate` draws serially and writes in parallel.
+[benchmark notes](../performance/README.md#compare-replace-generate-and-tsfill)).
 
 ## How it works
 
@@ -185,10 +193,12 @@ written. A numeric statement, including a numeric result of strings (such as
 fills every observation in one parallel pass, missing outside `if` and
 `in`. A string statement is evaluated first, so the variable can be created
 with its final width, then written. `sum()` adds its terms in observation
-order; with `by:` each group is added by one thread. Random-number calls are
-drawn first, in one serial pass: the ado file passes `c(rngstate)` to the
-plugin, which continues the stream with Stata's own algorithms and returns
-the new state, set with `set rngstate` once the variable is in place. The
+order. With `by:` each group is added by one thread. For random draws, one
+thread advances the stream from `c(rngstate)` in Stata's evaluation order.
+For a single bounded uniform, exponential or logistic call with constant
+arguments over a contiguous range, workers can transform the resulting
+uniforms in parallel. The ado file sets the new state with `set rngstate`
+once the variable is in place. The
 expression engine is shared with [`creplace`](creplace.md).
 
 If a statement fails after the new variable exists, the variable is dropped
@@ -205,7 +215,7 @@ step the statement does not have is not shown.
 | Setup and cleanup | Parsing the expression in C, allocating and freeing buffers |
 | Find by-groups | Reading the `by:` variables and finding where groups start |
 | Data load | Reading the variables that the expression and `if` name |
-| Random draws | The serial pass that draws the random numbers |
+| Random draws | Drawing the random numbers and transforming the draws |
 | Running sums | Adding the terms of `sum()` |
 | Evaluate | Computing the expression and the `if` condition |
 | Data store | Writing the new variable |
@@ -226,8 +236,9 @@ another variable.
 
 After an estimation command, `e(sample)` is a hidden variable that Stata keeps
 behind the others, and adding a variable from Mata would rewrite the dataset to
-keep it there. `cgenerate` then has `generate` create the variable, which
-leaves `e(sample)` where it is, before the plugin fills it.
+keep it there. With plain numeric arithmetic, `cgenerate` lets `generate`
+create and fill the variable in one pass. For more expensive expressions,
+`generate` creates the variable and the plugin fills it.
 
 ## Stored results
 

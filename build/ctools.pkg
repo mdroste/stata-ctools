@@ -85,6 +85,7 @@ f cdecode.ado
 f cdecode.sthlp
 f cdestring.ado
 f creplace.ado
+f _creplace_probe.ado
 f creplace.sthlp
 f cgenerate.ado
 f cgenerate.sthlp

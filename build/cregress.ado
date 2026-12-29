@@ -617,15 +617,16 @@ program define _cregress_fit, eclass
         local est_names `names_all'
         local est_vars `termvars'
         local est_lev `termlev'
-        if strpos("`names_all'", ".") {
+        local base_vars
+        local base_lev
+        if `__fvn_ok' {
+            mata: _cregress_native_terms()
+        }
+        else if strpos("`names_all'", ".") {
             _ctools_fvsplit, names(`names_all') vars(`termvars')
             local is_base `r(base)'
             local est_names `r(names)'
             local est_vars `r(vars)'
-            if `__fvn_ok' {
-                _ctools_fvsplit, names(`names_all') vars(`termlev')
-                local est_lev `r(vars)'
-            }
         }
         local Kx : word count `est_vars'
         local K = `Kx' + 1
@@ -681,11 +682,6 @@ program define _cregress_fit, eclass
         * The source variables, each once, and every column's source and level;
         * with i.f terms built by the plugin, also each base level (the rows
         * _cregress_post copies into its small frame must show every level)
-        local base_vars
-        local base_lev
-        if `__fvn_ok' & "`is_base'" != "" {
-            mata: _cregress_bases("`is_base'", "`termvars'", "`termlev'")
-        }
         * (screen 3: every variable of the terms is read, to drop its missing
         * values, also one whose only level is the base)
         local extra = cond(`screen' == 3, "`fvbase'", "")
@@ -1043,7 +1039,7 @@ end
 * (2 x __cregress_ncover: source, level; those whose variable is a source),
 * and the caller's local ncover.
 capture mata: mata drop _cregress_columns()
-capture mata: mata drop _cregress_bases()
+capture mata: mata drop _cregress_native_terms()
 capture mata: mata drop _cregress_fvars()
 capture mata: mata drop _cregress_notes()
 capture mata: mata drop _cregress_combinations()
@@ -1133,27 +1129,26 @@ string scalar _cregress_fvars(string scalar terms)
     return(out)
 }
 
-/* The base levels among the terms (_ctools_fvnative's variables and levels):
- * the caller's locals base_vars and base_lev */
-void _cregress_bases(string scalar isbase, string scalar tvars, string scalar tlev)
+/* _ctools_fvnative produces only plain variables and single indicators.
+ * A b. level is a placeholder, a bn. level is estimated. Partition the
+ * names, sources and levels together, keeping base levels for H.
+ * With the parallel level scan, benchmarks/profiles.do regress_fe at 1M
+ * rows takes 27 ms vs 30.5 ms with separate passes over the terms. */
+void _cregress_native_terms()
 {
-    real rowvector base, lev
-    string rowvector v
-    real scalar t
-    string scalar bv, bl
+    string rowvector names, vars, levels
+    real rowvector base
 
-    base = strtoreal(tokens(isbase))
-    v = tokens(tvars)
-    lev = strtoreal(tokens(tlev))
-    bv = bl = ""
-    if (cols(v) != cols(base) | cols(lev) != cols(base)) return
-    for (t = 1; t <= cols(base); t++) {
-        if (!base[t] | lev[t] < 0) continue
-        bv = bv + " " + v[t]
-        bl = bl + " " + strofreal(lev[t], "%18.0g")
-    }
-    st_local("base_vars", bv)
-    st_local("base_lev", bl)
+    names = tokens(st_local("names_all"))
+    vars = tokens(st_local("termvars"))
+    levels = tokens(st_local("termlev"))
+    base = strpos(names, "b.") :> 0
+    st_local("is_base", invtokens(strofreal(base)))
+    st_local("est_names", invtokens(select(names, !base)))
+    st_local("est_vars", invtokens(select(vars, !base)))
+    st_local("est_lev", invtokens(select(levels, !base)))
+    st_local("base_vars", invtokens(select(vars, base)))
+    st_local("base_lev", invtokens(select(levels, base)))
 }
 
 /* combo1, combo2, ... in the caller: every combination of the cluster
@@ -1629,7 +1624,8 @@ program define _cregress_display, eclass
         }
         exit
     }
-    if "`header'" == "" _cregress_header
+    * The header only prints. The table also sets r(table) on quiet fits.
+    if c(noisily) & "`header'" == "" _cregress_header
     if "`table'" == "" {
         if "`header'" == "" di
         * _coef_table takes the Beta column from regress's internal results,
@@ -3059,7 +3055,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "11"
+    local __ado_protocol "12"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

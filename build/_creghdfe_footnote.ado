@@ -39,6 +39,13 @@ end
 program define _ctools_dof_table, sclass
     version 14.1
     syntax name(name=table), names(string asis) width(integer)
+    * The coefficient table still runs quietly for r(table). The footnote
+    * only publishes the width of its last column in s(result).
+    if !c(noisily) {
+        sreturn clear
+        sreturn local result "1"
+        exit
+    }
     * columns as _tab places them: the bar of column 2 at its start, the
     * other cells at theirs; titles and names in %(width-1)s, as _tab
     local f1 = max(`width' - 1, 1)

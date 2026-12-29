@@ -242,39 +242,42 @@ static void cimport_select_rows(CImportContext *ctx) {
       if (!selected && !seed)
         continue;
       CImportParsedRow *row = chunk->rows[r];
-      uint64_t *values = cimport_row_values(row);
-      CImportFieldRef field = {row->offset, 0};
       if (row->num_fields > widest)
         widest = row->num_fields;
-      if (selected)
+      if (selected) {
         chunk->rows[write++] = row;
+        total++;
+        continue;
+      }
+      /* The seed row fixes type and width, not numeric extrema. */
+      CImportFieldRef field = {row->offset, 0};
       for (int f = 0; f < row->num_fields && f < stop; f++) {
         field.length = row->lengths[f];
         if (f >= ctx->col_first && f < chunk->num_col_stats) {
           CImportColumnParseStats *stats = &chunk->col_stats[f];
           int len = (int)CIMPORT_FIELD_LENGTH(field);
-          if (selected) {
-            values[f] = cimport_accumulate_field(ctx, stats, &field, ctx->col_force[f]);
-          } else {
-            /* The seed row fixes type and width, not numeric extrema. */
-            if (len > stats->max_field_len)
-              stats->max_field_len = len;
-            ctx->columns[f].inference_width = cimport_extract_field_fast(
-                ctx->file_data, &field, NULL, INT_MAX, cimport_extract_quote(ctx));
-            if (field.length & CIMPORT_FIELD_QUOTED_FLAG)
-              stats->has_quotes = true;
-            if (len && !cimport_context_numeric(ctx, &field))
-              stats->seen_string = true;
-          }
+          if (len > stats->max_field_len)
+            stats->max_field_len = len;
+          ctx->columns[f].inference_width = cimport_extract_field_fast(
+              ctx->file_data, &field, NULL, INT_MAX, cimport_extract_quote(ctx));
+          if (field.length & CIMPORT_FIELD_QUOTED_FLAG)
+            stats->has_quotes = true;
+          if (len && !cimport_context_numeric(ctx, &field))
+            stats->seen_string = true;
         }
         field.offset += CIMPORT_FIELD_LENGTH(field) + 1;
       }
-      if (selected)
-        total++;
     }
     chunk->num_rows = write;
   }
   ctx->total_rows = total;
   if (widest < ctx->num_columns)
     ctx->num_columns = widest;
+  /* Physical line numbers and seed widths depend on preceding rows.
+     Once selected, chunks can infer their own types independently. */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(ctx->num_chunks) if(ctx->num_chunks > 1)
+#endif
+  for (int c = 0; c < ctx->num_chunks; c++)
+    cimport_type_columns(ctx, c, ctx->col_first);
 }

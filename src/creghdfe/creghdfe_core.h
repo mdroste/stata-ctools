@@ -51,6 +51,7 @@ typedef struct
     ST_int standardize;     /* divide each column by its standard deviation */
     ST_int use_quad;        /* sums of squared deviations in double-double arithmetic */
     ST_int uncentered;      /* tss about zero (a regression without a constant) */
+    int scales_ready;       /* creghdfe_column_scale already set tss and stdevs */
 } creghdfe_columns_opts;
 
 /*

@@ -20,18 +20,48 @@ protocol. The wrapper checks the names, lets Stata convert each literal into a
 temporary scalar, and calls `creplace run <type>`, which is `cgenerate`'s engine
 with a store in place (`cgenerate_replace()`), always in exact mode.
 
-The C side refuses before any write what it cannot do. It writes disjoint
+The C side refuses unsupported expressions before writing. It writes disjoint
 segments, counts the real changes, and holds Break. An integer result that does
-not fit stops it: the values written so far are put back from an undo log, and
-`replace` runs the statement and widens the variable. String results that may be
-too long are measured before the first write. A sort
+not fit stops the pass. C restores the values written so far from an undo log.
+An unconditional constant or copy that fails on the first row needs no log.
+For independent integer updates that do need a log, workers take segments
+alternately from the start and end. A late overflow in sorted data can
+then stop the pass before it writes most of the column. At 1M rows with
+four workers, `promotion_late` in `benchmarks/creplace.do` took 36.4 ms
+with this order and 40.3 ms starting from the first segment. Segment
+numbers still index the undo log. Self-references retain their own ordering.
+String results that may be too long are measured before the first write. A sort
 key whose values changed loses its sort marker as after `replace`. Never retry
 native `replace` after a write error.
 
+After a clean refusal on a plain integer assignment over at least 50,000
+rows, `creplace` handles an unconditional numeric constant directly.
+For a data-dependent promotion, Stata loads `_creplace_probe.ado` on
+demand. A copy reads the source column directly. For arithmetic and simple
+conditions the probe evaluates up to 256 rows in a temporary double column,
+leaving excluded rows missing. A hidden `e(sample)` disables the probe.
+
+The probe checks the first value directly. If it fits or is missing, Stata
+counts the observations for which the running sum of out-of-range or
+fractional nonmissing values is still zero. That count gives the offset
+of the first value that requires widening. The probe saves and restores
+`r()` around the count. If all 256 rows fit, native `replace` takes over.
+Only a first misfit that settles the final type qualifies. For example, a
+fraction widens a byte to float, but if a large integer comes first the
+column may reach long and then double. An integer step must cover every
+result of the constant or source type. Stata widens the actual variable
+on that one row. The ado restores the old value, reruns C on the wider
+type, and counts the first misfit even if the float conversion rounded it
+back to the original value. Ambiguous cases and `nopromote` use native
+`replace`. At 100,000 observations the `promotion`, `promotion_int` and
+`promotion_if` cases in `benchmarks/creplace.do` took 1.6–2.1 ms compared
+with 2.9–3.1 ms in Stata/MP 4 on Apple silicon with 12 ctools workers.
+
 Common assignments fuse evaluation and stores. For whole ranges the loop
 computes row numbers directly and keeps change counts in local variables.
-This path needs no expression scratch. With an `if`, the same loop takes
-the selected rows and reuses any source and target values read by the condition.
+It handles two-column arithmetic, including `x * 2 + y`, reusing either
+operand when it is also the target. With an `if`, one-source assignments
+reuse any source and target values read by the condition.
 Other expressions use a topologically ordered evaluator with one read per
 unique source per tile. Each `creplace` tile holds 64 rows. To preserve
 arithmetic order, missing propagation and checked stores, compilation must
@@ -44,18 +74,50 @@ specialized outside the row loop, and numeric store bookkeeping is inlined.
 Unchecked stores remain prohibited: the shared transfer implementation records
 real Stata corruption with concurrent unchecked stores.
 
+For an ungrouped numeric copy from a fixed row, the source cannot
+change. A consecutive `x = x[_n-1]` also has a single source, the row
+before the range, with missing before row one. `cg_fixed_copy` reads
+that value once. For `x = x[_n+1]`, `cg_pack` saves the selected leads
+before any writes. For a double target and a recurrence such as
+`x = x[_n-1] + y if _n > 1`, workers evaluate the independent operand
+and one thread applies the arithmetic in row order. Both cases use the
+usual checked stores and change counts. The `self_first`, `self_last`,
+`self_lag`, `self_lead`, `self_add` and `self_diff` cases in
+`benchmarks/creplace.do` exercise these paths.
+
 C starts at 10,000 rows for integer and fixed-string targets, which `replace`
 works through one row at a time. For floats and doubles, which it spreads over its
-processors, C starts at 50,000 rows with a function or condition, 150,000 with
-plain arithmetic and 20,000 with `by`. At 1M rows of 20 variables
+processors, C starts at 20,000 rows with `by`, subscripts or `sum()`, 50,000
+with another function or condition and 100,000 with plain arithmetic.
+The relevant size is the length of the `in` range. Without `by`, the ado
+can rule out C from the dataset size alone below 10,000 rows, or from
+the target type below 20,000. Before the first plugin load, Stata's
+`syntax` resolves relative bounds and single observations to an inclusive
+range. Fewer than 10,000 selected rows go straight to `replace` without
+loading the library. Once loaded, the C scanner handles the bounds and
+skips exporting the expression on short ranges. Early calls to `replace`
+inherit the caller's version because they precede the ado's `version`
+statement. Setting `CTOOLS_creplace_min` disables the size shortcuts for
+validation.
+
+On 20,000 selected rows with 12 workers, `in_lag` and `in_sum` in
+`benchmarks/creplace.do` ran 1.5 and 1.2 times as fast as Stata/MP 4.
+At 15,000 they were close to even. These cases use up to 30,000 rows
+starting at observation two. Set the dataset size to the desired range
+length plus one and use `global CTOOLS_creplace_min 1` to time C directly.
+At 1M rows of 20 variables
 `count = count + 1` takes 2.6 ms in C and 28 ms in `replace`, `y = ln(abs(y))` 2.7
 and 8.5 ms.
 Literal binding skips ordinary integers, function scans run only when needed,
 and an already-loaded plugin verifies its protocol directly before dispatch;
 missing or incompatible plugins still use the shared loader and diagnostics.
 
-Run `pytest tests/stata/commands/creplace` for exact
-differential checks. The tests are in `tests/stata/commands/creplace/`:
+Run `pytest tests/stata/commands/creplace` for exact differential checks.
+`startup` checks the native shortcut before registration and the first
+load of the promotion helper.
+`promotion_prefix` checks the 256-row limit, integer endpoints, gaps in
+the selection and preservation of caller results.
+`dispatch` covers short ranges, the 10,000-row boundary and overrides.
 `parity` compares values, storage types, output, errors, sort metadata, RNG
 state and saved results; `numerics` adds decimal rounding, all missing
 codes, function nesting/arity, extreme finite values and direct C tile-boundary
@@ -71,6 +133,31 @@ AB/BA timings at 1,000 through 10 million rows; it writes
 The fourth argument sets ctools workers; compare both the default and Stata's
 licensed core count. Optional fifth/sixth arguments select an ado build directory
 and case list, allowing old/new implementations to use identical fixtures.
+For short arithmetic calls, the seventh argument amortizes clock overhead
+over a batch of updates with different addends. For example, run
+
+```stata
+do benchmarks/creplace.do temp/dispatch.csv 100000 15 4 build "in_one in_few in_middle in_tail in_short" 320
+do benchmarks/creplace.do temp/reload.csv "1000 100000" 41 4 build in_reload
+do benchmarks/creplace.do temp/promotion.csv 100000 35 4 build "promotion_reload promotion"
+```
+
+With a warm plugin on Stata/MP 4, median time per call for `in l` was
+8.1 µs. Updating 20 rows at the start, middle or end took about 8.5 µs
+and 1,000 rows took 23.7 µs. Native `replace` took 1.0, 1.4 and 16.3 µs,
+respectively. These timings include the loop. The separate `in_reload`
+case times one `in l` call after `discard`, including ado loading. It took
+183 µs on 1,000 rows and 305 µs on 100,000 rows. The clock itself loads
+the plugin library before timing starts.
+
+`promotion_reload` runs a one-row update after `discard` and then times
+the first copy that widens a byte column. The one-row update loads the
+wrapper outside the timed interval. The `promotion` case measures the
+same copy with the helper already loaded. On 100,000 rows with four
+workers, paired first and second copies took 1.80 and 1.76 ms on
+Stata/MP 4. The median difference within pairs was 59 µs. Loading the
+helper on demand keeps this cost off short updates.
+
 `benchmarks/creplace_numeric.do` measures the four-thread float/double
 crossover on compact and padded layouts, from 1k to 10M rows. The default is six
 alternating measured trials plus a warm-up, with identical physical target
@@ -176,26 +263,56 @@ measured from Stata's results with the state set to chosen uniforms. Stata
 evaluates a function's arguments last to first and operators left to right,
 so the parser numbers draws in that order (`ce_reverse_draws`); the draws in
 the `if` condition come before the expression's, at every observation of `in`.
-A serial pass draws before the parallel passes. For a single call with constant
-arguments, `ctools_srng_fill` writes directly to the draw buffer when every
-row in the range needs a draw. Otherwise it fills a tile at a time.
+One thread advances mt64. For a single call with constant arguments over
+a contiguous range, `ctools_srng_fill` converts complete or partial blocks
+of mt64 words for `runiform()`. For `runiformint()`, each rejection leaves
+the output cursor in place. Both stop at the last word consumed by Stata.
+`ctools_srng_fill_parallel` transforms uniforms in parallel for
+`runiform(a,b)`, `rexponential()` and `rlogistic()`. It checks the parameters
+before drawing because some calls consume no words.
+
+For a single draw with an `if` or varying arguments, workers evaluate
+the condition and arguments in exact mode. Each segment packs the
+selected arguments in row order, reusing the draw buffer for the first
+varying argument. The calling thread consumes the segments in order.
+Workers then move the draws back to their original rows, starting at
+the end of each segment so they cannot overwrite unread draws. Multiple
+calls still interleave within each observation. Use `runiform_sparse`,
+`rnormal_if` and `runiform_var` in `benchmarks/cgenerate.do` to time
+the selection and argument cases.
 Word generation takes about 0.6 ns per word on Apple silicon, so
 `rnormal()` (three words and a table) costs about 6 ns serially and
-`runiform()` about 1 ns. `tests/stata/commands/cgenerate/random.do`
-compares values and the final state with `generate`.
+`runiform()` about 1 ns. The `random.do`, `selected_draws.do` and `parallel_draws.do` tests in
+`tests/stata/commands/cgenerate/` compare values and the final state with
+`generate`.
+
+A legacy `version 8: set seed` can change the normal rejection rule while
+leaving the reported mt64 state unchanged. The first draw at seed 986843
+distinguishes the two rules. For initialized mt64 streams, the ado tests
+that draw inside `nobreak` and restores the saved state before dispatch.
+It uses the plugin only if the draw matches. The check in
+`tests/stata/commands/cgenerate/versioned_normal.do` covers both rules.
 
 `cgenerate` creates the new variable without filling it (`st_addvar` with
 nofill costs microseconds) and writes every observation, missing outside the
-selection. For whole columns, constants, copies and simple arithmetic such
-as `x * 2 + 1` use the same loop as `creplace`. It stores every result
-without reading the destination and counts missing values before storage.
+selection. Constants, copies and simple arithmetic such as `x * 2 + 1`
+use the same loop as `creplace`. It writes missing values outside an `in`
+range without reading either operand. With a hidden `e(sample)`, plain
+arithmetic goes to `generate` to avoid a second pass after column creation.
+For new variables the loop counts missing values before storage and writes
+every result without reading the destination.
+For a whole numeric column without grouping or running sums,
+`cg_numeric_fill` writes the result of each tile directly. A standalone
+random call can write from its draw buffer. For a constant assignment to
+an existing float, `creplace` rounds an ordinary value once before comparing
+it with the stored values. Exceptional encodings retain host conversion.
 `verbose` uses the tile evaluator to time reading, evaluation and storage
 separately.
 
 For `a*b+c`, if the magnitudes of all three operands are below 2^511,
 both intermediate results have magnitude below the system missing value
-2^1023. The loop checks the two constants once and the variable once per
-row. Larger values and missing codes use the full checks at each operation.
+2^1023. The loop checks constants once and variables once per row. Larger
+values and missing codes use the full checks at each operation.
 Both paths preserve operand order and round the product before adding.
 At 500,000 rows on Apple silicon with 12 workers, the `arithmetic` case
 in `benchmarks/cgenerate.do` took 0.85 ms for `cgenerate` and 1.95 ms for
@@ -206,13 +323,17 @@ An `if` condition is evaluated for the whole tile and its rows are
 selected without a branch, as many conditions are unpredictable; a numeric
 variable it shares with the expression is read once (`cg_share_reads`).
 Together these save about 0.5 ms per million observations (Apple M4 Pro, 12
-threads). Workers take segments of 32 tiles dynamically. For expressions such
+threads). Workers take segments of 32 tiles dynamically. For numeric
+generation with fewer than two segments per worker, eight tiles per
+segment spread the remaining work more evenly. For expressions such
 as `x - x[_n-1]`, the evaluator reuses the tile's read of `x` when it holds
 the requested row. It checks group bounds and the actual row number to
 handle gaps left by `if`.
 
 Both commands compare adjacent keys to locate by-groups after Stata checks
-the sort. With grouped `sum()`, segments start at group boundaries. The
+the sort. With one numeric key, four equal comparisons trigger an exponential
+search followed by bisection. Equal endpoints guarantee that every row
+between them belongs to the group. With grouped `sum()`, segments start at group boundaries. The
 accumulator resets whenever the group of the next selected row changes.
 Without groups, workers pack selected terms in order at the start of each
 segment. A serial pass adds just those terms in observation order. Each
@@ -237,16 +358,24 @@ access (a lone read of one variable per observation took 8-10 ns single
 threaded at 1M observations of 20 variables, a store 5 ns), and each call
 costs about 0.13 milliseconds in the ado file and plugin. Small datasets
 therefore run `generate` without parsing. The crossover depends on the
-statement (`benchmarks/cgenerate.do` with route `c`, StataNow/MP 4
-processors, 12 ctools threads): plain arithmetic broke even near 120,000
-observations (0.96 times `generate`'s speed at 100,000, 1.22 at 150,000),
-by-groups near 300,000 (0.8 at 100,000, 0.93-1.27 at 200,000); an `if`
-condition, a subscript or `sum()` near 35,000 (0.69 at 20,000, 1.43 at
-50,000), functions near 50,000 (0.87 at 40,000, 1.16-1.35 at 50,000, in
-either math mode), and anything with
-strings was 2-3 times faster at 20,000-30,000 and 5-10 times at 1M (string
-variables are found by a short Mata scan, `_cgenerate_strvar`, for
-statements between 20,000 observations and their minimum). A worker takes at
+statement. With `benchmarks/cgenerate.do` (route `c`, StataNow/MP 4
+processors, 12 ctools threads), plain arithmetic broke even near 100,000
+observations (1.04× at 100,000, 1.39× at 150,000). The `in` case reached
+0.88× at 100,000 and 1.13× at 150,000, so it starts at 120,000.
+The initial scan also splits simple positive `in` bounds, including
+`f` and `l`, on plain assignments without options. C always fills the
+whole new variable. When at most 20,000 rows need arithmetic, setup costs
+are a larger share of the time. The `in_short` and `in_mid` cases at
+120,000 rows reached 0.86× and at 150,000 rows about 1×, so the short
+range cutoff is 135,000 observations in the dataset.
+Grouped row numbers, lags and sums reached 0.96–1.06× at 100,000 and
+1.29–1.53× at 150,000. The crossover for an `if` condition, a subscript
+or `sum()` is near 35,000 (0.69× at 20,000, 1.43× at 50,000). Functions
+break even near 50,000 (0.87× at 40,000, 1.16–1.35× at 50,000 in
+either math mode). String expressions ran 2–3× as fast at 20,000–30,000
+and 5–10× as fast at 1M. Between 20,000 observations and the minimum for
+the statement, `_cgenerate_strvar` scans the right-hand side for string
+variables. A worker takes at
 least 8,192 rows (`CG_MIN_ROWS`). Random draws (`benchmarks/cgenerate.do`
 cases `runiform`, `rnormal`; StataNow/MP, 12 ctools threads): `runiform()`
 broke even near 30,000 observations (1.02-1.08 times `generate`'s speed),

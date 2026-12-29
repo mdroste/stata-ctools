@@ -1345,6 +1345,239 @@ static void thread_counts(void)
 }
 #endif
 
+/* Compare a two-column solve to one with zero directions before, between
+ * and after its active columns. Exercise both shared and separate tables. */
+static void zero_directions(int weights)
+{
+    const int levels[][4] = {{600, 100, 20, 300}, {600, 100, 110, 120}};
+    for (int i = 0; i < 2; i++)
+    {
+        design d;
+        design_make(&d, 40000, 4, levels[i], 0, weights);
+        HDFE_State S;
+        state_open(&S, &d, 5, 1e-9, 16000);
+        const size_t n = (size_t)d.N;
+        double *x = columns_make(&d, 2);
+        double *y = calloc(n * 5, sizeof(double));
+        assert(y);
+        memcpy(y + n, x, n * sizeof(double));
+        memcpy(y + 3 * n, x + n, n * sizeof(double));
+        HDFE_SolveResult a = hdfe_coef_partial_out(&S, x, d.N, 2, HDFE_COEF_PCG);
+        HDFE_SolveResult b = hdfe_coef_partial_out(&S, y, d.N, 5, HDFE_COEF_PCG);
+        assert(!a.status && !b.status && a.iterations == b.iterations);
+        assert(!memcmp(x, y + n, n * sizeof(double)));
+        assert(!memcmp(x + n, y + 3 * n, n * sizeof(double)));
+        for (size_t j = 0; j < n; j++)
+            assert(y[j] == 0 && y[2 * n + j] == 0 && y[4 * n + j] == 0);
+        free(x);
+        free(y);
+        state_close(&S);
+        design_free(&d);
+    }
+}
+
+/* Four columns recover the eliminated levels one at a time. Padding with
+ * zeros gives a reference for the interleaved sums with and without weights, including
+ * the last partial batch, with both two and three cell tables. */
+static void panel_recovery(int weights)
+{
+    const int levels[][4] = {{601, 100, 20, 300}, {603, 100, 110, 120}};
+    for (int i = 0; i < 2; i++)
+    {
+        design d;
+        design_make(&d, 100 * levels[i][0], 4, levels[i], 0, weights);
+        for (int r = 0; r < d.N; r++)
+            d.lv[0][r] = r % levels[i][0];
+        HDFE_State S;
+        state_open(&S, &d, 4, 1e-9, 16000);
+        for (int K = 1; K <= 3; K++)
+        {
+            const size_t bytes = (size_t)d.N * K * sizeof(double);
+            double *x = columns_make(&d, K);
+            double *y = calloc((size_t)d.N * 4, sizeof(double));
+            assert(y);
+            memcpy(y, x, bytes);
+            HDFE_SolveResult a = hdfe_coef_partial_out(&S, x, d.N, K, HDFE_COEF_PCG);
+            HDFE_SolveResult b = hdfe_coef_partial_out(&S, y, d.N, 4, HDFE_COEF_PCG);
+            assert(!a.status && !b.status && a.iterations == b.iterations);
+            assert(!memcmp(x, y, bytes));
+            free(x);
+            free(y);
+        }
+        state_close(&S);
+        design_free(&d);
+    }
+}
+
+/* Rotate the levels every period to defeat the balanced-panel transpose.
+ * Check every grouped row at the packing limit and with one oversized ID. */
+static void shuffled_fields(void)
+{
+    enum { groups = 6000, periods = 25, N = groups * periods };
+    int *levels = malloc(N * sizeof(int)), *ids[4];
+    hdfe_coef_fields F = {0};
+    assert(levels);
+    F.want_order = 1;
+    for (int i = 0; i < N; i++)
+        levels[i] = 1 + (i + i / groups) % groups;
+    for (int j = 0; j < 4; j++)
+    {
+        F.isrc[j] = ids[j] = malloc(N * sizeof(int));
+        assert(ids[j]);
+        for (int i = 0; i < N; i++)
+            ids[j][i] = 1 + (i + 517 * j) % 2047;
+    }
+    for (F.nint = 2; F.nint <= 4; F.nint++)
+        for (int wide = 0; wide <= 1; wide++)
+        {
+            int *ptr = NULL, sorted = 0;
+            ids[F.nint - 1][N - 1] = 2047 + wide;
+            assert(!hdfe_coef_group_move(N, levels, groups, NULL, 0, &F, &ptr, &sorted, NULL));
+            assert(!sorted && ptr[groups] == N);
+            for (int g = 0; g < groups; g++)
+            {
+                assert(ptr[g] == g * periods);
+                for (int t = 0; t < periods; t++)
+                {
+                    const int row = t * groups + (groups + g - t) % groups;
+                    const int at = ptr[g] + t;
+                    assert(F.order[at] == row);
+                    for (int j = 0; j < F.nint; j++)
+                        assert(F.idst[j][at] == ids[j][row]);
+                }
+            }
+            ids[F.nint - 1][N - 1] = 2047;
+            hcc_move_free(&F);
+            free(ptr);
+        }
+    for (int j = 0; j < 4; j++)
+        free(ids[j]);
+    free(levels);
+}
+
+/* Alternate full and sparse updates, including both sides of each 64-bit
+ * boundary, a shorter group meeting most levels, and a half-width group.
+ * An empty 257th level forces the general list implementation. */
+static void dense_level_masks(void)
+{
+    const int levels[] = {160, 128, 128};
+    const int edge[] = {0, 63, 64, 127};
+    enum { block = 256 + 23 + 100 + 128 };
+    for (int weights = 0; weights <= 2; weights++)
+    {
+        design d;
+        design_make(&d, 40 * block, 3, levels, 0, weights);
+        for (int i = 0; i < d.N; i++)
+        {
+            int j = i % block;
+            d.lv[0][i] = 4 * (i / block) + (j >= 256) + (j >= 279) + (j >= 379);
+            if (j >= 256 && j < 260)
+                d.lv[1][i] = d.lv[2][i] = edge[j - 256];
+            if (j >= 279 && j < 379)
+                d.lv[1][i] = d.lv[2][i] = j - 279;
+        }
+        double *B[2];
+        for (int pass = 0; pass < 2; pass++)
+        {
+            HDFE_State S;
+            hcm_system M;
+            hdfe_coef_buf work[HCM_BUF_MARKS + 1] = {0};
+            d.nlev[2] = 128 + pass;
+            state_open(&S, &d, 1, 1e-9, 10000);
+            assert(!hcm_system_build(&M, &S) && M.m == 256 + pass);
+            B[pass] = malloc((size_t)M.m * M.m * sizeof(double));
+            assert(B[pass] && !hcm_dense(&M, B[pass], work));
+            for (int i = HCM_BUF_SUMS; i <= HCM_BUF_MARKS; i++)
+                hdfe_coef_buf_free(&work[i]);
+            hcm_system_free(&M);
+            state_close(&S);
+        }
+        for (int j = 0; j < 256; j++)
+            assert(!memcmp(B[0] + 256 * j, B[1] + 257 * j, (j + 1) * sizeof(double)));
+        free(B[0]);
+        free(B[1]);
+        design_free(&d);
+    }
+}
+
+/* Force two groups of chunks on a small design. Compare both the initial
+ * gather and a sweep against all chunks at once, including singletons, a
+ * partial six-row tile and partial runs at the ends of bins. */
+static void binned_waves(void)
+{
+    enum { K = 6, N = 199997 };
+    const int levels[] = {120000, 100000, 97};
+    design d;
+    HDFE_State S;
+    hcm_context C;
+    design_make(&d, N, 3, levels, 0, 0);
+    state_open(&S, &d, K, 1e-9, 10000);
+    assert(!hcm_setup(&C, &S, NULL, K, HDFE_COEF_PCG));
+    hcm_system *M = &C.M;
+    assert(C.KB == K && !C.W.step && M->ench > 1 && M->nbig == 1 && M->big[0] == 0);
+    assert(M->nblk[0] <= HCM_STREAM_BINS && M->maxrows <= 64 && hcm_rhs_scattered(M));
+    const size_t nx = (size_t)N * K * sizeof(double);
+    const size_t na = (size_t)M->D.nB * K * sizeof(double);
+    const size_t ng = (size_t)M->m * K * sizeof(double);
+    double *x = columns_make(&d, K), *copy = malloc(nx);
+    double *a = malloc(na), *g = malloc(ng), *q = malloc(ng);
+    double f[K], scale[K], f2[K], scale2[K];
+    assert(copy && a && g && q);
+    memcpy(copy, x, nx);
+    hcm_rhs(&C.W, x, K, a, g, f, scale, C.part);
+    /* Build the split layout with exactly enough bin space for the
+     * larger wave. Its level indices also serve the diagonal. */
+    hcm_system split;
+    hcm_sweep W;
+    hdfe_coef_buf bufs[HCM_BUFS - HCM_BUF_SWEEP] = {0};
+    assert(!hcm_system_build(&split, &S) && !hcm_bins_build(&split, 1));
+    assert(split.bin_shift == (HCM_STREAM_STORES ? HCM_STREAM_SHIFT : HCM_BIN_SHIFT));
+    assert(split.ench == M->ench && split.nblk[0] <= HCM_STREAM_BINS);
+    const int mid = (split.ench + 1) / 2;
+    size_t left = 0;
+    for (int b = 0; b < split.nblk[0]; b++)
+    {
+        const ST_int *seg = split.seg[0] + b * split.ench;
+        left += seg[mid] - seg[0];
+    }
+    const size_t right = split.nnz_act - left;
+    assert(!hcm_sweep_open(&W, &split, K, bufs, left > right ? left : right));
+    assert(!hcm_diag(&split, &W, C.beta));
+    assert(!memcmp(split.minv, M->minv, (size_t)M->m * sizeof(double)));
+    hcm_rhs(&W, x, K, C.a0, C.g, f2, scale2, C.part);
+    assert(!memcmp(x, copy, nx) && !memcmp(a, C.a0, na) && !memcmp(g, C.g, ng));
+    assert(!memcmp(f, f2, sizeof(f)) && !memcmp(scale, scale2, sizeof(scale)));
+    /* Nonadjacent live directions, including a column with only its
+     * last entry nonzero. Four columns still need both waves. */
+    const int drop[K] = {1, 3, 0, 4, 2, 5};
+    for (int n = 0; n <= K; n++)
+    {
+        if (n)
+            for (int j = 0; j < M->m; j++)
+                g[K * j + drop[n - 1]] = 0.0;
+        if (n == K - 1)
+        {
+            for (int j = 0; j < M->m; j++)
+                g[K * j + drop[n]] = 0.0;
+            g[K * M->m - 1] = 1.0;
+        }
+        hcm_apply(&C.W, g, q);
+        hcm_apply(&W, g, C.beta);
+        assert(!memcmp(q, C.beta, ng));
+    }
+    for (int i = 0; i < HCM_BUFS - HCM_BUF_SWEEP; i++)
+        hdfe_coef_buf_free(&bufs[i]);
+    hcm_system_free(&split);
+    free(x);
+    free(copy);
+    free(a);
+    free(g);
+    free(q);
+    hcm_context_free(&C);
+    state_close(&S);
+    design_free(&d);
+}
+
 int main(void)
 {
 #ifdef _OPENMP
@@ -1372,6 +1605,13 @@ int main(void)
 #ifdef _OPENMP
     thread_counts();
 #endif
+    zero_directions(1);
+    zero_directions(0);
+    panel_recovery(1);
+    panel_recovery(0);
+    shuffled_fields();
+    dense_level_masks();
+    binned_waves();
     assert(!live);
     puts("PASS HDFE coefficient-space methods, dispatch, limits, Break, threads, allocation "
          "failures and kept plans");
