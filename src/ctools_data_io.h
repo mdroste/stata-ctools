@@ -95,6 +95,7 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
 #define CTOOLS_LOAD_FILL_MARKER 0x10   /* With SKIP_IF: write 1 to the last plugin variable, a numeric
                                           sample marker the wrapper did not fill, on every observation of
                                           the in-range (in the row tiles when the load takes them) */
+#define CTOOLS_LOAD_SMALL_TILES 0x20   /* Also tile short loads and single columns with enough chunks. */
 
 /*
     Load variables with if/in filtering applied at load time.
@@ -129,7 +130,7 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
     @param obs_end      [in]  Last observation (1-based), 0 = use SF_in2()
     @param flags        [in]  CTOOLS_LOAD_CHECK_IF (0), CTOOLS_LOAD_SKIP_IF or
                               CTOOLS_LOAD_MARKER, with any of
-                              CTOOLS_LOAD_NO_SORT_ORDER, CTOOLS_LOAD_ROW_TILES
+                              CTOOLS_LOAD_NO_SORT_ORDER, CTOOLS_LOAD_ROW_TILES, CTOOLS_LOAD_SMALL_TILES
                               and CTOOLS_LOAD_FILL_MARKER
 
     @return STATA_OK on success, or:

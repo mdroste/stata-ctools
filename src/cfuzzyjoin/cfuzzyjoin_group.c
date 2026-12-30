@@ -24,9 +24,9 @@
     Within a part (a by-group, or one first character of it) equal strings
     are one node. Nodes are scanned in order of length: a node is compared
     with the longer ones until the length difference alone exceeds the
-    allowed distance, pairs already in one group are skipped, and a bound
-    from the characters only one string has saves most distance
-    computations. Matching pairs are joined in a lock-free union-find, so
+    allowed distance. Bounds from byte counts and bigrams rule out most
+    pairs before a group lookup or an exact distance computation.
+    Matching pairs are joined in a lock-free union-find, so
     the parts' nodes are scanned in parallel; the groups do not depend on
     the order in which pairs are found.
 */
@@ -59,7 +59,6 @@ typedef struct
 {
     const unsigned char *s;
     uint32_t len;
-    uint64_t mask; /* byte classes present (byte & 63) */
 } node;
 
 typedef struct
@@ -120,7 +119,7 @@ static void uf_union(_Atomic uint32_t *par, uint32_t a, uint32_t b)
     }
 }
 
-static int popcount64(uint64_t x)
+static unsigned popcount64(uint64_t x)
 {
 #if defined(__GNUC__) || defined(__clang__)
     return __builtin_popcountll(x);
@@ -132,47 +131,94 @@ static int popcount64(uint64_t x)
 #endif
 }
 
-/* Compare node order[p] with the longer nodes after it */
-static void scan_one(const node *nd, const uint32_t *order, uint32_t nn, uint32_t p, const rule *r,
+/* Mark the first four occurrences of each byte class in separate bits,
+ * and hash adjacent byte pairs into a second word. Place the first two
+ * occurrences half a word apart so repeated lowercase letters use the
+ * slots for uppercase letters. Collisions can only weaken the bounds. */
+static void signatures(const node *a, uint64_t *bytes, uint64_t *grams)
+{
+    static const unsigned offset[] = {0, 32, 13, 45};
+    unsigned char count[64] = {0};
+    uint64_t seen = 0, pairs = 0;
+    for (uint32_t i = 0; i < a->len; i++)
+    {
+        unsigned b = a->s[i] & 63;
+        seen |= UINT64_C(1) << ((b + offset[count[b]]) & 63);
+        if (count[b] < 3)
+            count[b]++;
+        if (i)
+        {
+            uint32_t gram = (uint32_t)a->s[i - 1] * 256 + a->s[i];
+            pairs |= UINT64_C(1) << ((gram * 2654435761u) >> 26);
+        }
+    }
+    *bytes = seen;
+    *grams = pairs;
+}
+
+/* Compare node order[p] with the nodes after it, a length at a time. */
+static void scan_one(const node *nd, const uint32_t *order, const uint32_t *end,
+                     const uint64_t *bytes, uint32_t nn, uint32_t p, const rule *r,
                      uint32_t maxlen, _Atomic uint32_t *par, uint32_t *work, cfj_myers *my,
                      uint64_t *pairs)
 {
     const uint32_t i = order[p];
     const node *a = &nd[i];
+    const uint64_t *grams = bytes + nn;
     uint32_t kfix = 0;
     if (r->normalize == 0)
         kfix = kmax_for(r, a->len, maxlen);
     else if (r->normalize == 2)
         kfix = kmax_for(r, 1, maxlen);
     int prepared = 0;
-    for (uint32_t q = p + 1; q < nn; q++)
+    for (uint32_t q = p + 1; q < nn;)
     {
-        const uint32_t j = order[q];
-        const node *b = &nd[j];
-        const uint32_t diff = b->len - a->len;
-        const uint32_t k = r->normalize == 1 ? kmax_for(r, b->len, b->len) : kfix;
+        const uint32_t len = nd[order[q]].len, stop = end[len];
+        const uint32_t diff = len - a->len;
+        const uint32_t k = r->normalize == 1 ? kmax_for(r, len, len) : kfix;
         if (diff > k)
             break;
-        if (uf_find(par, i) == uf_find(par, j))
-            continue;
-        int ao = popcount64(a->mask & ~b->mask), bo = popcount64(b->mask & ~a->mask);
-        if ((uint32_t)(ao > bo ? ao : bo) > k)
-            continue;
-        uint32_t dist;
-        (*pairs)++;
-        if (a->len <= 64)
+        if (!k)
         {
-            if (!prepared)
-            {
-                cfj_myers_init(my, a->s, a->len);
-                prepared = 1;
-            }
-            dist = cfj_myers_dist(my, b->s, b->len, k);
+            /* Equal strings already share a node. The next length may
+             * still allow an insertion under normalize(longer). */
+            q = stop;
+            continue;
         }
-        else
-            dist = cfj_lev_bounded(a->s, a->len, b->s, b->len, k, work);
-        if (dist <= k)
-            uf_union(par, i, j);
+        /* At least diff edits are insertions, each removing no bytes and
+         * at most one bigram. All other edits remove at most one byte and
+         * two bigrams. Each edit adds at most one byte and two bigrams. */
+        const uint32_t byte_limit = k - diff;
+        const uint64_t gram_limit = 2ULL * k;
+        for (; q < stop; q++)
+        {
+            unsigned removed = popcount64(bytes[p] & ~bytes[q]);
+            unsigned added = popcount64(bytes[q] & ~bytes[p]);
+            if ((removed > byte_limit) | (added > k))
+                continue;
+            if (popcount64(grams[p] & ~grams[q]) > gram_limit - diff ||
+                popcount64(grams[q] & ~grams[p]) > gram_limit)
+                continue;
+            const uint32_t j = order[q];
+            if (uf_find(par, i) == uf_find(par, j))
+                continue;
+            const node *b = &nd[j];
+            uint32_t dist;
+            (*pairs)++;
+            if (a->len <= 64)
+            {
+                if (!prepared)
+                {
+                    cfj_myers_init(my, a->s, a->len);
+                    prepared = 1;
+                }
+                dist = cfj_myers_dist(my, b->s, len, k);
+            }
+            else
+                dist = cfj_lev_bounded(a->s, a->len, b->s, len, k, work);
+            if (dist <= k)
+                uf_union(par, i, j);
+        }
     }
 }
 
@@ -244,10 +290,6 @@ static int run_part(part *pt, const uint32_t *rows, const unsigned char *const *
         {
             nd[nn].s = s;
             nd[nn].len = l;
-            uint64_t m = 0;
-            for (uint32_t c = 0; c < l; c++)
-                m |= (uint64_t)1 << (s[c] & 63);
-            nd[nn].mask = m;
             if (l > maxlen)
                 maxlen = l;
             tab->slot[at] = nn + 1;
@@ -260,32 +302,29 @@ static int run_part(part *pt, const uint32_t *rows, const unsigned char *const *
 
     _Atomic uint32_t *par = (_Atomic uint32_t *)malloc((nn ? nn : 1) * sizeof(*par));
     uint32_t *order = (uint32_t *)malloc((nn ? nn : 1) * sizeof(uint32_t));
-    if (!par || !order)
+    uint32_t *end = (uint32_t *)calloc((size_t)maxlen + 2, sizeof(uint32_t));
+    if (!par || !order || !end)
     {
         free(nd);
         free(par);
         free(order);
+        free(end);
         return STATA_ERR_MEMORY;
     }
     for (uint32_t i = 0; i < nn; i++)
         atomic_init(&par[i], i);
-    /* counting sort of the nodes by length (stable) */
+    /* The hash table has at least 2*n slots. After deduplication reuse
+     * them for two contiguous arrays in length order. */
+    uint64_t *bytes = tab->hash, *grams = bytes + nn;
+    for (uint32_t i = 0; i < nn; i++)
+        end[nd[i].len + 1]++;
+    for (uint32_t l = 0; l <= maxlen; l++)
+        end[l + 1] += end[l];
+    for (uint32_t i = 0; i < nn; i++)
     {
-        uint32_t *cnt = (uint32_t *)calloc((size_t)maxlen + 2, sizeof(uint32_t));
-        if (!cnt)
-        {
-            free(nd);
-            free(par);
-            free(order);
-            return STATA_ERR_MEMORY;
-        }
-        for (uint32_t i = 0; i < nn; i++)
-            cnt[nd[i].len + 1]++;
-        for (uint32_t l = 0; l <= maxlen; l++)
-            cnt[l + 1] += cnt[l];
-        for (uint32_t i = 0; i < nn; i++)
-            order[cnt[nd[i].len]++] = i;
-        free(cnt);
+        uint32_t p = end[nd[i].len]++;
+        order[p] = i;
+        signatures(&nd[i], &bytes[p], &grams[p]);
     }
 
     int rc = STATA_OK;
@@ -311,7 +350,7 @@ static int run_part(part *pt, const uint32_t *rows, const unsigned char *const *
                         atomic_store(&failed, STATA_ERR_CANCELLED);
                         continue;
                     }
-                    scan_one(nd, order, nn, p, r, maxlen, par, work, my, &total);
+                    scan_one(nd, order, end, bytes, nn, p, r, maxlen, par, work, my, &total);
                 }
                 free(work);
                 free(my);
@@ -330,7 +369,7 @@ static int run_part(part *pt, const uint32_t *rows, const unsigned char *const *
                 if ((p & 1023) == 1023 && ctools_cancel_requested())
                     rc = STATA_ERR_CANCELLED;
                 else
-                    scan_one(nd, order, nn, p, r, maxlen, par, work, my, pairs);
+                    scan_one(nd, order, end, bytes, nn, p, r, maxlen, par, work, my, pairs);
             }
             free(work);
             free(my);
@@ -356,6 +395,7 @@ static int run_part(part *pt, const uint32_t *rows, const unsigned char *const *
     free(nd);
     free((void *)par);
     free(order);
+    free(end);
     return rc;
 }
 

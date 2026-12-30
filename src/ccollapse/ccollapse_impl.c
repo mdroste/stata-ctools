@@ -443,8 +443,7 @@ static ST_retcode cc_compute(const char *args)
     {
         cc_stat stat = config.targets[t].stat;
         int column = (int)(config.nby + (size_t)config.targets[t].source) + 1;
-        if (SF_var_is_string(column) && stat != CC_STAT_FIRST && stat != CC_STAT_LAST &&
-            stat != CC_STAT_FIRSTNM && stat != CC_STAT_LASTNM)
+        if (SF_var_is_string(column) && !cc_stat_is_row(stat))
         {
             rc = 109;
             goto done;
@@ -478,7 +477,7 @@ static ST_retcode cc_compute(const char *args)
         goto done;
     }
 
-    /* Whole-number keys in any order: one pass that reads, groups and adds up */
+    /* Try the streaming grouped pass or direct ungrouped row reads. */
     {
         int string_key = 0;
         for (size_t k = 1; k <= config.nby + config.nsources; k++)
@@ -498,13 +497,13 @@ static ST_retcode cc_compute(const char *args)
             if (rc)
                 goto done;
             groups.ngroups = res.ngroups;
-            groups.method = res.hashed ? "hash" : "dense";
-            groups.method_code = res.hashed ? 4 : 3;
+            groups.method = !config.nby ? "one group" : res.hashed ? "hash" : "dense";
+            groups.method_code = !config.nby ? 1 : res.hashed ? 4 : 3;
             seconds[0] = res.load;
             seconds[2] = res.group;
             seconds[3] = res.stats;
             seconds[4] = ctools_timer_seconds() - started;
-            rc = cc_save_results(&groups, res.nobs, threads, seconds);
+            rc = cc_save_results(&groups, res.nobs, res.threads ? res.threads : threads, seconds);
             if (!rc && config.verbose)
                 CTOOLS_SAVE_THREAD_INFO("_ccollapse");
             if (rc)
@@ -543,7 +542,8 @@ static ST_retcode cc_compute(const char *args)
     else
         status = ctools_data_load(&loaded, columns, nload, 0, 0,
                                   (config.marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) |
-                                      CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES);
+                                      CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES |
+                                      CTOOLS_LOAD_SMALL_TILES);
     if (status != STATA_OK)
     {
         if (status != STATA_ERR_CANCELLED)

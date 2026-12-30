@@ -1181,9 +1181,17 @@ static stata_retcode ctools_io_load(ctools_filtered_data *result, int *var_indic
 
     int tile_ok = 0;
     #ifdef _OPENMP
-    tile_ok = nvars >= IO_MIN_TILED_VARS &&
-        (n_filtered >= MIN_OBS_PER_THREAD * 2 ||
-         (nvars >= IO_NUMERIC_TILE_MIN_VARS && n_filtered >= IO_NUMERIC_TILE_MIN_ROWS));
+    /* Short loads can opt in once there are eight chunks to distribute.
+     * Check string widths once, whichever rule requested the tiles. */
+    if ((flags & CTOOLS_LOAD_SMALL_TILES) &&
+        n_filtered >= 8 * IO_LOAD_TILE_ROWS * IO_LOAD_CHUNK_TILES) {
+        flags |= CTOOLS_LOAD_ROW_TILES;
+        tile_ok = 1;
+    } else {
+        const size_t min_vars = (flags & CTOOLS_LOAD_ROW_TILES) ? 2 : IO_MIN_TILED_VARS;
+        tile_ok = (nvars >= min_vars && n_filtered >= MIN_OBS_PER_THREAD * 2) ||
+                  (nvars >= IO_NUMERIC_TILE_MIN_VARS && n_filtered >= IO_NUMERIC_TILE_MIN_ROWS);
+    }
     #endif
     size_t string_bytes = 0;
     for (size_t j = 0; j < nvars && tile_ok; j++) {
@@ -1195,21 +1203,6 @@ static stata_retcode ctools_io_load(ctools_filtered_data *result, int *var_indic
                 n_filtered > (2048ULL * 1024 * 1024) / ((size_t)width + 1)) tile_ok = 0;
         }
     }
-    /* ROW_TILES asks for tiles from two columns on, when the rows are many */
-    #ifdef _OPENMP
-    if (!tile_ok && (flags & CTOOLS_LOAD_ROW_TILES) && nvars >= 2 && n_filtered >= MIN_OBS_PER_THREAD * 2) {
-        tile_ok = 1;
-        for (size_t j = 0; j < nvars && tile_ok; j++) {
-            int idx = var_indices[j];
-            if (SF_var_is_string(idx)) {
-                int width = str_widths ? str_widths[idx - 1] : 0;
-                if (width > 0) string_bytes += (size_t)width;
-                if (SF_var_is_strl(idx) || width < 1 || width >= STATA_STR_MAXLEN ||
-                    n_filtered > (2048ULL * 1024 * 1024) / ((size_t)width + 1)) tile_ok = 0;
-            }
-        }
-    }
-    #endif
     if (tile_ok &&
         ((flags & CTOOLS_LOAD_ROW_TILES) ||
          (n_filtered >= MIN_OBS_PER_THREAD * 2 && string_bytes >= IO_MIN_TILED_STRING_BYTES) ||

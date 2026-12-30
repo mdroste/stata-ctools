@@ -119,13 +119,13 @@ void cegen_result_range(const double *values, size_t n, cegen_range *range)
     range->max = nonmissing ? hi : 0.0;
 }
 
-/* obs_map must name increasing observations of 1..nobs_total */
+/* A NULL map on a full sample denotes the identity. */
 static int cegen_map_valid(const perm_idx_t *obs_map, size_t n, size_t nobs_total)
 {
     if (!n)
         return 1;
     if (!obs_map)
-        return 0;
+        return n == nobs_total;
     unsigned bad = (obs_map[0] < 1) | ((size_t)obs_map[n - 1] > nobs_total);
     for (size_t i = 1; i < n; i++)
         bad |= (obs_map[i] <= obs_map[i - 1]);
@@ -154,10 +154,12 @@ static stata_retcode cegen_store_status(int io_rc)
     return io_rc == 1 ? STATA_ERR_CANCELLED : STATA_ERR_STATA_WRITE;
 }
 
-stata_retcode cegen_store_numeric(const double *values, size_t n, const perm_idx_t *obs_map,
-                                  int var, size_t nobs_total, cegen_type type, double fill,
-                                  size_t *nmissing)
+stata_retcode cegen_store_numeric(const cegen_result *result, size_t n, const perm_idx_t *obs_map,
+                                  int var, size_t nobs_total, cegen_type type, size_t *nmissing)
 {
+    const double *values = result->num;
+    const int scalar = result->scalar;
+    const double fill = result->fill;
     *nmissing = 0;
     if (var < 1 || var > SF_nvars() || SF_var_is_string(var) || nobs_total > (size_t)SF_nobs() ||
         (n && !values) || !cegen_map_valid(obs_map, n, nobs_total))
@@ -166,6 +168,7 @@ stata_retcode cegen_store_numeric(const double *values, size_t n, const perm_idx
         return STATA_OK;
 
     const double missval = SV_missval;
+    const double common = scalar && n ? cegen_round_to(values[0], type, missval) : fill;
     const ST_IIID store_fn = (_stata_)->safestore;
     const int threads = cegen_threads_for(nobs_total);
     size_t missing = 0;
@@ -181,12 +184,15 @@ stata_retcode cegen_store_numeric(const double *values, size_t n, const perm_idx
             continue;
         const size_t start = u * CEGEN_STORE_UNIT;
         const size_t stop = nobs_total - start < CEGEN_STORE_UNIT ? nobs_total : start + CEGEN_STORE_UNIT;
-        size_t row = cegen_map_lower_bound(obs_map, n, start + 1);
+        size_t row = n == nobs_total ? start : cegen_map_lower_bound(obs_map, n, start + 1);
         for (size_t obs = start + 1; obs <= stop; obs++)
         {
             double v = fill;
-            if (row < n && (size_t)obs_map[row] == obs)
-                v = cegen_round_to(values[row++], type, missval);
+            if (n == nobs_total || (row < n && (size_t)obs_map[row] == obs))
+            {
+                v = scalar ? common : cegen_round_to(values[row], type, missval);
+                row++;
+            }
             missing += !(v < missval);
             int io_rc = store_fn(var, (ST_int)obs, v);
             if (io_rc)
@@ -227,11 +233,11 @@ stata_retcode cegen_store_strings(char *const *values, size_t n, const perm_idx_
             continue;
         const size_t start = u * CEGEN_STORE_UNIT;
         const size_t stop = nobs_total - start < CEGEN_STORE_UNIT ? nobs_total : start + CEGEN_STORE_UNIT;
-        size_t row = cegen_map_lower_bound(obs_map, n, start + 1);
+        size_t row = n == nobs_total ? start : cegen_map_lower_bound(obs_map, n, start + 1);
         for (size_t obs = start + 1; obs <= stop; obs++)
         {
             char *text = empty;
-            if (row < n && (size_t)obs_map[row] == obs)
+            if (n == nobs_total || (row < n && (size_t)obs_map[row] == obs))
             {
                 if (values[row])
                     text = values[row];

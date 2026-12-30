@@ -427,19 +427,17 @@ static void scratch_free(xt_scratch *s)
    Selection of order statistics
    --------------------------------------------------------------------------- */
 
-#define SELECT_PAR_MIN ((size_t)1 << 18)
-#define SELECT_BITS 14
-#define SELECT_SIZE ((size_t)1 << SELECT_BITS)
+#define SELECT_PAR_MIN ((size_t)1 << 16)
 
 /* Monotone value-space bins give both signs of a continuous variable useful
  * resolution. Clamp before converting to an index, including at the endpoints. */
-static inline size_t select_bin(double v, double lo, double scale)
+static inline size_t select_bin(double v, double lo, double scale, size_t bins)
 {
     double bin = (v - lo) * scale;
     if (bin <= 0.0)
         return 0;
-    if (bin >= (double)(SELECT_SIZE - 1))
-        return SELECT_SIZE - 1;
+    if (bin >= (double)(bins - 1))
+        return bins - 1;
     return (size_t)bin;
 }
 
@@ -468,12 +466,15 @@ int cegen_select_parallel(const double *a, size_t n, const size_t *ranks, size_t
             out[q] = vmin;
         return 1;
     }
-    const double scale = (double)(SELECT_SIZE - 1) / (vmax - vmin);
+    /* A short rank list benefits from a smaller count table. With many
+     * ranks, finer buckets avoid copying most of the sample for selection. */
+    const size_t bins = nr <= 32 ? 4096 : 16384;
+    const double scale = (double)(bins - 1) / (vmax - vmin);
     if (!(scale > 0.0) || !isfinite(scale))
         return 0;
 
-    size_t *count = (size_t *)calloc((size_t)threads * SELECT_SIZE, sizeof(size_t));
-    int *target = (int *)malloc(SELECT_SIZE * sizeof(int));
+    size_t *count = (size_t *)calloc((size_t)threads * bins, sizeof(size_t));
+    int *target = (int *)malloc(bins * sizeof(int));
     if (!count || !target)
     {
         free(count);
@@ -483,10 +484,10 @@ int cegen_select_parallel(const double *a, size_t n, const size_t *ranks, size_t
 #pragma omp parallel for schedule(static, 1) num_threads(threads)
     for (int t = 0; t < threads; t++)
     {
-        size_t *c = count + (size_t)t * SELECT_SIZE;
+        size_t *c = count + (size_t)t * bins;
         const size_t lo = (size_t)t * chunk, hi = lo + chunk < n ? lo + chunk : n;
         for (size_t i = lo; i < hi; i++)
-            c[select_bin(a[i], vmin, scale)]++;
+            c[select_bin(a[i], vmin, scale, bins)]++;
     }
     /* the target buckets (those holding a rank): where they go in buf, the
      * values below them, and their first rank */
@@ -502,14 +503,14 @@ int cegen_select_parallel(const double *a, size_t n, const size_t *ranks, size_t
         free(tbelow);
         return 0;
     }
-    for (size_t b = 0; b < SELECT_SIZE; b++)
+    for (size_t b = 0; b < bins; b++)
         target[b] = -1;
     size_t ntarget = 0, total = 0, cum = 0, r = 0, largest = 0;
-    for (size_t b = 0; b < SELECT_SIZE && r < nr; b++)
+    for (size_t b = 0; b < bins && r < nr; b++)
     {
         size_t cb = 0;
         for (int t = 0; t < threads; t++)
-            cb += count[(size_t)t * SELECT_SIZE + b];
+            cb += count[(size_t)t * bins + b];
         if (r < nr && ranks[r] < cum + cb)
         {
             target[b] = (int)ntarget;
@@ -559,7 +560,7 @@ int cegen_select_parallel(const double *a, size_t n, const size_t *ranks, size_t
         /* thread t writes its share of target bucket g after threads < t */
         for (size_t g = 0; g < ntarget; g++)
             offs[g] = tstart[g];
-        for (size_t b = 0; b < SELECT_SIZE; b++)
+        for (size_t b = 0; b < bins; b++)
         {
             if (target[b] < 0)
                 continue;
@@ -568,7 +569,7 @@ int cegen_select_parallel(const double *a, size_t n, const size_t *ranks, size_t
             for (int t = 0; t < threads; t++)
             {
                 offs[(size_t)t * ntarget + g] = at;
-                at += count[(size_t)t * SELECT_SIZE + b];
+                at += count[(size_t)t * bins + b];
             }
         }
 #pragma omp parallel for schedule(static, 1) num_threads(threads)
@@ -578,7 +579,7 @@ int cegen_select_parallel(const double *a, size_t n, const size_t *ranks, size_t
             const size_t lo = (size_t)t * chunk, hi = lo + chunk < n ? lo + chunk : n;
             for (size_t i = lo; i < hi; i++)
             {
-                const int g = target[select_bin(a[i], vmin, scale)];
+                const int g = target[select_bin(a[i], vmin, scale, bins)];
                 if (g >= 0)
                     buf[o[g]++] = a[i];
             }
@@ -852,6 +853,40 @@ typedef struct
 
 #define ROW(j) (order ? (size_t)order[first + (j)] : first + (j))
 
+/* Count first so every worker can compact into its own part of the
+ * destination. Stop on the last valid value, so trailing missing codes
+ * never cause a speculative store into the next worker's slice. */
+size_t cegen_compact_parallel(const double *x, size_t n, double *work, int threads)
+{
+    const double miss = SV_missval;
+    size_t at[CTOOLS_MAX_THREADS + 1];
+    if (threads > CTOOLS_MAX_THREADS)
+        threads = CTOOLS_MAX_THREADS;
+    at[0] = 0;
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+    for (int t = 0; t < threads; t++)
+    {
+        const size_t begin = n * (size_t)t / threads, end = n * (size_t)(t + 1) / threads;
+        size_t count = 0;
+        for (size_t i = begin; i < end; i++)
+            count += x[i] < miss;
+        at[t + 1] = count;
+    }
+    for (int t = 0; t < threads; t++)
+        at[t + 1] += at[t];
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+    for (int t = 0; t < threads; t++)
+    {
+        size_t pos = at[t];
+        for (size_t i = n * (size_t)t / threads; pos < at[t + 1]; i++)
+        {
+            work[pos] = x[i];
+            pos += x[i] < miss;
+        }
+    }
+    return at[threads];
+}
+
 /* Gather the group's nonmissing values (and positive weights) into s;
  * returns the count, or (size_t)-1 when out of memory */
 static size_t group_gather(xt_plan *plan, const perm_idx_t *order, size_t first, size_t count,
@@ -883,40 +918,7 @@ static size_t group_gather(xt_plan *plan, const perm_idx_t *order, size_t first,
         return n;
     }
     if (!order && threads > 1 && count >= SELECT_PAR_MIN)
-    {
-        /* one large group: count each slice, then copy in parallel */
-        const size_t chunk = (count + (size_t)threads - 1) / (size_t)threads;
-        size_t *at = (size_t *)calloc((size_t)threads + 1, sizeof(size_t));
-        if (at)
-        {
-#pragma omp parallel for schedule(static, 1) num_threads(threads)
-            for (int t = 0; t < threads; t++)
-            {
-                const size_t lo = first + (size_t)t * chunk;
-                const size_t hi = lo + chunk < first + count ? lo + chunk : first + count;
-                size_t c = 0;
-                for (size_t i = lo; i < hi; i++)
-                    c += x[i] < miss;
-                at[t + 1] = c;
-            }
-            for (int t = 0; t < threads; t++)
-                at[t + 1] += at[t];
-#pragma omp parallel for schedule(static, 1) num_threads(threads)
-            for (int t = 0; t < threads; t++)
-            {
-                const size_t lo = first + (size_t)t * chunk;
-                const size_t hi = lo + chunk < first + count ? lo + chunk : first + count;
-                size_t o = at[t];
-                /* write only values: a slice's end is the next one's start */
-                for (size_t i = lo; i < hi; i++)
-                    if (x[i] < miss)
-                        s->values[o++] = x[i];
-            }
-            n = at[threads];
-            free(at);
-            return n;
-        }
-    }
+        return cegen_compact_parallel(x + first, count, s->values, threads);
     for (size_t j = 0; j < count; j++)
     {
         const double v = x[ROW(j)];

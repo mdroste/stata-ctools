@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 * predict after cppmlhdfe, with ppmlhdfe_p's statistics, default (mu, with
 * its note), variable labels and notes on missing values
 program define cppmlhdfe_p

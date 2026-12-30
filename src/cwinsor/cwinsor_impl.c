@@ -39,20 +39,6 @@
 #define DEFAULT_UPPER_PCTL 99.0
 #define MIN_OBS_WINSOR 1
 
-/* Note: By-variable sorting now uses ctools_sort_dispatch() instead of qsort */
-
-/* Apply permutation to reorder an array */
-static void apply_permutation(double *data, const perm_idx_t *perm, size_t n, double *temp)
-{
-    /* Each worker gathers a contiguous slice of the destination. */
-    #pragma omp parallel for schedule(static) if(n >= MIN_OBS_PER_THREAD * 2)
-    for (size_t i = 0; i < n; i++) {
-        temp[i] = data[perm[i]];
-    }
-    /* Copy back */
-    memcpy(data, temp, n * sizeof(double));
-}
-
 /* ===========================================================================
    Quickselect - O(n) percentile computation
    Uses shared ctools_quickselect_double from ctools_select.h
@@ -137,7 +123,7 @@ static void compute_two_percentiles(double *work, size_t n, double p, double q,
 static int select_from_tails(const double *data, size_t count, double *work,
                              double p, double q, int by_formula, double *lower, double *upper)
 {
-    enum { sample_size = 256 };
+    enum { sample_size = 1024 };
     double sample[sample_size];
     size_t used = 0;
     const double miss = SV_missval;
@@ -145,9 +131,12 @@ static int select_from_tails(const double *data, size_t count, double *work,
         double x = data[(count / sample_size) * i + (count % sample_size) * i / sample_size];
         if (x < miss) sample[used++] = x;
     }
-    size_t margin = (size_t)sqrt((double)used);
-    size_t left = (size_t)(used * (p / 100.0)) + margin;
-    size_t right = (size_t)(used * (q / 100.0));
+    /* Use four binomial standard deviations as a margin on each tail
+     * count. The exact rank check below also covers nonrandom samples. */
+    double l = p / 100.0, h = q / 100.0;
+    size_t left = (size_t)(used * l + 4 * sqrt(used * l * (1 - l)));
+    size_t right = (size_t)(used * h);
+    size_t margin = (size_t)(4 * sqrt(used * h * (1 - h))) + 1;
     if (right <= left + margin) return 0;
     double a = ctools_quickselect_double(sample, used, left);
     double b = ctools_quickselect_double(sample, used, right - margin);
@@ -156,10 +145,13 @@ static int select_from_tails(const double *data, size_t count, double *work,
     size_t n = 0, nlo = 0, start_hi = count;
     for (size_t i = 0; i < count; i++) {
         double x = data[i];
-        if (x >= miss) continue;
-        n++;
-        if (x <= a) work[nlo++] = x;
-        else if (x >= b) work[--start_hi] = x;
+        /* At most one end advances per row, so both stores are in
+         * free space even when the last two slots coincide. */
+        work[nlo] = x;
+        work[start_hi - 1] = x;
+        n += x < miss;
+        nlo += x <= a;
+        start_hi -= (x >= b) & (x < miss);
     }
     cwinsor_ranks lo = percentile_ranks(n, p, by_formula);
     cwinsor_ranks hi = percentile_ranks(n, q, by_formula);
@@ -266,14 +258,15 @@ static double weighted_percentile(const cwinsor_pair *s, size_t n, double total,
 }
 
 static size_t cwinsor_collect_pairs(const double *data, const double *w, size_t count,
-                                    cwinsor_pair *pairs)
+                                    const perm_idx_t *order, cwinsor_pair *pairs)
 {
     const double miss = SV_missval;
     size_t n = 0;
     for (size_t i = 0; i < count; i++) {
-        if (data[i] < miss && w[i] < miss) {
-            pairs[n].v = data[i];
-            pairs[n].w = w[i];
+        const size_t row = order ? order[i] : i;
+        if (data[row] < miss && w[row] < miss) {
+            pairs[n].v = data[row];
+            pairs[n].w = w[row];
             n++;
         }
     }
@@ -293,13 +286,13 @@ static double cwinsor_normalize(cwinsor_pair *pairs, size_t n, double scale)
     return total;
 }
 
-/* The lower and upper weighted percentiles of the non-missing values of
- * data[0..count) with weights w (pairs: scratch space for count pairs) */
+/* Weighted percentiles in group order. Gather weights in the same order
+ * as values, including when reproducing qsort's tie order. */
 static size_t weighted_two_percentiles(const double *data, const double *w, size_t count,
-                                       cwinsor_pair *pairs, size_t radix_limit,
+                                       const perm_idx_t *order, cwinsor_pair *pairs, size_t radix_limit,
                                        double pctl_lo, double pctl_hi, double *lo, double *hi)
 {
-    size_t n = cwinsor_collect_pairs(data, w, count, pairs);
+    size_t n = cwinsor_collect_pairs(data, w, count, order, pairs);
     double scale = 0.0;
     for (size_t i = 0; i < n; i++) if (pairs[i].w > scale) scale = pairs[i].w;
     if (!(scale > 0.0)) return 0;
@@ -325,7 +318,7 @@ static size_t weighted_two_percentiles(const double *data, const double *w, size
         free(tmp);
         if (!ambiguous) return n;
         /* Reproduce the platform qsort's tie order from the original input. */
-        cwinsor_collect_pairs(data, w, count, pairs);
+        cwinsor_collect_pairs(data, w, count, order, pairs);
     }
     qsort(pairs, n, sizeof(cwinsor_pair), cwinsor_pair_cmp);
     double total = cwinsor_normalize(pairs, n, scale);
@@ -362,6 +355,7 @@ static struct {
     double **values;   /* nvars columns of the loaded (original) values */
     perm_idx_t *obs;   /* 1-based Stata observation of each loaded row */
     size_t nvars, nobs;
+    ctools_filtered_data original; /* owns values' columns and obs for deferred in-place calls */
 } undo;
 
 static struct {
@@ -386,11 +380,14 @@ static void cwinsor_pending_clear(void)
 void cwinsor_cleanup_state(void)
 {
     cwinsor_pending_clear();
-    if (undo.values) {
-        for (size_t v = 0; v < undo.nvars; v++) free(undo.values[v]);
-        free(undo.values);
+    if (undo.original.data.vars) {
+        ctools_filtered_data_free(&undo.original);
+    } else {
+        if (undo.values)
+            for (size_t v = 0; v < undo.nvars; v++) free(undo.values[v]);
+        free(undo.obs);
     }
-    free(undo.obs);
+    free(undo.values);
     memset(&undo, 0, sizeof(undo));
 }
 
@@ -442,12 +439,12 @@ static int cwinsor_undo_restore(void)
    Core Functions
    =========================================================================== */
 
-static size_t extract_nonmissing(const double *data, size_t nobs, double *work)
+static size_t extract_nonmissing(const double *data, size_t nobs, const perm_idx_t *order, double *work)
 {
     const double miss = SV_missval;
     size_t n = 0;
     for (size_t i = 0; i < nobs; i++) {
-        double val = data[i];
+        double val = data[order ? order[i] : i];
         if (val < miss) {
             work[n++] = val;
         }
@@ -480,18 +477,44 @@ static void apply_trim_bounds(double *data, size_t nobs, double lower, double up
 static int cwinsor_store(const stata_variable *vars, size_t nvars, const int *indices,
                          size_t nobs, perm_idx_t *map)
 {
-    if (nvars == 1)
+    const size_t tile = 4096;
+    if (nvars == 1 && nobs < 8 * tile)
         return ctools_store_filtered_rowpar(vars[0].data.dbl, nobs, indices[0], map);
 
-    size_t slices = nobs >= MIN_OBS_PER_THREAD ? (size_t)ctools_get_max_threads() : 1;
+    size_t slices = nobs >= 8 * tile ? (nobs + tile - 1) / tile : 1;
     int rc = STATA_OK;
-    #pragma omp parallel for collapse(2) schedule(static) reduction(max:rc)
+    #pragma omp parallel for collapse(2) schedule(dynamic, 1) reduction(max:rc)
     for (size_t slice = 0; slice < slices; slice++) {
         for (size_t v = 0; v < nvars; v++) {
             size_t start = nobs * slice / slices, stop = nobs * (slice + 1) / slices;
             int err = ctools_store_filtered_quiet(vars[v].data.dbl + start, stop - start,
                                                   indices[v], map + start);
             if (err > rc) rc = err;
+        }
+    }
+    return ctools_store_filtered_report(rc);
+}
+
+/* The targets still contain the inputs. Store only tail observations and
+ * keep the loaded values intact for rollback, including on a partial write.
+ * The loader supplies an increasing map and the checked SPI store reports
+ * conversion errors and Break. */
+static int cwinsor_store_tails(size_t nstore)
+{
+    const ST_IIID store = (_stata_)->safestore;
+    const double miss = SV_missval;
+    int rc = STATA_OK;
+    #pragma omp parallel for schedule(dynamic, 4096) if(nstore >= MIN_OBS_PER_THREAD) reduction(max:rc)
+    for (size_t i = 0; i < nstore; i++) {
+        for (size_t v = 0; v < undo.nvars; v++) {
+            const double x = undo.values[v][i];
+            const double lo = pending.bounds[2*v], hi = pending.bounds[2*v+1];
+            if (x < miss && (x < lo || x > hi)) {
+                double y = pending.trim ? miss : x < lo ? lo : hi;
+                int err = ctools_spi_status(store((int)v + 1, (ST_int)undo.obs[i], isfinite(y) ? y : miss),
+                                           STATA_ERR_STATA_WRITE);
+                if (err > rc) rc = err;
+            }
         }
     }
     return ctools_store_filtered_report(rc);
@@ -508,7 +531,8 @@ static ST_retcode cwinsor_apply_pending(void)
         return 198;
     }
     int rc = 0;
-    size_t nvars = pending.nvars, nobs = pending.data.data.nobs;
+    const int inplace = undo.original.data.vars != NULL;
+    size_t nvars = pending.nvars, nobs = inplace ? undo.nobs : pending.data.data.nobs;
     /* Read every cutoff before modifying or storing any column. */
     for (size_t v = 0; v < nvars && !rc; v++) {
         rc = SF_mat_el(pending.matrix, v+1, 1, &pending.bounds[2*v]);
@@ -516,16 +540,19 @@ static ST_retcode cwinsor_apply_pending(void)
     }
     if (rc) { cwinsor_cleanup_state(); return rc; }
     double start = ctools_timer_seconds();
-    #pragma omp parallel for schedule(static)
-    for (size_t v = 0; v < nvars; v++) {
-        double *values = pending.data.data.vars[v].data.dbl;
-        if (pending.trim) apply_trim_bounds(values, nobs, pending.bounds[2*v], pending.bounds[2*v+1]);
-        else apply_winsor_bounds(values, nobs, pending.bounds[2*v], pending.bounds[2*v+1]);
+    if (!inplace) {
+        #pragma omp parallel for schedule(static)
+        for (size_t v = 0; v < nvars; v++) {
+            double *values = pending.data.data.vars[v].data.dbl;
+            if (pending.trim) apply_trim_bounds(values, nobs, pending.bounds[2*v], pending.bounds[2*v+1]);
+            else apply_winsor_bounds(values, nobs, pending.bounds[2*v], pending.bounds[2*v+1]);
+        }
     }
     double computed = ctools_timer_seconds();
     size_t nstore = pending.fault_store ? nobs/2 : nobs;
-    rc = cwinsor_store(pending.data.data.vars, nvars, pending.store_indices,
-                       nstore, pending.data.obs_map);
+    rc = inplace ? cwinsor_store_tails(nstore)
+                 : cwinsor_store(pending.data.data.vars, nvars, pending.store_indices,
+                                 nstore, pending.data.obs_map);
     if (!rc && pending.fault_store) rc = STATA_ERR_MEMORY;
     double stored = ctools_timer_seconds();
     SF_scal_save("_cwinsor_time_winsor", pending.time_winsor + computed-start);
@@ -552,7 +579,6 @@ ST_retcode cwinsor_main(const char *args)
     double **var_data = NULL;
     double **work_arrays = NULL;
     const perm_idx_t *sort_indices = NULL; /* Borrowed from loaded data */
-    double *temp_buffer = NULL;
     perm_idx_t *obs_map = NULL;  /* Maps filtered index to 1-based Stata obs */
     int num_threads = 1;
 
@@ -688,7 +714,7 @@ ST_retcode cwinsor_main(const char *args)
     /* The loaded dataset owns all columns, the sort order, and the row map. */
     ctools_filtered_data target_filtered;
     ctools_filtered_data_init(&target_filtered);
-    int load_flags = nby ? 0 : CTOOLS_LOAD_NO_SORT_ORDER;
+    int load_flags = CTOOLS_LOAD_SMALL_TILES | (nby ? 0 : CTOOLS_LOAD_NO_SORT_ORDER);
     if (ctools_parse_bool_option(args, "skipif")) load_flags |= CTOOLS_LOAD_SKIP_IF;
     else if (ctools_parse_bool_option(args, "touse")) load_flags |= CTOOLS_LOAD_MARKER;
     stata_retcode load_rc = ctools_data_load(&target_filtered, load_indices,
@@ -738,7 +764,9 @@ ST_retcode cwinsor_main(const char *args)
     }
 
     /* The undo copy is taken in load order, matching obs_map. */
-    if (config.undo && cwinsor_undo_save(var_data, nvars, obs_map, nobs)) {
+    const int retain_original = config.undo && config.defer_bounds &&
+                                base_status == CTOOLS_PARSE_OK && store_base == 0;
+    if (config.undo && !retain_original && cwinsor_undo_save(var_data, nvars, obs_map, nobs)) {
         free(var_data);
         ctools_filtered_data_free(&target_filtered);
         free(store_indices);
@@ -781,24 +809,10 @@ ST_retcode cwinsor_main(const char *args)
             return 920;
         }
 
-        /* Identity leaves the targets, weights, and write-back map in load
-         * order. The by-variables always stay in their original positions. */
-        if (!ctools_sort_order_range_is_identity(target_filtered.data.sort_order, 0, nobs)) {
+        /* Use the permutation within each group. Keep the columns and
+         * the write-back map in observation order. */
+        if (!ctools_sort_order_range_is_identity(target_filtered.data.sort_order, 0, nobs))
             sort_indices = target_filtered.data.sort_order;
-            temp_buffer = (double *)malloc(nobs * sizeof(double));
-            if (!temp_buffer) {
-                free(var_data);
-                ctools_filtered_data_free(&target_filtered);
-                free(store_indices);
-                free(load_indices);
-                ctools_error_alloc(CWINSOR_MODULE);
-                return 920;
-            }
-            for (size_t v = 0; v < nvars; v++) {
-                apply_permutation(var_data[v], sort_indices, nobs, temp_buffer);
-            }
-            if (wt_data) apply_permutation(wt_data, sort_indices, nobs, temp_buffer);
-        }
     }
 
     t_sort = ctools_timer_seconds() - sort_start;
@@ -814,7 +828,6 @@ ST_retcode cwinsor_main(const char *args)
     if (nby && (!group_starts || !group_keys)) {
         free(group_starts);
         free(group_keys);
-        free(temp_buffer);
         free(var_data);
         ctools_filtered_data_free(&target_filtered);
         free(store_indices);
@@ -824,18 +837,10 @@ ST_retcode cwinsor_main(const char *args)
     }
 
     if (nby > 0) {
-        int string_groups = 0;
-        for (size_t b = 0; b < nby; b++) {
+        for (size_t b = 0; b < nby; b++)
             group_keys[b] = (int)(nvars + b);
-            string_groups |= target_filtered.data.vars[nvars + b].type == STATA_TYPE_STRING;
-        }
-        /* String comparisons amortize the parallel boundary pass; cheap numeric
-         * keys retain the original single-pass grouping path. */
-        ngroups = string_groups
-            ? ctools_group_starts_parallel(&target_filtered.data, sort_indices,
-                                           group_keys, nby, group_starts)
-            : ctools_group_starts(&target_filtered.data, sort_indices,
-                                  group_keys, nby, group_starts);
+        ngroups = ctools_group_starts_parallel(&target_filtered.data, sort_indices,
+                                               group_keys, nby, group_starts);
     }
     free(group_keys);
 
@@ -864,7 +869,6 @@ ST_retcode cwinsor_main(const char *args)
     work_arrays = (double **)malloc((size_t)nwork * sizeof(double *));
     if (!work_arrays) {
         free(group_starts);
-        if (temp_buffer) free(temp_buffer);
         free(var_data);
         ctools_filtered_data_free(&target_filtered);
         free(store_indices);
@@ -880,7 +884,6 @@ ST_retcode cwinsor_main(const char *args)
             for (int j = 0; j < t; j++) free(work_arrays[j]);
             free(work_arrays);
             free(group_starts);
-            if (temp_buffer) free(temp_buffer);
             free(var_data);
             ctools_filtered_data_free(&target_filtered);
             free(store_indices);
@@ -938,13 +941,13 @@ ST_retcode cwinsor_main(const char *args)
 
             double lower, upper;
             if (wt_data) {
-                if (weighted_two_percentiles(data, wt_data, count, (cwinsor_pair *)work, radix_limit,
+                if (weighted_two_percentiles(data, wt_data, count, NULL, (cwinsor_pair *)work, radix_limit,
                                              config.lower_pctl, config.upper_pctl,
                                              &lower, &upper) < MIN_OBS_WINSOR) continue;
             } else if (count < MIN_OBS_PER_THREAD ||
                        !select_from_tails(data, count, work, config.lower_pctl, config.upper_pctl,
                                           by_formula, &lower, &upper)) {
-                size_t n = extract_nonmissing(data, count, work);
+                size_t n = extract_nonmissing(data, count, NULL, work);
                 if (n < MIN_OBS_WINSOR) continue;
                 compute_two_percentiles(work, n, config.lower_pctl, config.upper_pctl,
                                         &lower, &upper, by_formula);
@@ -992,12 +995,14 @@ ST_retcode cwinsor_main(const char *args)
             if (count < MIN_OBS_WINSOR) continue;
 
             double lower, upper;
+            const perm_idx_t *order = sort_indices ? sort_indices + start : NULL;
+            const size_t offset = order ? 0 : start;
             if (wt_data) {
-                if (weighted_two_percentiles(&data[start], &wt_data[start], count,
+                if (weighted_two_percentiles(data + offset, wt_data + offset, count, order,
                                              (cwinsor_pair *)work, radix_limit, config.lower_pctl,
                                              config.upper_pctl, &lower, &upper) < MIN_OBS_WINSOR) continue;
             } else {
-                size_t n = extract_nonmissing(&data[start], count, work);
+                size_t n = extract_nonmissing(data + offset, count, order, work);
                 if (n < MIN_OBS_WINSOR) continue;
                 compute_two_percentiles(work, n, config.lower_pctl, config.upper_pctl,
                                         &lower, &upper, by_formula);
@@ -1014,7 +1019,17 @@ ST_retcode cwinsor_main(const char *args)
                 upper = cwinsor_storage_bound(upper, rounding[v]);
             }
 
-            if (config.trim) {
+            if (order) {
+                /* Groups own disjoint rows. Scatter just the tail changes
+                 * here so SPI stores can stream through the original map. */
+                const double miss = SV_missval;
+                for (size_t j = 0; j < count; j++) {
+                    size_t row = order[j];
+                    double x = data[row];
+                    if (x < miss && (x < lower || x > upper))
+                        data[row] = config.trim ? miss : x < lower ? lower : upper;
+                }
+            } else if (config.trim) {
                 apply_trim_bounds(&data[start], count, lower, upper);
             } else {
                 apply_winsor_bounds(&data[start], count, lower, upper);
@@ -1034,20 +1049,10 @@ ST_retcode cwinsor_main(const char *args)
                 store_rc = SF_mat_store(bounds_name, v + 1, 2, bounds[2 * v + 1]);
         }
     }
-    perm_idx_t *write_map = obs_map;
-    perm_idx_t *composed_map = NULL;
-    if (nby > 0 && sort_indices != NULL) {
-        composed_map = (perm_idx_t *)ctools_safe_malloc2(nobs, sizeof(perm_idx_t));
-        if (!composed_map) store_rc = STATA_ERR_MEMORY;
-        else {
-            for (size_t j = 0; j < nobs; j++) composed_map[j] = obs_map[sort_indices[j]];
-            write_map = composed_map;
-        }
-    }
     if (!store_rc && !config.return_bounds) {
         /* fault_store writes half the rows and then fails as memory would */
         size_t n_store = config.fault_store ? nobs / 2 : nobs;
-        store_rc = cwinsor_store(target_filtered.data.vars, nvars, store_indices, n_store, write_map);
+        store_rc = cwinsor_store(target_filtered.data.vars, nvars, store_indices, n_store, obs_map);
         if (!store_rc && config.fault_store) store_rc = STATA_ERR_MEMORY;
         /* A store that failed part way is undone before returning: the
          * runtime frees the copy after any failed call. */
@@ -1056,12 +1061,20 @@ ST_retcode cwinsor_main(const char *args)
             if (restore_rc) ctools_error(CWINSOR_MODULE, "the original values could not be restored");
         }
     }
-    free(composed_map);
 
     t_store = ctools_timer_seconds() - store_start;
 
     if (!store_rc && config.defer_bounds) {
-        pending.data = target_filtered;
+        if (retain_original) {
+            undo.original = target_filtered;
+            undo.values = var_data;
+            var_data = NULL;
+            undo.obs = obs_map;
+            undo.nvars = nvars;
+            undo.nobs = nobs;
+        } else {
+            pending.data = target_filtered;
+        }
         ctools_filtered_data_init(&target_filtered);
         pending.store_indices = store_indices;
         store_indices = NULL;
@@ -1086,7 +1099,6 @@ cleanup:
     }
     free(work_arrays);
     free(group_starts);
-    if (temp_buffer) free(temp_buffer);
     /* Free pointer arrays (not the data - owned by stata_data structs) */
     free(var_data);
     /* Free stata_data structures (which own the actual data arrays) */

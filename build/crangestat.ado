@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! original: rangestat 1.1.1 (May 9, 2017) by Robert Picard, Nicholas J. Cox, and Roberto Ferrer
 *! original: see help crangestat for details
 
@@ -75,9 +75,8 @@ program define _crangestat_impl
 
     * Freeze incoming-r() qualifiers before parsing helpers replace r().
     if `"`if'"' != "" {
-        tempvar __incoming_sample
-        _ctools_mark `__incoming_sample' `macval(if)' `in'
-        local if "if `__incoming_sample'"
+        tempvar touse
+        _ctools_mark `touse' `macval(if)' `in'
     }
     if !inrange(`threads', 0, 256) {
         di as error "threads() must be between 0 and 256"
@@ -411,12 +410,10 @@ program define _crangestat_impl
 
         local nspec : word count `spec_sources'
         * casewise: within each window, rangestat drops the observations
-        * with a missing value of any variable of this statistic. The plugin
-        * gets copies of them that are missing on those observations, and a
-        * count of the complete observations of each window (a hidden
-        * statistic) makes the results of a window without any missing. On the
-        * complete observations, first and last are firstnm and lastnm, obs
-        * is that count and missing is 0.
+        * with a missing value of any variable of this statistic. A hidden
+        * count identifies windows without complete observations. On the
+        * complete rows, first and last are firstnm and lastnm, obs is
+        * their count and missing is 0.
         local spec_labels `spec_sources'
         local cw_n
         if "`casewise'" != "" {
@@ -428,18 +425,23 @@ program define _crangestat_impl
                 }
             }
             local ++ncw
-            tempvar cw_complete cw_n
-            quietly generate byte `cw_complete' = 1
-            foreach source_var of local spec_sources {
-                quietly replace `cw_complete' = . if missing(`source_var')
+            tempvar cw_n
+            * A single source is already missing on every incomplete row.
+            * For a varlist, mark the common sample in one pass.
+            if `nspec' > 1 {
+                tempvar cw_valid
+                quietly generate byte `cw_valid' = 1
+                markout `cw_valid' `spec_sources'
+                local cw_masked
+                foreach source_var of local spec_sources {
+                    tempvar cw_copy
+                    quietly generate double `cw_copy' = `source_var' if `cw_valid'
+                    local cw_masked `cw_masked' `cw_copy'
+                }
+                local spec_sources `cw_masked'
             }
-            local cw_masked
-            foreach source_var of local spec_sources {
-                tempvar cw_copy
-                quietly generate double `cw_copy' = `source_var' if `cw_complete' == 1
-                local cw_masked `cw_masked' `cw_copy'
-            }
-            local spec_sources `cw_masked'
+            * Any masked source counts the complete observations.
+            local cw_complete : word 1 of `spec_sources'
         }
         else if inlist(`stat_code', 21, 22) & `nspec' > 1 & "`weight'" == "" {
             * rangestat computes skewness and kurtosis with Mata's mean() over
@@ -480,7 +482,8 @@ program define _crangestat_impl
             }
             else if `stat_code' == 9 local stat_code_j = 11
             else if `stat_code' == 10 local stat_code_j = 12
-            local cw_fix `cw_fix' `result_var' `stat_code' `cw_n'
+            * Other statistics already return missing when no values remain.
+            if inlist(`stat_code', 0, 2, 23, 24) local cw_fix `cw_fix' `result_var' `stat_code' `cw_n'
         }
 
         capture confirm numeric variable `source_var'
@@ -560,11 +563,14 @@ program define _crangestat_impl
 
     * The sample follows rangestat: if/in and a nonmissing key. Excluded rows
     * take a missing key, so they neither join a window nor get a result.
-    if `"`if'`in'"' != "" {
+    if "`touse'`in'" != "" {
         * mark, not marksample: a row whose weight is missing or zero still
         * gets results
-        tempvar touse
-        _ctools_mark `touse' `macval(if)' `in'
+        * An if qualifier was already evaluated together with in above.
+        if "`touse'" == "" {
+            tempvar touse
+            _ctools_mark `touse' `in'
+        }
         tempvar sample_key
         quietly generate double `sample_key' = `keyvar' if `touse'
         local keyvar `sample_key'
@@ -842,8 +848,9 @@ program define _crangestat_impl
         }
         else local newvars `newvars' `w'
     }
-    * rangestat adds them in that order
-    if "`newvars'" != "" order `newvars', last
+    * Ordinary results are already added in request order. Only mixed
+    * calls can interleave them with results produced in the second pass.
+    if `nstats' & `nflex' & "`newvars'" != "" order `newvars', last
     if "`describe'" != "" & "`newvars'" != "" describe `newvars'
     c_local __crs_newvars `newvars'
     c_local __crs_local `local'

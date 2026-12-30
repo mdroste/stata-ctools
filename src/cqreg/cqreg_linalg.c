@@ -8,6 +8,7 @@
 
 #include "cqreg_linalg.h"
 #include "ctools_order_numeric.h"
+#include "../ctools_select.h"
 #include "../ctools_unroll.h"
 #include <math.h>
 #include <string.h>
@@ -170,6 +171,51 @@ ST_double cqreg_select(ST_double *values, ST_int N, ST_int k)
     return values[k];
 }
 
+/* Select one or two ranks from a strided input, leaving the input in order.
+ * A small sample proposes an interval. Count every value below it and
+ * keep all values inside, including ties. If the counts do not certify
+ * both ranks, fall back to selection on the entire input. */
+void cqreg_select_copy(const ST_double *values, size_t n, size_t stride,
+                       ST_double *work, const size_t *ranks, size_t nranks,
+                       ST_double *out)
+{
+    enum { PROBE = 1024, MARGIN = 48 };
+    if (n >= 16384 && nranks <= 2) {
+        for (size_t i = 0; i < PROBE; i++)
+            work[i] = values[(i * n / PROBE) * stride];
+        const size_t first = ranks[0] * PROBE / n;
+        const size_t last = ranks[nranks - 1] * PROBE / n;
+        const size_t bounds[] = {first > MARGIN ? first - MARGIN : 0,
+                                 last + MARGIN < PROBE ? last + MARGIN : PROBE - 1};
+        ctools_multiselect_double(work, 0, PROBE, bounds, 2);
+        const ST_double lo = work[bounds[0]], hi = work[bounds[1]];
+        size_t below = 0, kept = 0;
+        for (size_t i = 0; i < n; i++) {
+            const ST_double v = values[i * stride];
+            below += v < lo;
+            work[kept] = v;
+            kept += (v >= lo) & (v <= hi);
+        }
+        if (below <= ranks[0] && ranks[nranks - 1] < below + kept) {
+            size_t local[2];
+            for (size_t j = 0; j < nranks; j++) local[j] = ranks[j] - below;
+            ctools_multiselect_double(work, 0, kept, local, nranks);
+            for (size_t j = 0; j < nranks; j++) out[j] = work[local[j]];
+            /* Preserve cqreg_select's choice between signed zeros. */
+            if (nranks == 2 || out[0] != 0.0) return;
+        }
+    }
+
+    if (stride == 1) memcpy(work, values, n * sizeof(*work));
+    else for (size_t i = 0; i < n; i++) work[i] = values[i * stride];
+    if (nranks == 1) {
+        out[0] = cqreg_select(work, (ST_int)n, (ST_int)ranks[0]);
+    } else {
+        ctools_multiselect_double(work, 0, n, ranks, nranks);
+        for (size_t j = 0; j < nranks; j++) out[j] = work[ranks[j]];
+    }
+}
+
 ST_double cqreg_compute_quantile(const ST_double *y, ST_int N, ST_double tau)
 {
     if (N <= 0) return 0.0;
@@ -178,8 +224,6 @@ ST_double cqreg_compute_quantile(const ST_double *y, ST_int N, ST_double tau)
     if (y_work == NULL) {
         return NAN;  /* the caller reports r(920); 0 would pass as a quantile */
     }
-
-    memcpy(y_work, y, (size_t)N * sizeof(ST_double));
 
     /*
      * Compute quantile using Stata's qreg method:
@@ -198,7 +242,9 @@ ST_double cqreg_compute_quantile(const ST_double *y, ST_int N, ST_double tau)
     if (k < 1) k = 1;
     if (k > N) k = N;
 
-    ST_double q = cqreg_select(y_work, N, k - 1);  /* Convert to 0-indexed */
+    const size_t rank = k - 1;
+    ST_double q;
+    cqreg_select_copy(y, N, 1, y_work, &rank, 1, &q);
 
     free(y_work);
     return q;

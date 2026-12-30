@@ -998,14 +998,14 @@ static ST_retcode do_iv_regression(void)
     /* Heap state released at iv_cleanup; every error path leaves through it */
     ST_retcode iv_rc = 0;
     ST_int *cluster_ids = NULL, *cluster2_ids = NULL, *valid_mask = NULL, *singleton_mask = NULL;
-    ST_int **fe_levels_c = NULL;
     /* What the FE remap and singleton removal learn about the factors, for
      * the steps after them (hdfe_sample.h) */
+    HDFE_LoadedFactor fe_loaded[10] = {0};
     HDFE_FactorOrder fe_order[10];
     HDFE_Singletons fe_sing;
     memset(fe_order, 0, sizeof(fe_order));
     memset(&fe_sing, 0, sizeof(fe_sing));
-    ST_int *level_max = NULL, *is_partial = NULL, *is_collinear_x = NULL, *test_idx = NULL, *ts_int = NULL;
+    ST_int *is_partial = NULL, *is_collinear_x = NULL, *test_idx = NULL, *ts_int = NULL;
     ST_int *fe_redundant = NULL, *fe_nested = NULL, *fe_exact = NULL;
     ST_double *y_c = NULL, *X_endog_c = NULL, *X_exog_c = NULL, *Z_c = NULL, *weights_c = NULL;
     ST_double *slope_c[10] = {0};  /* compacted slope variables (slope factors only) */
@@ -1412,80 +1412,64 @@ static ST_retcode do_iv_regression(void)
         goto iv_cleanup;
     }
 
-    /* Compact FE levels from raw doubles with O(N) counting-based remap.
-     * This replaces the old approach of: remap_values_sorted (O(N log N)) +
-     * separate integer compaction. Now we compact and remap in one step. */
-    fe_levels_c = (ST_int **)calloc((size_t)G, sizeof(ST_int *));
-    int fe_c_alloc_failed = 0;
-    if (fe_levels_c) {
-        for (ST_int g = 0; g < G; g++) {
-            fe_levels_c[g] = (ST_int *)malloc((size_t)N_valid * sizeof(ST_int));
-            if (!fe_levels_c[g]) fe_c_alloc_failed = 1;
-        }
-    } else {
-        fe_c_alloc_failed = 1;
-    }
-    if (fe_c_alloc_failed) {
-        SF_error("civreghdfe: Memory allocation failed for FE compaction\n");
-        iv_rc = 920;
-        goto iv_cleanup;
-    }
-    {
-        /* The valid rows of each FE variable (compacted in parallel row
-         * blocks when some rows are missing) to levels 1..L in order of
-         * first appearance, remapped in parallel, with the rows alone in a
-         * level noted for singleton removal. level_max[g] keeps L, a bound
-         * on the levels left then. */
-        const int all_valid = N_valid == N_total;
+    /* With every row valid the shared loader can remap repeated IDs
+     * across factors together. Otherwise compact one column at a time
+     * so the temporary storage stays independent of the number of FEs. */
+    if (N_valid == N_total) {
+        const ST_double *values[10];
+        for (ST_int g = 0; g < G; g++) values[g] = filtered.data.vars[var_fe_start_idx + g].data.dbl;
+        iv_rc = hdfe_load_factors_ordered(fe_loaded, fe_order, G, values, N_valid);
+    } else if (G > 0) {
         const int B = ctools_hdfe_row_blocks(N_total);
-        double *fe_compact = all_valid ? NULL : (double *)malloc((size_t)N_valid * sizeof(double));
-        ST_int *block_start = all_valid ? NULL : (ST_int *)calloc((size_t)B + 1, sizeof(ST_int));
-        level_max = (ST_int *)calloc((size_t)G + 1, sizeof(ST_int));
-        if (!level_max || (!all_valid && (!fe_compact || !block_start))) {
+        double *fe_compact = (double *)malloc((size_t)N_valid * sizeof(double));
+        ST_int *block_start = (ST_int *)calloc((size_t)B + 1, sizeof(ST_int));
+        if (!fe_compact || !block_start) {
             free(fe_compact);
             free(block_start);
             SF_error("civreghdfe: Memory allocation failed for FE compaction\n");
             iv_rc = 920;
             goto iv_cleanup;
         }
-        if (!all_valid) {
-            int b;
-            #pragma omp parallel for schedule(static) if (B > 1)
-            for (b = 0; b < B; b++) {
-                ST_int i0, i1, n = 0;
-                ctools_hdfe_block_range(N_total, B, b, &i0, &i1);
-                for (ST_int ii = i0; ii < i1; ii++) n += valid_mask[ii] != 0;
-                block_start[b + 1] = n;
-            }
-            for (b = 0; b < B; b++) block_start[b + 1] += block_start[b];
+        int b;
+        #pragma omp parallel for schedule(static) if (B > 1)
+        for (b = 0; b < B; b++) {
+            ST_int i0, i1, n = 0;
+            ctools_hdfe_block_range(N_total, B, b, &i0, &i1);
+            for (ST_int ii = i0; ii < i1; ii++) n += valid_mask[ii] != 0;
+            block_start[b + 1] = n;
         }
+        for (b = 0; b < B; b++) block_start[b + 1] += block_start[b];
 
         for (ST_int g = 0; g < G; g++) {
-            const double *fe_src = filtered.data.vars[var_fe_start_idx + g].data.dbl;
-            if (!all_valid) {
-                int b;
-                #pragma omp parallel for schedule(static) if (B > 1)
-                for (b = 0; b < B; b++) {
-                    ST_int i0, i1, idx = block_start[b];
-                    ctools_hdfe_block_range(N_total, B, b, &i0, &i1);
-                    for (ST_int ii = i0; ii < i1; ii++)
-                        if (valid_mask[ii]) fe_compact[idx++] = fe_src[ii];
-                }
-            }
-            const int remap_rc = hdfe_remap_levels_ordered(all_valid ? fe_src : fe_compact, N_valid,
-                                                           fe_levels_c[g], &level_max[g],
-                                                           &fe_order[g].rows);
-            if (remap_rc < 0) {
-                SF_error("civreghdfe: FE level remapping failed\n");
-                free(fe_compact);
-                free(block_start);
+            HDFE_LoadedFactor *factor = &fe_loaded[g];
+            factor->num_obs = N_valid;
+            factor->levels = (ST_int *)malloc((size_t)N_valid * sizeof(ST_int));
+            if (!factor->levels) {
                 iv_rc = 920;
-                goto iv_cleanup;
+                break;
+            }
+            const double *fe_src = filtered.data.vars[var_fe_start_idx + g].data.dbl;
+            #pragma omp parallel for schedule(static) if (B > 1)
+            for (b = 0; b < B; b++) {
+                ST_int i0, i1, idx = block_start[b];
+                ctools_hdfe_block_range(N_total, B, b, &i0, &i1);
+                for (ST_int ii = i0; ii < i1; ii++)
+                    if (valid_mask[ii]) fe_compact[idx++] = fe_src[ii];
+            }
+            const int remap_rc = hdfe_remap_levels_ordered(fe_compact, N_valid, factor->levels,
+                                                           &factor->num_levels, &fe_order[g].rows);
+            if (remap_rc < 0) {
+                iv_rc = 920;
+                break;
             }
             fe_order[g].ordered = remap_rc == 0;
         }
         free(fe_compact);
         free(block_start);
+    }
+    if (iv_rc) {
+        SF_error("civreghdfe: FE level remapping failed\n");
+        goto iv_cleanup;
     }
 
     /* End missing value check/compact timing, start singleton timing */
@@ -1516,6 +1500,11 @@ static ST_retcode do_iv_regression(void)
     /* keepsingletons: reghdfe's option, which ivreghdfe passes on */
     ST_double keep_singletons = 0;
     SF_scal_use("__civreghdfe_keepsingletons", &keep_singletons);
+    ST_int *fe_levels_c[10], level_max[10];
+    for (ST_int g = 0; g < G; g++) {
+        fe_levels_c[g] = fe_loaded[g].levels;
+        level_max[g] = fe_loaded[g].num_levels;
+    }
     ST_int num_singletons_total;
     if (keep_singletons == 1) {
         num_singletons_total = 0;
@@ -1886,26 +1875,11 @@ static ST_retcode do_iv_regression(void)
     state->tolerance = tolerance;
     state->verbose = verbose;
 
-    /* Factors: the CG solver expects levels 1..num_levels, so the levels
-       left after singleton removal are renumbered and counted (level_max
-       holds each factor's level count before the removal) */
-    /* The levels are in order of first appearance among the valid rows: with
-       no singleton they are the factors' as they are, with a few they are
-       shifted in place. The rows per level are counted here, and the
-       weights of the estimation rows (already normalized) summed per level
-       in row order */
-    HDFE_LoadedFactor fe_loaded[10];
-    memset(fe_loaded, 0, sizeof(fe_loaded));
-    for (ST_int g = 0; g < G; g++) {
-        fe_loaded[g].levels = fe_levels_c[g];
-        fe_loaded[g].num_levels = level_max[g];
-        fe_loaded[g].num_obs = N_valid;
-    }
+    /* Renumber the surviving levels in order of first appearance.
+     * The builder takes ownership of the level arrays it can reuse. */
     ST_int counts_pending = 0;
     ST_retcode factor_rc = hdfe_build_factors_ordered(state, G, fe_loaded, fe_order, &fe_sing, N_valid,
                                                       NULL, has_weights, &counts_pending);
-    /* a level array that became a factor's is no longer this function's */
-    for (ST_int g = 0; g < G; g++) fe_levels_c[g] = fe_loaded[g].levels;
     /* The level counts and the per-thread buffers serve the projections on
      * the rows (one effect, slopes, a solver option, an iteration limit or
      * weights the coefficient solver does not take). The solve for the
@@ -1920,11 +1894,10 @@ static ST_retcode do_iv_regression(void)
             for (ST_int g = 0; g < G; g++) hdfe_count_weights(state, g, N, NULL, weights_c);
         }
     }
-    free(level_max);
-    level_max = NULL;
-    for (ST_int g = 0; g < G; g++) free(fe_levels_c[g]);
-    free(fe_levels_c);
-    fe_levels_c = NULL;
+    for (ST_int g = 0; g < G; g++) {
+        free(fe_loaded[g].levels);
+        fe_loaded[g].levels = NULL;
+    }
     /* With no row dropped and every effect's loaded levels used as they are,
      * a factor's levels number its variable's values in order of first
      * appearance, as the cluster numbering below would: a cluster dimension
@@ -3408,11 +3381,8 @@ iv_cleanup:
     ctools_release_later(part_cols);
     ctools_release_later(cluster_ids); ctools_release_later(cluster2_ids);
     ctools_release_later(valid_mask); ctools_release_later(singleton_mask);
-    if (fe_levels_c) {
-        for (ST_int g = 0; g < G; g++) ctools_release_later(fe_levels_c[g]);
-        ctools_release_later(fe_levels_c);
-    }
     for (ST_int g = 0; g < 10; g++) {
+        ctools_release_later(fe_loaded[g].levels);
         ctools_release_later(fe_order[g].rows.first_row);
         ctools_release_later(fe_order[g].rows.single_rows);
     }
@@ -3424,7 +3394,7 @@ iv_cleanup:
     ctools_release_later(fe_sing.affected);
     for (ST_int g = 0; fe_sing.rows_left && g < fe_sing.G; g++) ctools_release_later(fe_sing.rows_left[g]);
     ctools_release_later(fe_sing.rows_left);
-    ctools_release_later(level_max); ctools_release_later(is_partial);
+    ctools_release_later(is_partial);
     ctools_release_later(is_collinear_x); ctools_release_later(test_idx); ctools_release_later(ts_int);
     ctools_release_later(fe_redundant); ctools_release_later(fe_nested); ctools_release_later(fe_exact);
     for (ST_int g = 0; g < 10; g++) ctools_release_later(slope_c[g]);

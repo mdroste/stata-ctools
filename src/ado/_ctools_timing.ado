@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! ctools: the timing breakdown that verbose displays
 * _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
 *     THReads(#) OPENmp(#)]

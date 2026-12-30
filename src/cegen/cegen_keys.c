@@ -3,7 +3,8 @@
     group(), tag(), cut(), fill() and ma()
 
     group() and tag() number or mark the distinct values of a varlist.
-    Sorted data are runs of equal keys, found and filled in parallel. For
+    Unlabeled dense integer tuples use a bitmap. Otherwise, sorted
+    data are runs of equal keys, found and filled in parallel. For
     unsorted numeric keys the groups are numbered without a sort; tag() is
     then done, and group() sorts only one row per distinct value to put the
     numbers in key order. Repeated string tuples use the shared hash grouper.
@@ -19,6 +20,7 @@
 
 #include "ctools_alloc.h"
 #include "ctools_config.h"
+#include "ctools_key_bitmap.h"
 #include "cegen_internal.h"
 
 /* egen group(, label) defines at most this many label values */
@@ -218,6 +220,14 @@ static stata_retcode keys_group_tag(const cegen_job *job, stata_data *data,
         return STATA_OK;
     }
 
+    if (tag || !job->label)
+    {
+        ctools_bitmap_op op = tag ? CTOOLS_BITMAP_TAG : CTOOLS_BITMAP_GROUP;
+        stata_retcode rc = ctools_key_bitmap(data, nkeys, cegen_threads_for(n), op, out, &report->ngroups);
+        if (rc != STATA_ERR_UNSUPPORTED_TYPE)
+            return rc;
+    }
+
     /* Ranks provide both the key order for group() and the first row for tag(). */
     cegen_groups runs;
     stata_retcode rc = cegen_groups_build(data, 0, nkeys, CEGEN_GROUPS_RANKS, &runs);
@@ -340,8 +350,15 @@ static stata_retcode keys_cut(const cegen_job *job, const stata_data *data, doub
 {
     const size_t n = data->nobs;
     const double miss = SV_missval;
-    const double *x = data->vars[0].data.dbl;
-    const int xfloat = job->xfloat;
+    double *x = data->vars[0].data.dbl;
+    const int threads = cegen_threads_for(n);
+    /* Round the private working column once for both selection and lookup. */
+    if (job->xfloat)
+    {
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+        for (size_t i = 0; i < n; i++)
+            x[i] = cegen_type_round(x[i], CEGEN_T_FLOAT);
+    }
     double *cuts = NULL;
     size_t ncuts = 0;
 
@@ -357,14 +374,12 @@ static stata_retcode keys_cut(const cegen_job *job, const stata_data *data, doub
             free(cuts);
             return STATA_ERR_MEMORY;
         }
-        size_t m = 0;
+        size_t m = cegen_compact_parallel(x, n, work, threads);
         double lo = INFINITY, hi = -INFINITY;
-        for (size_t i = 0; i < n; i++)
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1) reduction(min : lo) reduction(max : hi)
+        for (size_t i = 0; i < m; i++)
         {
-            const double v = xfloat ? cegen_type_round(x[i], CEGEN_T_FLOAT) : x[i];
-            if (!(v < miss))
-                continue;
-            work[m++] = v;
+            const double v = work[i];
             if (v < lo)
                 lo = v;
             if (v > hi)
@@ -435,7 +450,7 @@ static stata_retcode keys_cut(const cegen_job *job, const stata_data *data, doub
 #pragma omp parallel for schedule(static) num_threads(cegen_threads_for(n))
     for (size_t i = 0; i < n; i++)
     {
-        const double v = xfloat ? cegen_type_round(x[i], CEGEN_T_FLOAT) : x[i];
+        const double v = x[i];
         if (!(v < miss) || v >= top || !ncuts || v < cuts[0])
         {
             out[i] = miss;
@@ -443,6 +458,13 @@ static stata_retcode keys_cut(const cegen_job *job, const stata_data *data, doub
         }
         /* the last cut point at or below v */
         size_t lo = 0, hi = ncuts;
+        if (ncuts <= 16)
+        {
+            for (size_t k = 1; k < ncuts; k++)
+                lo += cuts[k] <= v;
+            out[i] = icodes ? (double)lo : cuts[lo];
+            continue;
+        }
         while (hi - lo > 1)
         {
             const size_t mid = lo + (hi - lo) / 2;

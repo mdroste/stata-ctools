@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! ctools: drop the scalars and matrices a command and its plugin leave behind
 * _ctools_cleanup <command> [<command> ...] drops every scalar and matrix
 * named __<command>_* or _<command>_*.

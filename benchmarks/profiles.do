@@ -715,7 +715,7 @@ program define profile_readme
         local ref_ivreghdfe_cluster "ivreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
         local c_ivreghdfe_cluster "civreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
         * statsby: regress by 100 groups, summarize, regress by firm
-        * (N/200 groups) and a command cstatsby runs in Stata for each group.
+        * (N/200 groups) and confidence intervals from grouped summaries.
         local ref_statsby "statsby _b _se, by(group) clear nodots: regress y x1 x2"
         local c_statsby "cstatsby _b _se, by(group) clear nodots: regress y x1 x2"
         local ref_statsby_sum "statsby, by(group) clear nodots: summarize y"

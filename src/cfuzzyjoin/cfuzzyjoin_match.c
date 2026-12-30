@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <float.h>
 #include <math.h>
 #include <stdatomic.h>
 
@@ -581,6 +582,40 @@ static void sort_u64(uint64_t *a, size_t n)
     }
 }
 
+/* A sparse row records the first visit to each using row, then sorts
+ * survivors. Once the posting lists together cover at least half a scan,
+ * clear the accumulator and read it back in using order instead. Stopwords
+ * have empty posting lists. A zero sum can stand for "no shared gram" only
+ * when each contribution is positive, including after squaring file weights. */
+static int dense_row(const cfj_profile *pm, size_t i, const uint64_t *pstart, size_t nu,
+                     const double *w)
+{
+    uint64_t visits = 0;
+    for (uint64_t j = pm->off[i]; j < pm->off[i + 1]; j++)
+    {
+        uint32_t g = pm->id[j];
+        uint64_t n = pstart[g + 1] - pstart[g];
+        if (w && n && !(w[g] * w[g] > 0))
+            return 0;
+        visits += n;
+    }
+    return visits >= (nu + 1) / 2;
+}
+
+/* Reject clearly subthreshold Jaccard scores before the square root and
+ * division. With u = DBL_EPSILON/2, a passing score implies that the rounded
+ * num^2 is at least threshold^2*d1*d2 times (1-u)^4/(1+u)^2 (rounding of
+ * d1*d2, sqrt, division and num^2). Leave 16u for this and the four products
+ * of the screen. Compute the original score for every survivor, including
+ * ties. Data-derived weights and this threshold range keep the nonzero
+ * products normal; file weights can have arbitrary magnitudes. */
+static double jaccard_screen(const options *o)
+{
+    if (o->score != SCORE_JACCARD || o->wfile || o->threshold < DBL_EPSILON || o->threshold > 1)
+        return 0;
+    return (o->threshold * o->threshold) * (1 - 8 * DBL_EPSILON);
+}
+
 ST_retcode cfj_match_using(const char *args)
 {
     options o;
@@ -668,6 +703,7 @@ ST_retcode cfj_match_using(const char *args)
     uint64_t *pstart = NULL;
     uint32_t *prow = NULL, *pcnt = NULL;
     double *d2 = NULL;
+    int small_norms = !w;
     if (!rc)
     {
         pstart = (uint64_t *)calloc(voc.n + 1, sizeof(uint64_t));
@@ -709,9 +745,12 @@ ST_retcode cfj_match_using(const char *args)
         free(fill);
         if (!rc)
         {
-#pragma omp parallel for schedule(static) if (nu > 10000)
+#pragma omp parallel for schedule(static) if (nu > 10000) reduction(& : small_norms)
             for (size_t u = 0; u < nu; u++)
+            {
                 d2[u] = norm2(pu, u, w, stop);
+                small_norms &= d2[u] <= UINT16_MAX;
+            }
         }
     }
     const double t2 = ctools_timer_seconds();
@@ -737,6 +776,7 @@ ST_retcode cfj_match_using(const char *args)
         /* pairs kept so far: stop as soon as the output cannot fit */
         atomic_uint_fast64_t pushed = 0;
         const cfj_profile *pm = &prof[0];
+        const double screen = jaccard_screen(&o);
 #pragma omp parallel num_threads(team) if (team > 1) reduction(+ : space)
         {
             double *acc = (double *)malloc(nu * sizeof(double));
@@ -762,6 +802,15 @@ ST_retcode cfj_match_using(const char *args)
                 for (size_t i = lo; i < hi; i++)
                 {
                     const uint32_t stamp = (uint32_t)i + 1;
+                    const int dense = dense_row(pm, i, pstart, nu, o.wfile ? w : NULL);
+                    const double d1 = norm2(pm, i, w, stop);
+                    /* Cauchy-Schwarz bounds each unweighted dot product by
+                     * sqrt(d1*d2). Every partial sum fits too. Reuse the
+                     * accumulator storage for these small integer sums. */
+                    const int compact = dense && small_norms && d1 <= UINT16_MAX;
+                    uint16_t *acc16 = (uint16_t *)acc;
+                    if (dense)
+                        memset(acc, 0, nu * (compact ? sizeof(uint16_t) : sizeof(double)));
                     size_t nt = 0;
                     for (uint64_t j = pm->off[i]; j < pm->off[i + 1]; j++)
                     {
@@ -770,6 +819,18 @@ ST_retcode cfj_match_using(const char *args)
                             continue;
                         const double cm = (double)pm->cnt[j];
                         const double wsq = w ? w[g] * w[g] : 1.0;
+                        if (compact)
+                        {
+                            for (uint64_t q = pstart[g]; q < pstart[g + 1]; q++)
+                                acc16[prow[q]] += pm->cnt[j] * pcnt[q];
+                            continue;
+                        }
+                        if (dense)
+                        {
+                            for (uint64_t q = pstart[g]; q < pstart[g + 1]; q++)
+                                acc[prow[q]] += (cm * (double)pcnt[q]) * wsq;
+                            continue;
+                        }
                         for (uint64_t q = pstart[g]; q < pstart[g + 1]; q++)
                         {
                             const uint32_t u = prow[q];
@@ -784,24 +845,30 @@ ST_retcode cfj_match_using(const char *args)
                                 acc[u] = acc[u] + add;
                         }
                     }
-                    space += (double)nt;
-                    if (!nt)
+                    if (!dense && !nt)
                         continue;
-                    const double d1 = norm2(pm, i, w, stop);
-                    /* score in the order the rows were met; only the kept
-                     * pairs are put in using order */
+                    const double cut = screen * d1;
+                    const size_t nscan = dense ? nu : nt;
                     size_t nk = 0;
-                    for (size_t q = 0; q < nt; q++)
+                    for (size_t q = 0; q < nscan; q++)
                     {
-                        const uint32_t u = touched[q];
-                        const double s = score_of(o.score, acc[u], d1, d2[u]);
-                        if (s >= o.threshold)
+                        const uint32_t u = dense ? (uint32_t)q : touched[q];
+                        const double num = compact ? acc16[u] : acc[u];
+                        const int shared = !dense || num != 0;
+                        if (dense)
+                            nt += shared;
+                        if (cut > 0 && num * num < cut * d2[u])
+                            continue;
+                        const double s = score_of(o.score, num, d1, d2[u]);
+                        /* Even threshold(0) requires a shared gram. */
+                        if (s >= o.threshold && shared)
                         {
                             kscore[nk] = s;
                             kept[nk] = ((uint64_t)u << 32) | (uint64_t)nk;
                             nk++;
                         }
                     }
+                    space += (double)nt;
                     if (nk && !cfj_rows_fit(atomic_fetch_add_explicit(&pushed, (uint64_t)nk,
                                                                       memory_order_relaxed) +
                                             (uint64_t)nk))
@@ -809,7 +876,8 @@ ST_retcode cfj_match_using(const char *args)
                         atomic_store(&failed, CFJ_OVER_LIMIT);
                         break;
                     }
-                    sort_u64(kept, nk);
+                    if (!dense)
+                        sort_u64(kept, nk);
                     for (size_t q = 0; q < nk; q++)
                     {
                         if (block_push(bl, (uint32_t)i, (uint32_t)(kept[q] >> 32),

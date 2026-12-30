@@ -77,21 +77,18 @@ static ST_retcode hcc_group_check(ST_int N, const ST_int *levels, ST_int nlev,
  * level; a level without rows starts where the next one does. */
 static void hcc_group_sorted(ST_int N, const ST_int *levels, ST_int nlev, ST_int *rowptr)
 {
-#pragma omp parallel for schedule(static) if (nlev > HDFE_COEF_PARALLEL_MIN)
-    for (ST_int l = 0; l < nlev; l++)
-        rowptr[l] = -1;
-#pragma omp parallel for schedule(static) if (N > HDFE_COEF_PARALLEL_MIN)
+    /* Each transition owns the missing levels just before it. These
+     * ranges are disjoint even at a boundary between workers. */
+#pragma omp parallel for schedule(dynamic, 16384) if (N > HDFE_COEF_PARALLEL_MIN)
     for (ST_int i = 0; i < N; i++)
     {
-        if (i == 0 || levels[i] != levels[i - 1])
-            rowptr[levels[i] - 1] = i;
+        const ST_int prev = i ? levels[i - 1] : 0;
+        for (ST_int l = prev; l < levels[i]; l++)
+            rowptr[l] = i;
     }
+    for (ST_int l = levels[N - 1]; l < nlev; l++)
+        rowptr[l] = N;
     rowptr[nlev] = N;
-    for (ST_int l = nlev - 1; l >= 0; l--)
-    {
-        if (rowptr[l] < 0)
-            rowptr[l] = rowptr[l + 1];
-    }
 }
 
 /* One scattered store per row, followed by sequential writes to the
@@ -155,7 +152,9 @@ static ST_retcode hcc_group_positions(ST_int N, const ST_int *levels, ST_int nle
     ST_int *hist = nc > 1 ? (ST_int *)calloc((size_t)nc * (size_t)nlev, sizeof(ST_int)) : NULL;
     if (hist)
     {
-        const int fits = pack && pack->validated_max > 0 && pack->validated_max < 2048;
+        int fits = pack && pack->validated_nlev;
+        for (int j = 0; fits && j < pack->nint; j++)
+            fits = pack->validated_nlev[j] < 2048;
         unsigned used[64];
 #pragma omp parallel for schedule(static, 1)
         for (int c = 0; c < nc; c++)
@@ -412,7 +411,11 @@ static int hcc_pack_ranges(ST_int N, const ST_int *levels, ST_int nlev, const hd
         (nf == 2 && N > (long long)nc * 1048576))
         return 0;
     const int width = nf == 2 ? 2 : 3;
-    const int fits = F->validated_max > 0 && F->validated_max < (nf == 2 ? 4096 : 1024);
+    /* Each field has its own bit budget. A large first effect need
+     * not force another read of the kept columns at histogram time. */
+    const ST_int *limit = F->validated_nlev;
+    const int fits = limit && limit[0] < 131072 && limit[1] < (nf == 2 ? 4096 : 1024) &&
+                     (nf < 3 || limit[2] < 1024) && (nf < 4 || limit[3] < 4096);
     const ST_int span = (ST_int)1 << shift;
     const unsigned mask = (unsigned)span - 1;
     int bad = 0;
@@ -1696,6 +1699,54 @@ static ST_double hcc_need(const ST_double *recent, ST_int it, ST_double target)
     return log(target * half / newer) * half / log(newer / older);
 }
 
+/* A final step needs p' S p for alpha, but the new residual is discarded.
+ * With the diagonal preconditioner, alpha near one is a useful guess on
+ * well connected panels. Use it only to decide whether to try the cheaper
+ * sweep. Check the actual decrease before changing x or the recurrence.
+ * Leave a factor of two at the boundary since the two ways of computing
+ * p' S p round differently. The ordinary stopping test still runs below. */
+static int hcc_try_finish(const hdfe_coef_pcg_problem *P, const ST_double *p, ST_double *q,
+                          const ST_double *rz, const ST_double *pot, ST_double tol2,
+                          const int *done, int active, ST_double *part, ST_double *pq, int par)
+{
+    const int K = P->K;
+    if (P->precond)
+        return 0;
+    int single = -1, keep = -1;
+    for (int k = 0; k < K; k++)
+    {
+        if (done[k])
+            continue;
+        if (active == 1)
+            single = k;
+        if (!(rz[k] <= 0.5 * tol2 * pot[k]))
+        {
+            if (active == 1 || keep >= 0)
+                return 0;
+            keep = k;
+        }
+    }
+    P->finish(P->apply_ctx, p, q, pq, single, keep);
+    for (int k = 0; k < K; k++)
+    {
+        if (done[k] || k == keep)
+            continue;
+        if (!(pq[k] > 0.0))
+            return 0;
+        const ST_double decrease = (rz[k] / pq[k]) * rz[k];
+        if (!(decrease > 0.0 && decrease <= 0.5 * tol2 * (pot[k] - decrease)))
+            return 0;
+    }
+    if (keep >= 0)
+    {
+        /* Preserve the ordinary dot and recurrence for the continuing column. */
+        ST_double dots[HDFE_COEF_KMAX];
+        hcc_dots(p, q, NULL, P->n, K, part, dots, par);
+        pq[keep] = dots[keep];
+    }
+    return 1;
+}
+
 ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_double *x,
                          const ST_double *f0, const ST_double *scale, ST_double *work,
                          unsigned char *state, ST_int *iterations)
@@ -1822,7 +1873,8 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
             P->apply_dot(P->apply_ctx, p, q, part);
             hcc_dots_total(part, nblk, K, pq);
         }
-        else
+        else if (!P->finish ||
+                 !hcc_try_finish(P, p, q, rz, pot, tol2, done, active, part, pq, par))
         {
             P->apply(P->apply_ctx, p, q);
             hcc_dots(p, q, NULL, n, K, part, pq, par);

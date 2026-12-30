@@ -155,7 +155,8 @@ stata_retcode cc_compute_quantiles(const cc_job *job);
 stata_retcode cc_compute_overlapped(const cc_job *job, int *done);
 
 /*
-    One pass over Stata's rows for whole-number keys (ccollapse_stream.c).
+    Grouped passes and direct reads of ungrouped first/last values
+    (ccollapse_stream.c).
 
     cc_stream() reads the by() variables 1 .. nby, the sources after them, the
     weight after those and the marker, the last plugin variable, itself.
@@ -178,6 +179,7 @@ typedef struct
 {
     int done, rc;
     int hashed;  /* the keys went through the dictionary */
+    int threads; /* team size used for the grouped pass */
     size_t nobs, ngroups;
     stata_data out;
     double load, group, stats; /* seconds */
@@ -197,13 +199,14 @@ typedef struct
     const double *w;    /* NULL when unweighted */
 } cc_parts_view;
 
-/* The passes over a source's values that its targets need, or
+/* Full scans of a source's values, excluding row searches, or
  * CC_PASSES_PERCENTILE when one of them is a percentile */
 #define CC_PASSES_PERCENTILE 99
 int cc_source_passes(const cc_stream_spec *spec, size_t source);
 
-/* Every statistic of one source in the groups of one part, on the calling
- * thread. The part's group g goes to values[t][to[g]] (nowhere when to[g] is
+/* Accumulate one source's numeric summaries, excluding row targets and
+ * percentiles, in one part on the calling thread.
+ * The part's group g goes to values[t][to[g]] (nowhere when to[g] is
  * CC_NONE: a cell without rows), or to values[t][at + g] when to is NULL;
  * percent gets the group's weight, which cc_finish_percent() turns into the
  * percentage. */
@@ -214,6 +217,13 @@ void cc_finish_percent(const cc_stream_spec *spec, double *const *values, size_t
 stata_retcode cc_part_quantiles(const cc_stream_spec *spec, const cc_parts_view *view, size_t part,
                                 size_t source, size_t groups, size_t at, const uint32_t *to,
                                 size_t rows, double *const *values);
+
+/* Targets that copy a single observation per group */
+static inline int cc_stat_is_row(cc_stat stat)
+{
+    return stat == CC_STAT_FIRST || stat == CC_STAT_LAST ||
+           stat == CC_STAT_FIRSTNM || stat == CC_STAT_LASTNM;
+}
 
 /* 1 for CC_STAT_PCTILE and CC_STAT_IQR */
 static inline int cc_stat_is_quantile(cc_stat stat)

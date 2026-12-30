@@ -73,48 +73,33 @@ void blas_dgemv(int trans, ST_int M, ST_int N,
  * High-Level Operations
  * ============================================================================ */
 
-void blas_xtdx(ST_double *XDX,
-               const ST_double *X, ST_int N, ST_int K,
-               const ST_double *D)
+void blas_xtdx_rhs(ST_double *XDX, const ST_double *X, ST_int N, ST_int K,
+                   const ST_double *D, const ST_double *Xq, ST_double *Xqr)
 {
-    /*
-     * Compute X' * diag(D) * X
-     *
-     * For small K (typical in regression), direct computation is faster
-     * than BLAS dgemm because it avoids allocating N*K temporary arrays.
-     *
-     * Parallelization strategy:
-     * - Single parallel region over N to minimize thread creation overhead
-     * - Each thread accumulates its own K*K partial sums
-     * - Final reduction combines partial sums
-     * - Uses 4-way unrolling for better pipelining
-     */
-
     ST_int j, k;
-
-    /* Initialize output to zero */
     memset(XDX, 0, (size_t)K * K * sizeof(ST_double));
 
-/*
-     * OpenMP parallelization strategy:
-     * Parallelize over (j,k) matrix element pairs - each element is independent.
-     * This avoids thread-local storage and works well with small K.
-     * For typical K=2-10 in regression, this gives ~K*(K+1)/2 parallel tasks.
-     */
 #ifdef _OPENMP
-    if (N > 100000 && K >= 2) {
+    if (N >= 32768 && K >= 2 && omp_get_max_threads() > 1 && !omp_in_parallel()) {
         /* Each element XDX[j,k] = sum_i D[i] * X[i,j] * X[i,k] of the upper
          * triangle is an independent sum, accumulated four rows at a time
          * exactly as the sequential version below does. For a fixed j the
          * columns k are taken XTDX_GROUP at a time, so D * Xj is formed once
          * per row and the data are read in far fewer passes than one per
          * element; the (j, group) tasks run in parallel. */
-        enum { XTDX_GROUP = 8 };
+        enum { XTDX_GROUP = 4 };
         const ST_int N4 = N - (N % 4);
         const ST_int groups_per_row = (K + XTDX_GROUP - 1) / XTDX_GROUP;
+        /* Task -1 forms the entire right-hand side with the same BLAS
+         * call as the serial path. It reads X concurrently with the
+         * triangle tasks and writes a separate vector. */
         ST_int task;
         #pragma omp parallel for schedule(dynamic)
-        for (task = 0; task < K * groups_per_row; task++) {
+        for (task = Xqr ? -1 : 0; task < K * groups_per_row; task++) {
+            if (task == -1) {
+                blas_dgemv(1, N, K, 1.0, X, N, Xq, 0.0, Xqr);
+                continue;
+            }
             const ST_int jj = task / groups_per_row;
             const ST_int k0 = jj + (task % groups_per_row) * XTDX_GROUP;
             if (k0 >= K) continue;
@@ -205,7 +190,11 @@ void blas_xtdx(ST_double *XDX,
                 XDX[k + j * K] = XDX[j + k * K];
             }
         }
+        if (Xqr) blas_dgemv(1, N, K, 1.0, X, N, Xq, 0.0, Xqr);
     }
 }
 
-
+void blas_xtdx(ST_double *XDX, const ST_double *X, ST_int N, ST_int K, const ST_double *D)
+{
+    blas_xtdx_rhs(XDX, X, N, K, D, NULL, NULL);
+}

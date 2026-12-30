@@ -254,7 +254,7 @@ typedef struct
     const ST_int *isrc[HDFE_COEF_MAX_EFFECTS]; /* N each */
     const ST_double *dsrc;                     /* N, or NULL */
     int want_order;
-    ST_int validated_max; /* positive if isrc has been checked to lie in [1, validated_max] */
+    const ST_int *validated_nlev; /* checked upper bound per integer field, or NULL */
     ST_int *idst[HDFE_COEF_MAX_EFFECTS]; /* out: idst[a][position] = isrc[a][row] */
     ST_double *ddst;                     /* out: ddst[position] = dsrc[row] */
     ST_int *order;                       /* out: order[position] = row (want_order) */
@@ -523,6 +523,12 @@ typedef struct
      * HDFE_COEF_PCG_BLOCK levels (what the iteration would sum itself in a
      * pass of its own over both vectors, to the bit) */
     void (*apply_dot)(void *ctx, const ST_double *in, ST_double *out, ST_double *part);
+    /* Optional last step. Compute p' S p directly for the active columns.
+     * single >= 0 names the sole active column. Otherwise inactive columns
+     * have zero directions and their energies are ignored.
+     * Return S p in q only for column keep (if any), zero elsewhere. */
+    void (*finish)(void *ctx, const ST_double *p, ST_double *q, ST_double *energy, int single,
+                   int keep);
 } hdfe_coef_pcg_problem;
 
 /* Steps over which predict measures a column's rate of convergence */

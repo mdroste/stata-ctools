@@ -1747,6 +1747,93 @@ void ctools_hdfe_state_cleanup(HDFE_State *state)
     state->buffer_threads = 0;
 }
 
+/* Whether N values, all valid, ascend along the rows. Rows in no order are
+ * told by the first few. */
+static int ctools_values_ascending(const ST_double *values, ST_int N)
+{
+    const ST_int probe = N < 1024 ? N : 1024;
+    ST_int i;
+    if (SF_is_missing(values[N - 1]) || !isfinite(values[N - 1]) || !isfinite(values[0])) return 0;
+    for (i = 1; i < probe; i++)
+        if (!(values[i] >= values[i - 1])) return 0;
+    int up = 1;
+    #pragma omp parallel for schedule(static) reduction(& : up) if (N > 100000)
+    for (i = probe; i < N; i++) up &= values[i] >= values[i - 1];
+    return up;
+}
+
+/* Dense IDs of N values in ascending order along the rows: a row's ID is the
+ * number of rows up to it that differ from the row before. Returns how many
+ * IDs there are. */
+static ST_int ctools_ids_of_ascending(const ST_double *values, ST_int N, ST_int *ids)
+{
+    enum { STRETCHES = 64 };
+    ST_int before[STRETCHES + 1] = {0};
+    int t;
+    #pragma omp parallel for schedule(static) if (N > 100000)
+    for (t = 0; t < STRETCHES; t++) {
+        const ST_int end = (ST_int)((long long)N * (t + 1) / STRETCHES);
+        ST_int starts = 0, i = (ST_int)((long long)N * t / STRETCHES);
+        for (i = i > 0 ? i : 1; i < end; i++) starts += values[i] != values[i - 1];
+        before[t + 1] = starts;
+    }
+    for (t = 0; t < STRETCHES; t++) before[t + 1] += before[t];
+    #pragma omp parallel for schedule(static) if (N > 100000)
+    for (t = 0; t < STRETCHES; t++) {
+        const ST_int end = (ST_int)((long long)N * (t + 1) / STRETCHES);
+        ST_int id = before[t], i = (ST_int)((long long)N * t / STRETCHES);
+        if (i == 0) ids[0] = 0;
+        for (i = i > 0 ? i : 1; i < end; i++) {
+            id += values[i] != values[i - 1];
+            ids[i] = id;
+        }
+    }
+    return before[STRETCHES] + 1;
+}
+
+/* Ascending dense IDs of N valid values through the parallel ranking of pairs:
+ * a value's place above the smallest, as a whole number, is cut into its 31
+ * high bits and the rest, which order as the values do. whole: every value is
+ * a whole number within 4e15; otherwise the place is taken between the bit
+ * patterns of the doubles, which are ordered like the values. Returns 1 if
+ * done, 0 when the values span too much or memory ran out. */
+static int ctools_numeric_ids_by_pairs(const ST_double *values, ST_int N, int whole, ST_int *ids,
+                                       ST_int *num_groups)
+{
+    ST_double lo = values[0], hi = values[0];
+    ST_int i;
+    #pragma omp parallel for schedule(static) reduction(min : lo) reduction(max : hi)
+    for (i = 1; i < N; i++) {
+        if (values[i] < lo) lo = values[i];
+        if (values[i] > hi) hi = values[i];
+    }
+    /* -0.0 + 0.0 is 0.0: the two zeros are one value */
+    const unsigned long long from = ctools_double_to_sortable(lo + 0.0);
+    const unsigned long long span = whole ? (unsigned long long)((long long)hi - (long long)lo)
+                                          : ctools_double_to_sortable(hi + 0.0) - from;
+    int low_bits = 0;
+    while (span >> low_bits > 0x7fffffffULL) low_bits++;
+    if (low_bits > 31) return 0;
+    const unsigned long long low = (1ULL << low_bits) - 1;
+    ST_int *high_part = (ST_int *)malloc((size_t)N * sizeof(ST_int));
+    ST_int *low_part = (ST_int *)malloc((size_t)N * sizeof(ST_int));
+    int done = 0;
+    if (high_part && low_part) {
+        #pragma omp parallel for schedule(static)
+        for (i = 0; i < N; i++) {
+            const unsigned long long place =
+                whole ? (unsigned long long)((long long)values[i] - (long long)lo)
+                      : ctools_double_to_sortable(values[i] + 0.0) - from;
+            high_part[i] = (ST_int)(place >> low_bits);
+            low_part[i] = (ST_int)(place & low);
+        }
+        done = ctools_pair_ids(high_part, low_part, N, 1, ids, num_groups) == 0;
+    }
+    free(high_part);
+    free(low_part);
+    return done;
+}
+
 /* Retain the original double partition before producing integer IDs. */
 typedef struct { ST_double value; ST_int index; } ctools_numeric_cluster_pair;
 static int ctools_compare_numeric_cluster(const void *a, const void *b)
@@ -1763,7 +1850,12 @@ ST_int ctools_numeric_to_cluster_ids(const ST_double *values, ST_int N,
     *num_groups = 0;
     if (N == 0) return 0;
 
-    int all_valid = 1;
+    if (ctools_values_ascending(values, N)) {
+        *num_groups = ctools_ids_of_ascending(values, N, ids);
+        return 0;
+    }
+
+    int all_valid = 1, whole = 1;
     /* Integer codes in a compact range (the usual cluster variable) are
      * ranked by counting: same dense IDs in ascending value order as the
      * sort below, in O(N + range). The three passes over the rows (whether
@@ -1818,7 +1910,12 @@ ST_int ctools_numeric_to_cluster_ids(const ST_double *values, ST_int N,
             for (ST_int i = 0; i < N; i++) ids[i] = -1;
             return 0;
         }
+        whole = compact;
     }
+
+    if (all_valid && N > CTOOLS_PAIR_PARALLEL_ROWS &&
+        ctools_numeric_ids_by_pairs(values, N, whole, ids, num_groups))
+        return 0;
 
     /* Sparse and fractional labels retain their exact numerical ordering.
      * Leave invalid rows to the original path, which gives them ID -1. */

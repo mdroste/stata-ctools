@@ -513,14 +513,76 @@ of them fit its storage type exactly and the variable is neither a sort key
 nor a frame alias. Otherwise the wrapper copies them with `replace`.
 `benchmarks/sampling.do` reproduces these timings.
 
-`cwinsor` can read the original variables and write separate floating-point
-outputs. This keeps double precision during computation and avoids repeated
-Stata `recast` copies. Changes to this path must keep trimming, integer outputs
-and undo of in-place changes working. Ungrouped `cwinsor` keeps its loaded columns between computing
-and applying cutoffs. Stata expands each variable's two cutoffs through numeric
-locals to match `winsor2` rounding; the plugin then applies them and writes the
-results once. The runtime clears pending work after interruption, failure,
-commit or a different command. A successful apply keeps the undo copy.
+`cegen`, `cdistinct` and `cwinsor` opt into `CTOOLS_LOAD_SMALL_TILES`.
+The loader can distribute even a single column once the sample supplies
+eight chunks of 4,096 rows. The grouping and counting kernels in `cegen`
+and `cdistinct` allow one worker per 8,192 rows. At 100,000 rows on Apple
+silicon with 12 threads, the combined load and command optimizations cut
+median times from 2.67 to 1.17 ms for `egen_tag`, 7.85 to 2.41 ms for
+`distinct` and 2.50 to 1.02 ms for `winsor`. Use the ctools commands and
+20-column fixture in `benchmarks/profiles.do` to reproduce these workloads.
+
+`cegen` stores an ungrouped scalar statistic once and rounds it once when
+writing the selected observations. It checks the range of a numeric result
+only for automatic storage or integer promotion. With unsorted numeric
+groups, `sd()`, `std()`, `mdev()`, `skew()` and `kurt()` use stable runs
+when there are at least four workers, at least one group per worker and
+at most one counter per four rows across the team. Each worker processes
+whole groups, preserving observation order within each sum. For numeric
+`rank()` and `mode()`, the per-group sort keeps equal values in observation
+order and skips constant bytes of the sort keys. A whole-sample rank can
+split the sorted column at tie boundaries.
+
+Grouped `iqr()` gathers the nonmissing values in one pass. With at least
+24 values it partitions them between two existing work buffers. A split
+between the quartiles lets each search use just its own side. When the
+nonmissing count is divisible by four, each search keeps both ranks of
+its average together. Small or uneven partitions use bounded quickselect.
+
+`anycount()` processes 512 rows at a time for up to eight distinct values.
+Each column contributes the multiplicity of each match in `values()`.
+Longer lists use binary search. When the number of input columns times
+the expanded list length is at most 100, every count fits in a Stata
+byte and the wrapper skips the range check.
+
+On the 20-column fixture in `benchmarks/profiles.do` with one million
+observations and 12 threads on Apple silicon, `iqr(yi), by(firm)` took
+5.59 ms compared with 6.29 ms for two full-group selections.
+`anycount(month group category), values(1 2 3 4)` took 4.24 ms compared
+with 4.95 ms for row-by-row matching and a result range check.
+
+`rowmean()` and `rowsd()` work down columns within 256-row blocks.
+`rowmedian()` and `rowpctile()` use fixed compare-exchanges for up to eight
+inputs. On wider rows they select the requested value and, when needed,
+its neighbor. `cut()` and `xtile()` share the parallel selection of exact
+order statistics from 65,536 nonmissing values. A histogram with 4,096 bins
+locates up to 32 requested ranks. For longer lists 16,384 bins reduce the
+number of values copied for selection. The histogram never determines the
+value of a quantile.
+
+On Apple silicon with 12 threads and 100,000 rows of 128 normal variables
+with 5% missing values, selecting the row median took 24.6 ms compared
+with 61.9 ms for sorting each row. The column blocks took 10.6 ms for
+`rowsd()` compared with 17.2 ms for processing one row at a time.
+`benchmarks/cegen_improvements.py` includes these widths in `rows_100k`.
+The `survey` and `scaling` suites in `benchmarks/cegen_investigation.py`
+cover numeric and string groups, ranks, modes and quantiles. The latter
+also varies group sizes for `iqr()` and list lengths for `anycount()`.
+
+`cwinsor` reads the original variables in double precision and can write
+separate floating-point outputs without repeated Stata `recast` copies.
+For large unweighted samples it uses 1,024 evenly spaced observations to
+choose which tails to retain. It checks the exact percentile ranks against
+the retained counts and falls back to full selection if either tail is too
+short. With `by()`, it gathers values and weights in group order and writes
+the results back in observation order.
+
+Ungrouped `cwinsor` keeps its loaded columns while Stata expands each pair
+of cutoffs through numeric locals to match `winsor2` rounding. For in-place
+changes with undo enabled, those columns serve as the undo copy and the
+plugin writes only observations outside the cutoffs. The runtime clears
+pending work after interruption, failure, commit or a different command.
+A successful apply keeps the undo copy.
 
 ### Parallelization
 

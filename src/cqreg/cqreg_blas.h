@@ -89,5 +89,8 @@ void blas_xtdx(ST_double *XDX,
                const ST_double *X, ST_int N, ST_int K,
                const ST_double *D);
 
+/* Form X'DX and, when Xqr is supplied, Xqr = X' * Xq. */
+void blas_xtdx_rhs(ST_double *XDX, const ST_double *X, ST_int N, ST_int K,
+                   const ST_double *D, const ST_double *Xq, ST_double *Xqr);
 
 #endif /* CQREG_BLAS_H */

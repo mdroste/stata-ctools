@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! ctools: ereturn post with buildfvinfo, on a few rows when that gives the same results
 * _ctools_fvpost_setup <terms>, stub(name) names(#) varlist(string)
 * _ctools_fvpost <b> <V>, touse(varname) stub(name) [terms(string) depname() obs() cns(name)]

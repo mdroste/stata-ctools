@@ -31,6 +31,7 @@
 #include "csql/csql_json.h"
 #include "formats/ctools_dta.h"
 #include "ctools_config.h"
+#include "ctools_alloc.h"
 #include "ctools_runtime.h"
 #include "ctools_cancel.h"
 #include "ctools_file.h"
@@ -76,6 +77,7 @@ typedef struct
     int has_nul;
     uint64_t imprecise; /* integers beyond 2^53 stored as double */
     uint64_t nonfinite; /* NaN, infinities, out of Stata's range */
+    int double_nulls; /* DOUBLE needs NULLs converted to Stata missing */
     /* enum */
     size_t ndict;
     char **dict;
@@ -186,6 +188,15 @@ int csql_type_supported(duckdb_type t)
 static inline int row_valid(const uint64_t *valid, size_t i)
 {
     return !valid || ((valid[i >> 6] >> (i & 63)) & 1);
+}
+
+/* A writable DuckDB validity mask can still describe a full vector. */
+static inline int all_valid(const uint64_t *valid, size_t n)
+{
+    if (!valid) return 1;
+    for (size_t i = 0; i < n / 64; i++)
+        if (valid[i] != UINT64_MAX) return 0;
+    return !(n % 64) || !(~valid[n / 64] & ((UINT64_C(1) << (n % 64)) - 1));
 }
 
 /* The 128-bit unsigned hi * 2^64 + lo, rounded once to the nearest double
@@ -370,6 +381,7 @@ typedef struct
     size_t maxlen;
     int has_nul;
     uint64_t imprecise, nonfinite;
+    int double_nulls;
 } col_stats;
 
 static void stats_merge(col_stats *a, const col_stats *b)
@@ -389,16 +401,60 @@ static void stats_merge(col_stats *a, const col_stats *b)
     a->has_nul |= b->has_nul;
     a->imprecise += b->imprecise;
     a->nonfinite += b->nonfinite;
+    a->double_nulls |= b->double_nulls;
 }
 
 static void stats_chunk(const res_col *c, duckdb_vector vec, size_t n, col_stats *s)
 {
+    /* Only whole decimals can narrow to integers. Scaled decimals can
+     * require decimal text conversion, which belongs in the write pass. */
+    if (c->kind == K_BOOL || c->kind == K_ENUM || c->kind == K_DATE || c->kind == K_TS ||
+        c->kind == K_TIME || c->kind == K_NULL || (c->kind == K_DECIMAL && c->scale)) return;
     const void *d = DK(vector_get_data)(vec);
     const uint64_t *valid = DK(vector_get_validity)(vec);
+    if (c->kind == K_INT && n && all_valid(valid, n)) {
+        int64_t lo = INT64_MAX, hi = INT64_MIN;
+        uint64_t imprecise = 0;
+        for (size_t i = 0; i < n; i++) {
+            int64_t v = int_at(d, c->bytes, i);
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+            imprecise += v > (INT64_C(1) << 53) || v < -(INT64_C(1) << 53);
+        }
+        if (!s->any || lo < s->imin) s->imin = lo;
+        if (!s->any || hi > s->imax) s->imax = hi;
+        s->any = 1;
+        s->imprecise += imprecise;
+        return;
+    }
+    /* Stata's ranges end below 2^127 for float and 2^1023 for double.
+     * Test only the populated slots. An unordered comparison (NaN)
+     * counts as a value Stata cannot store. */
+    if (c->kind == K_DOUBLE || c->kind == K_FLOAT) {
+        uint64_t bad = 0;
+        int full = all_valid(valid, n);
+        if (c->kind == K_DOUBLE) {
+            const double *x = d;
+            if (full) {
+                for (size_t i = 0; i < n; i++) bad += !(fabs(x[i]) < 0x1p1023);
+            } else {
+                s->double_nulls = 1;
+                for (size_t i = 0; i < n; i++) bad += row_valid(valid, i) && !(fabs(x[i]) < 0x1p1023);
+            }
+        } else {
+            const float *x = d;
+            if (full) {
+                for (size_t i = 0; i < n; i++) bad += !(fabsf(x[i]) < 0x1p127f);
+            } else {
+                for (size_t i = 0; i < n; i++) bad += row_valid(valid, i) && !(fabsf(x[i]) < 0x1p127f);
+            }
+        }
+        s->nonfinite += bad;
+        return;
+    }
     for (size_t i = 0; i < n; i++) {
         if (!row_valid(valid, i)) continue;
         switch (c->kind) {
-        case K_BOOL: case K_ENUM: case K_DATE: break;
         case K_INT: {
             int64_t v = int_at(d, c->bytes, i);
             if (!s->any) s->imin = s->imax = v, s->any = 1;
@@ -422,7 +478,6 @@ static void stats_chunk(const res_col *c, duckdb_vector vec, size_t n, col_stats
         }
         case K_HUGE: case K_UHUGE: case K_DECIMAL: {
             double v = value_at(c, d, i);
-            if (c->kind == K_DECIMAL && c->scale) break;
             int64_t iv = v >= 9.2e18 ? INT64_MAX : v <= -9.2e18 ? INT64_MIN : (int64_t)v;
             if (!s->any) s->imin = s->imax = iv, s->any = 1;
             else {
@@ -430,13 +485,6 @@ static void stats_chunk(const res_col *c, duckdb_vector vec, size_t n, col_stats
                 if (iv > s->imax) s->imax = iv;
             }
             if (fabs(v) > 9007199254740992.0) s->imprecise++;
-            break;
-        }
-        case K_FLOAT: case K_DOUBLE: {
-            /* Stata's float range ends below 2^127, its double range below
-             * 2^1023; past it (and NaN) a value is missing */
-            double v = value_at(c, d, i), lim = c->kind == K_FLOAT ? 0x1p127 : 0x1p1023;
-            if (!(v < lim && v > -lim)) s->nonfinite++;
             break;
         }
         case K_STRING: case K_BLOB: {
@@ -682,26 +730,51 @@ static void label_name_free(char out[CSQL_NAME_BYTES], const char *base, const r
 
 typedef struct
 {
-    res_col *cols;
+    const res_col *cols;
     size_t ncols;
     const res_rows *rows;
     size_t chunks_per_group;
+    size_t bytes, strl_bytes; /* scratch per row, by writer pass */
+    int retain; /* the writer reads directly from the chunks */
 } prod_ctx;
+
+static int borrow_double(const prod_ctx *p, const res_col *c)
+{
+    return p->chunks_per_group == 1 && c->kind == K_DOUBLE && !c->nonfinite && !c->double_nulls;
+}
+
+static prod_ctx prod_layout(const res_col *cols, size_t ncols, const res_rows *rows)
+{
+    /* benchmarks/csql.do rows, 1M rows and 12 threads: eight chunks
+     * per write took 7.1 ms vs 8.3 for one on a single column. On 11
+     * numeric columns, one chunk lets the writer borrow complete DOUBLE
+     * vectors and took 26.6 ms vs 33.8. */
+    prod_ctx p = {.cols = cols, .ncols = ncols, .rows = rows, .chunks_per_group = ncols < 8 ? 8 : 1};
+    for (size_t j = 0; j < ncols; j++) {
+        const res_col *c = &cols[j];
+        if (borrow_double(&p, c)) p.retain = 1;
+        else if (numeric_stype(c->stype)) p.bytes += sizeof(double);
+        else {
+            p.retain = 1;
+            p.bytes += sizeof(ctools_dta_span);
+            if (c->stype == CTOOLS_DTA_STRL) p.strl_bytes += sizeof(ctools_dta_span);
+        }
+    }
+    return p;
+}
 
 typedef struct
 {
-    void **cols;
-    duckdb_data_chunk *owned;
+    void *values; /* numeric vectors and string spans in column order */
     size_t nowned;
+    duckdb_data_chunk owned[];
 } prod_group;
 
-static void prod_group_free(const prod_ctx *p, prod_group *g)
+static void prod_group_free(prod_group *g)
 {
     if (!g) return;
-    for (size_t j = 0; g->cols && j < p->ncols; j++) free(g->cols[j]);
     for (size_t k = 0; k < g->nowned; k++) DK(destroy_data_chunk)(&g->owned[k]);
-    free(g->owned);
-    free(g->cols);
+    free(g->values);
     free(g);
 }
 
@@ -715,46 +788,43 @@ static duckdb_data_chunk rows_chunk(const res_rows *r, size_t ch, int *owned)
 
 static int prod_fill(void *arg, size_t group, int phase, ctools_dta_group *out)
 {
-    prod_ctx *p = arg;
+    const prod_ctx *p = arg;
     const res_rows *r = p->rows;
     size_t c0 = group * p->chunks_per_group, c1 = c0 + p->chunks_per_group;
     if (c1 > r->nchunks) c1 = r->nchunks;
     uint64_t n = r->starts[c1] - r->starts[c0];
-    int strings = 0;
-    prod_group *g = calloc(1, sizeof(*g));
-    if (!g || !(g->cols = calloc(p->ncols ? p->ncols : 1, sizeof(void *))) ||
-        (r->random && !(g->owned = calloc(c1 - c0 ? c1 - c0 : 1, sizeof(duckdb_data_chunk))))) {
-        prod_group_free(p, g);
+    size_t bytes = phase == CTOOLS_DTA_PHASE_STRLS ? p->strl_bytes : p->bytes;
+    size_t keep = p->retain && r->random ? c1 - c0 : 0;
+    prod_group *g = calloc(1, sizeof(*g) + keep * sizeof(duckdb_data_chunk));
+    if (!g || (bytes && !(g->values = ctools_safe_malloc2(n ? n : 1, bytes)))) {
+        prod_group_free(g);
         return 920;
     }
-    for (size_t j = 0; j < p->ncols; j++) {
-        const res_col *c = &p->cols[j];
-        int string = !numeric_stype(c->stype);
-        out->columns[j] = NULL;
-        if (phase == CTOOLS_DTA_PHASE_STRLS && c->stype != CTOOLS_DTA_STRL) continue;
-        g->cols[j] = malloc((size_t)(n ? n : 1) * (string ? sizeof(ctools_dta_span) : sizeof(double)));
-        if (!g->cols[j]) {
-            prod_group_free(p, g);
-            return 920;
-        }
-        out->columns[j] = g->cols[j];
-        strings |= string;
-    }
+    unsigned char *next = g->values;
+    const double miss = csql_missing();
     size_t at = 0;
     for (size_t ch = c0; ch < c1; ch++) {
         int owned;
         duckdb_data_chunk chunk = rows_chunk(r, ch, &owned);
         size_t m = (size_t)(r->starts[ch + 1] - r->starts[ch]);
         if (!chunk) {
-            prod_group_free(p, g);
+            prod_group_free(g);
             return 920;
         }
         for (size_t j = 0; j < p->ncols; j++) {
             const res_col *c = &p->cols[j];
             int string = !numeric_stype(c->stype);
-            void *col = g->cols[j];
-            if (!col) continue;
+            if (phase == CTOOLS_DTA_PHASE_STRLS && c->stype != CTOOLS_DTA_STRL) continue;
             duckdb_vector vec = DK(data_chunk_get_vector)(chunk, (idx_t)j);
+            if (borrow_double(p, c)) {
+                out->columns[j] = DK(vector_get_data)(vec);
+                continue;
+            }
+            if (ch == c0) {
+                out->columns[j] = next;
+                next += n * (string ? sizeof(ctools_dta_span) : sizeof(double));
+            }
+            void *col = out->columns[j];
             const void *d = DK(vector_get_data)(vec);
             const uint64_t *valid = DK(vector_get_validity)(vec);
             if (string) {
@@ -776,7 +846,18 @@ static int prod_fill(void *arg, size_t group, int phase, ctools_dta_group *out)
                 }
             } else {
                 double *x = (double *)col + at;
-                double miss = csql_missing();
+                if (c->kind == K_DOUBLE && !c->nonfinite) {
+                    if (!c->double_nulls || all_valid(valid, m)) memcpy(x, d, m * sizeof(*x));
+                    else {
+                        const double *v = d;
+                        for (size_t i = 0; i < m; i++) x[i] = row_valid(valid, i) ? v[i] : miss;
+                    }
+                    continue;
+                }
+                if (c->kind == K_INT && all_valid(valid, m)) {
+                    for (size_t i = 0; i < m; i++) x[i] = (double)int_at(d, c->bytes, i);
+                    continue;
+                }
                 double lim = c->kind == K_FLOAT ? 0x1p127 : 0x1p1023; /* as in stats_chunk */
                 for (size_t i = 0; i < m; i++) {
                     if (c->kind == K_NULL || !row_valid(valid, i)) {
@@ -790,9 +871,9 @@ static int prod_fill(void *arg, size_t group, int phase, ctools_dta_group *out)
             }
         }
         at += m;
-        /* string spans point into the chunk: keep it until release */
+        /* Keep chunks referenced by string spans or borrowed vectors. */
         if (owned) {
-            if (strings) g->owned[g->nowned++] = chunk;
+            if (keep) g->owned[g->nowned++] = chunk;
             else DK(destroy_data_chunk)(&chunk);
         }
     }
@@ -802,7 +883,8 @@ static int prod_fill(void *arg, size_t group, int phase, ctools_dta_group *out)
 
 static void prod_release(void *arg, ctools_dta_group *group)
 {
-    prod_group_free(arg, group->state);
+    (void)arg;
+    prod_group_free(group->state);
     group->state = NULL;
 }
 
@@ -1442,8 +1524,44 @@ static int vlabel_same(const csql_vlabel *a, const plan_label *b)
     return 1;
 }
 
+/* A strictly ordered BIGINT _n needs no per-row atomic bitmap. Check each
+ * chunk during measurement, then check that the intervals are disjoint.
+ * A zero lower bound sends the whole result through the full check. */
+typedef struct
+{
+    int64_t lo, hi;
+} obs_range;
+
+static obs_range measure_obs(duckdb_vector vec, size_t n)
+{
+    const int64_t *v = DK(vector_get_data)(vec);
+    if (!n || !all_valid(DK(vector_get_validity)(vec), n)) return (obs_range){0};
+    int unordered = 0;
+    if (v[0] > v[n - 1]) {
+        for (size_t i = 1; i < n; i++) unordered |= v[i] >= v[i - 1];
+        return (obs_range){unordered ? 0 : v[n - 1], v[0]};
+    }
+    for (size_t i = 1; i < n; i++) unordered |= v[i] <= v[i - 1];
+    return (obs_range){unordered ? 0 : v[0], v[n - 1]};
+}
+
+static int ordered_obs(const obs_range *ranges, size_t nchunks, int64_t nobs)
+{
+    if (!ranges) return 0;
+    int ascending = 1, descending = 1;
+    for (size_t i = 0; i < nchunks; i++) {
+        if (ranges[i].lo < 1 || ranges[i].hi > nobs) return 0;
+        if (i) {
+            ascending &= ranges[i - 1].hi < ranges[i].lo;
+            descending &= ranges[i - 1].lo > ranges[i].hi;
+            if (!ascending && !descending) return 0;
+        }
+    }
+    return 1;
+}
+
 static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *opts, res_col *cols, size_t ncols,
-                      size_t nchunks, uint64_t total)
+                      size_t nchunks, uint64_t total, const obs_range *ranges)
 {
     const csql_source *mem = ctx->stata;
     int64_t nobs = ctx->stata_N; /* _N: _n names any observation */
@@ -1475,7 +1593,7 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
     }
 
     /* every row names one observation, and no observation twice */
-    {
+    if (!ordered_obs(ranges, nchunks, nobs)) {
         uint64_t words = ((uint64_t)(nobs > 0 ? nobs : 0) + 63) / 64;
         uint64_t *seen = calloc(words ? words : 1, sizeof(uint64_t));
         int bad = 0;
@@ -1854,13 +1972,23 @@ int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl)
         if (stop) continue;
         duckdb_data_chunk chunk = DK(result_get_chunk)(g->res, (idx_t)ch);
         size_t m = chunk ? (size_t)DK(data_chunk_get_size)(chunk) : 0;
-        ST_int *ob = chunk ? malloc((m ? m : 1) * sizeof(ST_int)) : NULL;
-        char *sbuf = ob ? malloc(CSQL_STR_MAX + 1) : NULL;
-        int e = !chunk || !ob || !sbuf ? 920 : 0;
+        const int64_t *ids = NULL;
+        int64_t *converted = NULL;
+        int e = chunk ? 0 : 920;
         if (!e) {
             duckdb_vector nv = DK(data_chunk_get_vector)(chunk, (idx_t)g->jn);
             const void *nd = DK(vector_get_data)(nv);
-            for (size_t i = 0; i < m; i++) ob[i] = (ST_int)observation_at(&g->ncol, nd, i);
+            /* stata_n already supplies checked BIGINT observation numbers.
+             * Other expressions need conversion only once per chunk. */
+            if (g->ncol.type == DUCKDB_TYPE_BIGINT) ids = nd;
+            else if (m) {
+                converted = ctools_safe_malloc2(m, sizeof(*converted));
+                if (!converted) e = 920;
+                else {
+                    for (size_t i = 0; i < m; i++) converted[i] = (int64_t)observation_at(&g->ncol, nd, i);
+                    ids = converted;
+                }
+            }
         }
         for (size_t k = 0; !e && k < g->ntargets; k++) {
             if (g->ttype[k] == CTOOLS_DTA_STRL) continue;
@@ -1869,7 +1997,15 @@ int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl)
             const void *d = DK(vector_get_data)(vec);
             const uint64_t *valid = DK(vector_get_validity)(vec);
             ST_int var = (ST_int)k + 1;
-            if (numeric_stype(g->ttype[k])) {
+            if (c->kind == K_DOUBLE && !c->nonfinite) {
+                const double *x = d;
+                for (size_t i = 0; i < m; i++) {
+                    if (vstore(var, (ST_int)ids[i], row_valid(valid, i) ? x[i] : miss)) {
+                        e = 198;
+                        break;
+                    }
+                }
+            } else if (numeric_stype(g->ttype[k])) {
                 double lim = c->kind == K_FLOAT ? 0x1p127 : 0x1p1023;
                 for (size_t i = 0; i < m; i++) {
                     double v = miss;
@@ -1877,12 +2013,13 @@ int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl)
                         v = value_at(c, d, i);
                         if (!(v < lim && v > -lim)) v = miss;
                     }
-                    if (vstore(var, ob[i], v)) {
+                    if (vstore(var, (ST_int)ids[i], v)) {
                         e = 198;
                         break;
                     }
                 }
             } else {
+                char sbuf[CSQL_STR_MAX + 1];
                 for (size_t i = 0; i < m; i++) {
                     size_t len = 0;
                     const char *s = "";
@@ -1890,15 +2027,14 @@ int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl)
                     if (len > CSQL_STR_MAX) len = CSQL_STR_MAX;
                     memcpy(sbuf, s, len);
                     sbuf[len] = '\0';
-                    if (sstore(var, ob[i], sbuf)) {
+                    if (sstore(var, (ST_int)ids[i], sbuf)) {
                         e = 198;
                         break;
                     }
                 }
             }
         }
-        free(sbuf);
-        free(ob);
+        free(converted);
         if (chunk) DK(destroy_data_chunk)(&chunk);
         if (e) {
 #ifdef _OPENMP
@@ -2110,6 +2246,17 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
     } else if (!rc) {
         /* measure, in parallel over chunks */
         col_stats *part = NULL;
+        obs_range *ranges = NULL;
+        size_t jn = ncols;
+        if (opts->mode == CSQL_OUT_STORE && random && rows.nchunks) {
+            for (size_t j = 0; j < ncols; j++) {
+                if (cols[j].type != DUCKDB_TYPE_BIGINT || !cols[j].orig || !csql_name_eq_ci(cols[j].orig, "_n"))
+                    continue;
+                ranges = calloc(rows.nchunks, sizeof(*ranges));
+                jn = j;
+                break;
+            }
+        }
         int nt = ctx->threads > 0 ? ctx->threads : 1;
         if (nt > (int)rows.nchunks) nt = rows.nchunks ? (int)rows.nchunks : 1;
         part = calloc((size_t)nt * (ncols ? ncols : 1), sizeof(col_stats));
@@ -2137,9 +2284,11 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
                 size_t m = owned ? (size_t)DK(data_chunk_get_size)(chunk)
                                  : (size_t)(rows.starts[ch + 1] - rows.starts[ch]);
                 if (owned) rows.starts[ch + 1] = m; /* sizes; summed below */
-                for (size_t j = 0; j < ncols; j++)
-                    stats_chunk(&cols[j], DK(data_chunk_get_vector)(chunk, (idx_t)j), m,
-                                &part[(size_t)tid * ncols + j]);
+                for (size_t j = 0; j < ncols; j++) {
+                    duckdb_vector vec = DK(data_chunk_get_vector)(chunk, (idx_t)j);
+                    if (j == jn && ranges) ranges[ch] = measure_obs(vec, m);
+                    else stats_chunk(&cols[j], vec, m, &part[(size_t)tid * ncols + j]);
+                }
                 if (owned) DK(destroy_data_chunk)(&chunk);
             }
             if (failed) rc = 920;
@@ -2154,6 +2303,7 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
                 cols[j].imin = s.imin, cols[j].imax = s.imax, cols[j].dmin = s.dmin, cols[j].dmax = s.dmax;
                 cols[j].any = s.any, cols[j].maxlen = s.maxlen, cols[j].has_nul = s.has_nul;
                 cols[j].imprecise = s.imprecise, cols[j].nonfinite = s.nonfinite;
+                cols[j].double_nulls = s.double_nulls;
             }
         }
         free(part);
@@ -2161,7 +2311,8 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         /* a store first settles the periods: the variables stored into say */
         if (opts->mode == CSQL_OUT_STORE) {
             if (!rc && !random) rc = 198;
-            if (!rc) rc = store_plan(ctx, res, opts, cols, ncols, rows.nchunks, total);
+            if (!rc) rc = store_plan(ctx, res, opts, cols, ncols, rows.nchunks, total, ranges);
+            free(ranges);
             if (!rc) rc = first_row_of(res, opts, cols, ncols, total);
             if (ctx->verbose && !rc) {
                 ctx->t_fetch += t_fetch - t0;
@@ -2256,7 +2407,8 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         }
 
         if (!rc) {
-            size_t per = 32; /* chunks per row group: about 64K rows */
+            prod_ctx pc = prod_layout(cols, ncols, &rows);
+            size_t per = pc.chunks_per_group;
             size_t ngroups = (rows.nchunks + per - 1) / per;
             uint64_t *starts = malloc((ngroups + 1) * sizeof(uint64_t));
             if (!starts) rc = 920;
@@ -2264,7 +2416,6 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
                 size_t ch = g * per < rows.nchunks ? g * per : rows.nchunks;
                 starts[g] = rows.nchunks ? rows.starts[ch] : 0;
             }
-            prod_ctx pc = {cols, ncols, &rows, per};
             ctools_dta_producer pr = {ngroups, starts, NULL, &pc, prod_fill, prod_release};
             ctools_dta_spec spec;
             ctools_dta_result wres;

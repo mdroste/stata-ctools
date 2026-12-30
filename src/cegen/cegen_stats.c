@@ -15,11 +15,10 @@
     - With by, egen accumulates running sums over each group in observation
       order. Here each group is summed in plain double precision in the same
       order, so data sorted by the by-variables give the bits egen gives.
-      Sorted data are runs of rows, evaluated in parallel. Unsorted data are
-      not sorted for the moment functions: the groups are numbered, and one
-      pass over the rows per moment adds each value to its group's sum, in
-      observation order again. Only the order statistics gather each
-      group's values.
+      Sorted data are runs of rows, evaluated in parallel. Unsorted numeric
+      groups are numbered. Repeated passes for higher moments can use the
+      same stable runs as the order statistics. Otherwise each row adds
+      to its group's accumulator in observation order.
 
     The percentile arithmetic differs the same way (_pctile without by, a
     formula on the sorted values with by) and both rules are kept.
@@ -171,7 +170,8 @@ static size_t compact_nonmissing(const double *v, size_t count, double *work, do
 static double order_statistic(const cegen_job *job, const double *v, size_t count, double *work,
                               double miss, int by_formula, int threads)
 {
-    size_t n = compact_nonmissing(v, count, work, miss);
+    size_t n = threads > 1 && v != work ? cegen_compact_parallel(v, count, work, threads)
+                                        : compact_nonmissing(v, count, work, miss);
     switch (job->fn)
     {
     case CEGEN_FN_MEDIAN:
@@ -189,8 +189,15 @@ static double order_statistic(const cegen_job *job, const double *v, size_t coun
         double center = median(work, n, threads);
         if (!(center < miss))
             return miss;
-        for (size_t i = 0; i < n; i++)
-            work[i] = fabs(work[i] - center);
+        if (threads > 1)
+        {
+#pragma omp parallel for schedule(static) num_threads(threads)
+            for (size_t i = 0; i < n; i++)
+                work[i] = fabs(work[i] - center);
+        }
+        else
+            for (size_t i = 0; i < n; i++)
+                work[i] = fabs(work[i] - center);
         return median(work, n, threads);
     }
     }
@@ -329,13 +336,6 @@ static int blocked_sum(const double *x, size_t n, sum_term term, double center, 
     return 1;
 }
 
-static void fill_all(double *out, size_t n, double value)
-{
-#pragma omp parallel for schedule(static) num_threads(cegen_threads_for(n))
-    for (size_t i = 0; i < n; i++)
-        out[i] = value;
-}
-
 /* Rare mdev overflow repair. Scaling before summing or subtracting keeps
  * intermediates bounded even when the original sum or deviations overflow.
  * Ordinary inputs retain their existing accumulation order and fast path. */
@@ -374,7 +374,9 @@ static stata_retcode stats_single(const cegen_job *job, const stata_data *data, 
     {
     case CEGEN_FN_COUNT:
     {
-        if (x)
+        if (x && src->missing_state == CTOOLS_MISSING_NONE)
+            count = n;
+        else if (x)
         {
 #pragma omp parallel for schedule(static) num_threads(threads) reduction(+ : count)
             for (size_t i = 0; i < n; i++)
@@ -387,7 +389,7 @@ static stata_retcode stats_single(const cegen_job *job, const stata_data *data, 
             for (size_t i = 0; i < n; i++)
                 count += (s[i] && s[i][0] != '\0');
         }
-        fill_all(out, n, (double)count);
+        out[0] = (double)count;
         return STATA_OK;
     }
     case CEGEN_FN_SEQ:
@@ -419,7 +421,7 @@ static stata_retcode stats_single(const cegen_job *job, const stata_data *data, 
         }
         if (count)
             value = job->fn == CEGEN_FN_MIN ? lo : hi;
-        fill_all(out, n, value);
+        out[0] = value;
         return STATA_OK;
     }
     case CEGEN_FN_MEDIAN:
@@ -429,7 +431,7 @@ static stata_retcode stats_single(const cegen_job *job, const stata_data *data, 
     {
         /* Use the result buffer as scratch until the common value is known. */
         value = order_statistic(job, x, n, out, miss, 0, threads);
-        fill_all(out, n, value);
+        out[0] = value;
         return STATA_OK;
     }
     default:
@@ -511,7 +513,7 @@ static stata_retcode stats_single(const cegen_job *job, const stata_data *data, 
             out[i] = x[i] < miss ? st_scale_div(scale, x[i], sum, miss) : miss;
         return STATA_OK;
     }
-    fill_all(out, n, value);
+    out[0] = value;
     return STATA_OK;
 }
 
@@ -552,11 +554,8 @@ static inline double group_sum(const double *v, size_t count, double miss, size_
     size_t n = 0;
     for (size_t i = 0; i < count; i++)
     {
-        if (v[i] < miss)
-        {
-            sum += v[i];
-            n++;
-        }
+        sum += v[i] < miss ? v[i] : 0.0;
+        n += v[i] < miss;
     }
     *present = n;
     return sum;
@@ -702,6 +701,92 @@ static int fn_is_order_statistic(cegen_fn fn)
            fn == CEGEN_FN_MAD;
 }
 
+/* For small partitions use the ordinary in-place selector directly. */
+#define CEGEN_IQR_SPLIT_MIN 24
+
+/* Partition into the other scratch buffer. Write each value at both ends
+ * of the free space and advance just the matching end. This avoids a
+ * data-dependent branch for each comparison. */
+static size_t iqr_split(const double *a, double *tmp, size_t n)
+{
+    const double x = a[n / 4], y = a[n / 2], z = a[n - 1 - n / 4];
+    const double low = x < y ? x : y, high = x < y ? y : x;
+    const double pivot = z < low ? low : (z > high ? high : z);
+    size_t left = 0, right = n;
+    for (size_t i = 0; i < n; i++)
+    {
+        const double v = a[i];
+        const int smaller = v < pivot;
+        tmp[left] = tmp[right - 1] = v;
+        left += smaller;
+        right -= !smaller;
+    }
+    return left;
+}
+
+/* Keep both ranks of an averaged quartile together. For a poor split
+ * (including ties at the pivot), finish with bounded quickselect. */
+static double iqr_quartile(double *a, double *tmp, size_t n, size_t k, int pair)
+{
+    while (n >= CEGEN_IQR_SPLIT_MIN)
+    {
+        const size_t cut = iqr_split(a, tmp, n);
+        if (cut < n / 8 || cut > n - n / 8 || (pair && cut == k + 1))
+            break;
+        double *swap = tmp;
+        tmp = a;
+        a = swap;
+        if (k < cut)
+            n = cut;
+        else
+        {
+            a += cut;
+            k -= cut;
+            n -= cut;
+        }
+    }
+    return select_value(a, n, k, pair, 1);
+}
+
+/* At 25 and 75 percent the by-group ranks are exact multiples of 1/4.
+ * When the pivot falls between the quartiles, select each from its own
+ * partition. Otherwise select the lower one first and reuse its partition. */
+static double group_iqr(const double *x, const perm_idx_t *order, size_t first, size_t count,
+                        group_scratch *s, double miss)
+{
+    double *work = s->work;
+    size_t n = 0;
+    for (size_t j = first; j < first + count; j++)
+    {
+        const double v = x[order ? order[j] : j];
+        work[n] = v;
+        n += v < miss;
+    }
+    if (!n)
+        return miss;
+    if (n == 1)
+        return 0.0;
+
+    const size_t lo = n / 4, hi = n - 1 - lo;
+    const int pair = n % 4 == 0;
+    if (n >= CEGEN_IQR_SPLIT_MIN)
+    {
+        const size_t cut = iqr_split(work, s->values, n);
+        if (lo < cut && cut <= hi)
+        {
+            double q1 = iqr_quartile(s->values, work, cut, lo - pair, pair);
+            double q3 = iqr_quartile(s->values + cut, work, n - cut, hi - cut, pair);
+            return q1 < miss && q3 < miss ? q3 - q1 : miss;
+        }
+    }
+    /* The lower selection leaves its rank in place and partitions the
+     * suffix even when the quartile also uses the next value. */
+    const size_t start = lo - pair + 1;
+    const double q1 = select_value(work, n, lo - pair, pair, 1);
+    const double q3 = iqr_quartile(work + start, s->values, n - start, hi - start, pair);
+    return q1 < miss && q3 < miss ? q3 - q1 : miss;
+}
+
 /* Evaluate one group: rows at positions first .. first+count-1 of order */
 static int group_eval(const cegen_job *job, const seq_rule *rule, const stata_variable *src,
                       const perm_idx_t *order, size_t first, size_t count, double *out,
@@ -728,7 +813,7 @@ static int group_eval(const cegen_job *job, const seq_rule *rule, const stata_va
     /* The group's values as one contiguous run: in place when the rows are
      * already grouped, gathered through the order otherwise */
     const double *v = NULL;
-    if (x)
+    if (x && fn != CEGEN_FN_IQR)
     {
         if (order)
         {
@@ -762,7 +847,8 @@ static int group_eval(const cegen_job *job, const seq_rule *rule, const stata_va
     {
         if (!scratch_reserve(s, count))
             return 0;
-        value = order_statistic(job, v, count, s->work, miss, 1, 1);
+        value = fn == CEGEN_FN_IQR ? group_iqr(x, order, first, count, s, miss)
+                                  : order_statistic(job, v, count, s->work, miss, 1, 1);
     }
     else
         value = group_scalar(job, v, count, miss);
@@ -830,11 +916,6 @@ static stata_retcode stats_by(const cegen_job *job, const stata_data *data,
 /* ---------------------------------------------------------------------------
    By-groups known by number (numeric keys, unsorted data)
    --------------------------------------------------------------------------- */
-
-static int fn_is_moment(cegen_fn fn)
-{
-    return !fn_is_order_statistic(fn);
-}
 
 /* Repair only overflowing numeric-key groups, using three linear passes
  * rather than gathering each group with a separate full-data scan. a keeps
@@ -918,41 +999,66 @@ static stata_retcode stats_by_ids(const cegen_job *job, const stata_data *data,
             out[i] = seq_value(&rule, count[ids[i] - 1]++);
         goto done;
     }
-    if (fn == CEGEN_FN_COUNT && !x)
+    if (fn == CEGEN_FN_COUNT)
     {
-        char *const *str = src->data.str;
+        if (x)
+            for (size_t i = 0; i < n; i++)
+                count[ids[i] - 1] += x[i] < miss;
+        else
+        {
+            char *const *str = src->data.str;
+            for (size_t i = 0; i < n; i++)
+                count[ids[i] - 1] += (str[i] && str[i][0] != '\0');
+        }
+    }
+    else if ((fn == CEGEN_FN_MIN || fn == CEGEN_FN_MAX) &&
+             (job->missing || src->missing_state == CTOOLS_MISSING_NONE))
+    {
+        /* Every ID has at least one row and every value participates. */
+        const int is_min = fn == CEGEN_FN_MIN;
+        for (size_t g = 0; g < ngroups; g++)
+            a[g] = is_min ? INFINITY : -INFINITY;
         for (size_t i = 0; i < n; i++)
-            count[ids[i] - 1] += (str[i] && str[i][0] != '\0');
+        {
+            const size_t g = (size_t)ids[i] - 1;
+            if (is_min ? x[i] < a[g] : x[i] > a[g])
+                a[g] = x[i];
+        }
     }
     else if (fn == CEGEN_FN_MIN || fn == CEGEN_FN_MAX)
     {
         /* a: the extreme so far; count: whether the group has one */
-        const int all = job->missing, is_min = fn == CEGEN_FN_MIN;
+        const int is_min = fn == CEGEN_FN_MIN;
         for (size_t i = 0; i < n; i++)
         {
             const double v = x[i];
             const size_t g = (size_t)ids[i] - 1;
-            if (!all && !(v < miss))
-                continue;
-            if (!count[g] || (is_min ? v < a[g] : v > a[g]))
-                a[g] = v;
-            count[g] = 1;
+            const int valid = v < miss;
+            const int better = is_min ? v < a[g] : v > a[g];
+            a[g] = valid & (!count[g] | better) ? v : a[g];
+            count[g] |= valid;
         }
         for (size_t g = 0; g < ngroups; g++)
             if (!count[g])
                 a[g] = miss;
+    }
+    else if (src->missing_state == CTOOLS_MISSING_NONE)
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            const size_t g = (size_t)ids[i] - 1;
+            a[g] += x[i];
+            count[g]++;
+        }
     }
     else
     {
         /* a: the sum; count: the nonmissing values */
         for (size_t i = 0; i < n; i++)
         {
-            if (x[i] < miss)
-            {
-                const size_t g = (size_t)ids[i] - 1;
-                a[g] += x[i];
-                count[g]++;
-            }
+            const size_t g = (size_t)ids[i] - 1;
+            a[g] += x[i] < miss ? x[i] : 0.0;
+            count[g] += x[i] < miss;
         }
     }
 
@@ -1079,7 +1185,11 @@ stata_retcode cegen_stats_run(const cegen_job *job, stata_data *data, cegen_resu
     if (job->nsrc && job->fn != CEGEN_FN_COUNT && data->vars[0].type != STATA_TYPE_DOUBLE)
         return STATA_ERR_UNSUPPORTED_TYPE;
 
-    result->num = (double *)ctools_safe_aligned_alloc2(CACHE_LINE_SIZE, n ? n : 1, sizeof(double));
+    /* Only the three row functions vary within a single sample. Order
+     * statistics still use the result buffer as selection scratch. */
+    result->scalar = !job->nby && !fn_is_rowwise(job->fn);
+    const size_t capacity = result->scalar && !fn_is_order_statistic(job->fn) ? 1 : n;
+    result->num = ctools_safe_aligned_alloc2(CACHE_LINE_SIZE, capacity ? capacity : 1, sizeof(double));
     if (!result->num)
         return STATA_ERR_MEMORY;
 
@@ -1089,10 +1199,14 @@ stata_retcode cegen_stats_run(const cegen_job *job, stata_data *data, cegen_resu
         return stats_single(job, data, result->num);
     }
 
-    /* Only the order statistics need each group's rows together */
+    /* More than one pass over the same groups amortizes a stable scatter.
+     * The sum within each group still follows observation order. */
     cegen_groups groups;
-    stata_retcode rc = cegen_groups_build(data, job->nsrc, job->nby,
-                                          fn_is_moment(job->fn) ? 0 : CEGEN_GROUPS_RUNS, &groups);
+    int flags = fn_is_order_statistic(job->fn) ? CEGEN_GROUPS_RUNS : 0;
+    if (job->fn == CEGEN_FN_SD || job->fn == CEGEN_FN_STD || job->fn == CEGEN_FN_MDEV ||
+        job->fn == CEGEN_FN_SKEW || job->fn == CEGEN_FN_KURT)
+        flags = CEGEN_GROUPS_MOMENTS;
+    stata_retcode rc = cegen_groups_build(data, job->nsrc, job->nby, flags, &groups);
     if (rc == STATA_OK)
     {
         report->ngroups = groups.ngroups;

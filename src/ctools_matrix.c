@@ -361,51 +361,6 @@ void ctools_matmul_atdb_full(const ST_double *A, const ST_double *B, const ST_do
  * ============================================================================ */
 
 /*
- * Sort observations by cluster_id using counting sort.
- * cluster_ids are contiguous from base (0 or 1).
- * O(N + num_clusters) time.
- */
-static int vce_sort_by_cluster(const ST_int *cluster_ids, ST_int base, ST_int N,
-                               ST_int num_clusters, ST_int *sort_perm, ST_int *boundaries)
-{
-    ST_int i;
-
-    if (N <= 0 || !cluster_ids || !sort_perm || !boundaries || num_clusters <= 0) {
-        return -1;
-    }
-
-    /* Count observations per cluster */
-    ST_int *counts = (ST_int *)calloc(num_clusters, sizeof(ST_int));
-    if (!counts) return -1;
-
-    for (i = 0; i < N; i++) {
-        ST_int c = cluster_ids[i] - base;
-        if (c < 0 || c >= num_clusters) { free(counts); return -1; }
-        counts[c]++;
-    }
-
-    /* Compute prefix sums to get starting positions */
-    boundaries[0] = 0;
-    for (ST_int c = 0; c < num_clusters; c++) {
-        boundaries[c + 1] = boundaries[c] + counts[c];
-    }
-
-    /* Reset counts to use as insertion pointers */
-    memset(counts, 0, num_clusters * sizeof(ST_int));
-
-    /* Fill sort_perm */
-    for (i = 0; i < N; i++) {
-        ST_int c = cluster_ids[i] - base;
-        ST_int pos = boundaries[c] + counts[c];
-        sort_perm[pos] = i;
-        counts[c]++;
-    }
-
-    free(counts);
-    return 0;
-}
-
-/*
  * Compute robust (HC1) sandwich VCE.
  */
 ST_retcode ctools_vce_robust(const ctools_vce_data *d, ST_double dof_adj, ST_double *V)
@@ -565,24 +520,6 @@ static CTOOLS_INLINE long double vce_product(const ST_double *e_w, const vce_col
     return (long double)e_w[obs] * (long double)c.x[obs];
 }
 
-/* acc plus the products of rows r0 .. r1-1, or of perm[r0 .. r1-1] */
-static CTOOLS_INLINE long double vce_rows_sum(long double acc, const ST_double *e_w,
-                                              const vce_column c, const int kind,
-                                              const ST_int *perm, ST_int r0, ST_int r1)
-{
-    for (ST_int r = r0; r < r1; r++)
-        acc += vce_product(e_w, c, kind, perm ? perm[r] : r);
-    return acc;
-}
-
-static long double vce_sum(long double acc, const ST_double *e_w, const vce_column c,
-                           const ST_int *perm, ST_int r0, ST_int r1)
-{
-    if (c.kind == VCE_ONE) return vce_rows_sum(acc, e_w, c, VCE_ONE, perm, r0, r1);
-    if (c.kind == VCE_SHIFTED) return vce_rows_sum(acc, e_w, c, VCE_SHIFTED, perm, r0, r1);
-    return vce_rows_sum(acc, e_w, c, VCE_PLAIN, perm, r0, r1);
-}
-
 /* sums[c] (zeroed here) = the products of the rows of cluster c, the rows in
  * order. A run of rows of one cluster (data sorted by it) is added in a
  * register: the same additions, without a store and a reload of the sum per
@@ -615,112 +552,465 @@ static void vce_sums_by_cluster(long double *sums, ST_int num_clusters, const ST
         vce_sums_by_cluster_kind(sums, num_clusters, ids, base, e_w, col, VCE_PLAIN, N);
 }
 
-/* Cluster sums (long doubles) the clustered VCE may hold at once: within
- * this, and with at most a quarter as many clusters as rows, every cluster's
- * e'X is formed in one pass per regressor over the rows; otherwise the
- * observations are sorted by cluster and the clusters taken in blocks */
+/* Cluster sums (long doubles) the column passes may hold at once (see
+ * ctools_vce_cluster_shifted) */
 #ifndef CTOOLS_VCE_CLUSTER_SUMS
 #define CTOOLS_VCE_CLUSTER_SUMS ((size_t)16 << 20)
 #endif
+/* The next four are choices of speed and memory alone. The times are of
+ * benchmarks/benchmark_vce_clusters.c on an Apple M4 Pro: a million rows, 4
+ * and 15 regressors. */
+/* Cluster sums (long doubles) of a block of clusters when the rows are
+ * grouped by cluster. Clusters of two rows, 15 regressors: 3.1 ms, against
+ * 11.8 with blocks of 64K sums and 2.6 with 16M, which hold 128 MB. */
+#ifndef CTOOLS_VCE_BLOCK_SUMS
+#define CTOOLS_VCE_BLOCK_SUMS ((size_t)1 << 20)
+#endif
+/* Bytes of sums of a bucket of clusters when the rows are not grouped: a
+ * bucket's sums stay in the nearest caches while its rows, in any order of
+ * the clusters, are added. 12 KB to 1.5 MB are all within 10%. */
+#ifndef CTOOLS_VCE_BUCKET_BYTES
+#define CTOOLS_VCE_BUCKET_BYTES ((size_t)96 << 10)
+#endif
+/* Bytes of one column's cluster sums that a thread keeps in its caches: the
+ * column passes are taken up to here. Shuffled clusters of five rows (1.6
+ * MB): 1.5 and 3.1 ms by columns, 1.3 and 4.7 dealt; of two (4 MB): 2.1 and
+ * 5.5 by columns, 1.6 and 5.7 dealt. */
+#ifndef CTOOLS_VCE_COLUMN_BYTES
+#define CTOOLS_VCE_COLUMN_BYTES ((size_t)2 << 20)
+#endif
+/* Bytes of rows and sums that a pass over the unsorted rows may hold: this,
+ * or half the memory of the regressors if that is more. Shuffled clusters of
+ * two rows: 1.6 and 5.7 ms; one pass that holds everything takes 1.7 and 4.8,
+ * and 16 MB (or the half) 2.0 and 6.1. */
+#ifndef CTOOLS_VCE_PASS_BYTES
+#define CTOOLS_VCE_PASS_BYTES ((size_t)64 << 20)
+#endif
 
-/* meat (upper triangle) += the sum over n clusters of s_c s_c', element k of
- * cluster c's e'X at sums[c * cs + k * ks]. Every element of the meat is its
- * own sum over the clusters in order, as when the outer products are added
- * one cluster after another, so the elements are summed side by side, each
- * in a register (a long double kept in memory is stored and reloaded at
- * every cluster). */
-static void vce_meat_add_all(long double *meat, const long double *sums, ST_int n, size_t cs,
-                             size_t ks, ST_int K)
+/* Pieces of the rows, and of the meat, per thread, claimed one at a time: the
+ * threads of a CPU with two kinds of cores do not finish equal shares
+ * together. Of the meat only two, since each piece reads all the sums. */
+#define VCE_ROW_PARTS 4
+#define VCE_MEAT_PARTS 2
+
+#ifdef _OPENMP
+#define VCE_TEAM() omp_get_num_threads()
+#define VCE_MAX_THREADS() omp_get_max_threads()
+#else
+#define VCE_TEAM() 1
+#define VCE_MAX_THREADS() 1
+#endif
+
+/* The meat is summed in tiles of elements (j .. j + rows - 1, k .. k + w - 1),
+ * each element in a register: one sum waits for its last addition at every
+ * cluster, and the others of the tile fill that wait. x87, where long double
+ * is wider than double, has eight registers in all, so one row of four there. */
+#define VCE_TILE_ROWS (sizeof(long double) == sizeof(double) ? 2 : 1)
+#define VCE_TILE_WIDTH (sizeof(long double) == sizeof(double) ? 8 : 4)
+typedef struct {
+    ST_int j, k, rows, w;
+} vce_tile;
+
+/* The cluster sums of a stretch of clusters: element k of cluster c at
+ * at[c * cs + k * ks]. ks is 1 (the K sums of a cluster side by side) or cs
+ * is (the sums of a column side by side). */
+typedef struct {
+    const long double *at;
+    size_t cs, ks;
+} vce_sums;
+
+static CTOOLS_INLINE void vce_tile_add_sized(long double *out, const long double *restrict sj,
+                                             const long double *restrict sk, ST_int n, ST_int K,
+                                             const size_t cs, const size_t ks, const int rows,
+                                             const int w)
 {
-    const int npairs = K * (K + 1) / 2;
-    int p;
-    #pragma omp parallel for schedule(dynamic, 1) if((size_t)n * (size_t)npairs > 200000)
-    for (p = 0; p < npairs; p++) {
-        /* pair p is (jj, kk), kk >= jj, the upper triangle row by row */
-        ST_int jj = 0, rem = p;
-        while (rem >= K - jj) {
-            rem -= K - jj;
-            jj++;
+    long double acc[2][8];
+    for (int i = 0; i < rows; i++)
+        for (int q = 0; q < w; q++) acc[i][q] = out[(size_t)i * K + q];
+    for (ST_int c = 0; c < n; c++, sj += cs, sk += cs)
+        for (int i = 0; i < rows; i++) {
+            const long double v = sj[(size_t)i * ks];
+            for (int q = 0; q < w; q++) acc[i][q] += v * sk[(size_t)q * ks];
         }
-        const ST_int kk = jj + rem;
-        const long double *sj = sums + (size_t)jj * ks, *sk = sums + (size_t)kk * ks;
-        long double acc = meat[(size_t)jj * K + kk];
-        for (ST_int c = 0; c < n; c++) acc += sj[(size_t)c * cs] * sk[(size_t)c * cs];
-        meat[(size_t)jj * K + kk] = acc;
+    for (int i = 0; i < rows; i++)
+        for (int q = 0; q < w; q++) out[(size_t)i * K + q] = acc[i][q];
+}
+
+/* The tile's elements += the sum over clusters c0 .. c0 + n - 1 of s_c s_c',
+ * every element its own sum over the clusters in order, as when the outer
+ * products are added one cluster after another */
+static void vce_tile_add(long double *meat, vce_sums s, ST_int c0, ST_int n, ST_int K, vce_tile t)
+{
+    long double *out = meat + (size_t)t.j * K + t.k;
+    const long double *sj = s.at + (size_t)c0 * s.cs + (size_t)t.j * s.ks;
+    const long double *sk = s.at + (size_t)c0 * s.cs + (size_t)t.k * s.ks;
+#define VCE_TILE_CASE(width)                                                                      \
+    case width:                                                                                   \
+        if (s.ks == 1 && t.rows == 2) vce_tile_add_sized(out, sj, sk, n, K, s.cs, 1, 2, width);   \
+        else if (s.ks == 1) vce_tile_add_sized(out, sj, sk, n, K, s.cs, 1, 1, width);             \
+        else if (t.rows == 2) vce_tile_add_sized(out, sj, sk, n, K, 1, s.ks, 2, width);           \
+        else vce_tile_add_sized(out, sj, sk, n, K, 1, s.ks, 1, width);                            \
+        break
+    switch (t.w) {
+    VCE_TILE_CASE(1);
+    VCE_TILE_CASE(2);
+    VCE_TILE_CASE(3);
+    VCE_TILE_CASE(4);
+    VCE_TILE_CASE(5);
+    VCE_TILE_CASE(6);
+    VCE_TILE_CASE(7);
+    VCE_TILE_CASE(8);
+    }
+#undef VCE_TILE_CASE
+}
+
+/* The tiles that cover the upper triangle (with two rows, also the element
+ * below the diagonal between them); NULL only counts them */
+static ST_int vce_tiles(ST_int K, vce_tile *tile)
+{
+    const ST_int width = (ST_int)VCE_TILE_WIDTH;
+    ST_int n = 0;
+    for (ST_int j = 0; j < K;) {
+        const ST_int rows = K - j < (ST_int)VCE_TILE_ROWS ? 1 : (ST_int)VCE_TILE_ROWS;
+        for (ST_int k = j; k < K; k += width, n++)
+            if (tile) tile[n] = (vce_tile){j, k, rows, K - k < width ? K - k : width};
+        j += rows;
+    }
+    return n;
+}
+
+/* meat += the outer products of n clusters, called by every thread of a team:
+ * the tiles are claimed a few at a time, for all the clusters, a cache-sized
+ * stretch of them after another. One thread adds a tile, and the barrier at
+ * the end comes before the next clusters, so each element stays one sum over
+ * the clusters in order, whatever the number of threads. */
+static void vce_meat_add_all(long double *meat, vce_sums sums, ST_int n, ST_int K,
+                             const vce_tile *tile, ST_int tiles, int team)
+{
+    ST_int stretch = (ST_int)(((size_t)32 << 10) / ((size_t)K * sizeof(long double)));
+    if (stretch < 16) stretch = 16;
+    const int tasks = tiles < VCE_MEAT_PARTS * team ? (int)tiles : VCE_MEAT_PARTS * team;
+    int task;
+    #pragma omp for schedule(dynamic, 1)
+    for (task = 0; task < tasks; task++) {
+        const ST_int t0 = (ST_int)((long long)tiles * task / tasks);
+        const ST_int t1 = (ST_int)((long long)tiles * (task + 1) / tasks);
+        for (ST_int c = 0; c < n;) {
+            const ST_int m = n - c < stretch ? n - c : stretch;
+            for (ST_int t = t0; t < t1; t++)
+                vce_tile_add(meat, sums, c, m, K, tile[t]);
+            c += m;
+        }
     }
 }
 
-/* The clustered meat with the observations sorted by cluster: bounded scratch
- * whatever the number of clusters. Returns 0 or 920. */
-static ST_retcode vce_cluster_meat_sorted(const ctools_vce_data *d, const ST_double *shift,
-                                          const ST_int *cluster_ids, ST_int base,
-                                          ST_int num_clusters, const ST_double *e_w,
-                                          long double *meat)
+/* sums[c * K] = column col's sum over rows first[c] .. first[c + 1] - 1 */
+static CTOOLS_INLINE void vce_runs_column(long double *sums, const ST_int *first, int n, ST_int K,
+                                          const ST_double *e_w, const vce_column col,
+                                          const int kind)
 {
-    const ST_int N = d->N, K = d->K;
-    ST_int idx;
-    /* Clusters numbered 0, 1, 2, ... along the rows (each id the previous
-     * row's or one more, every id present): the counting sort would leave
-     * the rows where they are, and each cluster's rows are the stretch from
-     * its first row to the next cluster's */
-    int in_order = cluster_ids[0] == base && cluster_ids[N - 1] == base + num_clusters - 1;
-    #pragma omp parallel for schedule(static) reduction(& : in_order) if(N > 200000)
-    for (idx = 1; idx < N; idx++) {
-        const ST_int step = cluster_ids[idx] - cluster_ids[idx - 1];
-        in_order &= step == 0 || step == 1;
+    for (int c = 0; c < n; c++) {
+        long double acc = 0.0L;
+        for (ST_int r = first[c]; r < first[c + 1]; r++) acc += vce_product(e_w, col, kind, r);
+        sums[(size_t)c * K] = acc;
     }
-    ST_int *sort_perm = in_order ? NULL : (ST_int *)malloc((size_t)N * sizeof(ST_int));
-    ST_int *boundaries = (ST_int *)malloc(((size_t)num_clusters + 1) * sizeof(ST_int));
-    /* Clusters are processed in blocks: the e'X sums of a block are formed
-     * in parallel (each sum over its cluster's observations in sorted order),
-     * then the outer products are added in cluster order. */
-    ST_int block_clusters = 262144 / (K > 0 ? K : 1);
-    if (block_clusters < 1) block_clusters = 1;
-    if (block_clusters > num_clusters) block_clusters = num_clusters;
-    long double *block_sums =
-        (long double *)malloc((size_t)block_clusters * (size_t)K * sizeof(long double));
+}
 
-    /* Sort observations by cluster using counting sort */
-    if ((!in_order && !sort_perm) || !boundaries || !block_sums ||
-        (!in_order &&
-         vce_sort_by_cluster(cluster_ids, base, N, num_clusters, sort_perm, boundaries) != 0)) {
-        free(sort_perm);
-        free(boundaries);
-        free(block_sums);
+/* The sums of the clusters of rows r0 .. r1-1 (whole runs of rows, the
+ * clusters' numbers rising by one from run to run), K for each from sums on:
+ * a few clusters at a time, one column after another */
+static void vce_runs_sums(const ctools_vce_data *d, const ST_double *shift, const ST_int *ids,
+                          ST_int r0, ST_int r1, const ST_double *e_w, long double *sums)
+{
+    enum { RUNS = 128 };
+    ST_int first[RUNS + 1];
+    const ST_int K = d->K;
+    for (ST_int r = r0; r < r1;) {
+        int n = 0;
+        while (n < RUNS && r < r1) {
+            const ST_int id = ids[r];
+            first[n++] = r;
+            do r++; while (r < r1 && ids[r] == id);
+        }
+        first[n] = r;
+        for (ST_int k = 0; k < K; k++) {
+            const vce_column col = vce_column_of(d, shift, k);
+            if (col.kind == VCE_ONE)
+                vce_runs_column(sums + k, first, n, K, e_w, col, VCE_ONE);
+            else if (col.kind == VCE_SHIFTED)
+                vce_runs_column(sums + k, first, n, K, e_w, col, VCE_SHIFTED);
+            else
+                vce_runs_column(sums + k, first, n, K, e_w, col, VCE_PLAIN);
+        }
+        sums += (size_t)n * K;
+    }
+}
+
+/* The first of rows lo .. N whose id (ascending along the rows) is id or more */
+static ST_int vce_row_of(const ST_int *ids, ST_int N, ST_int lo, ST_int id)
+{
+    ST_int hi = N;
+    while (lo < hi) {
+        const ST_int mid = lo + (hi - lo) / 2;
+        if (ids[mid] < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* The clustered meat (upper triangle) for rows grouped by cluster, the
+ * clusters numbered base, base + 1, ... along the rows. The clusters are
+ * taken in blocks: the threads form the sums of a block's clusters, a stretch
+ * of rows at a time, then add the outer products. Returns 0 or 920. */
+static ST_retcode vce_cluster_meat_grouped(const ctools_vce_data *d, const ST_double *shift,
+                                           const ST_int *ids, ST_int base, ST_int num_clusters,
+                                           const ST_double *e_w, long double *meat)
+{
+    const ST_int N = d->N, K = d->K, tiles = vce_tiles(K, NULL);
+    size_t block = CTOOLS_VCE_BLOCK_SUMS / (size_t)K;
+    if (block < 1) block = 1;
+    if (block > (size_t)num_clusters) block = (size_t)num_clusters;
+    vce_tile *tile = (vce_tile *)malloc((size_t)tiles * sizeof(vce_tile));
+    long double *sums = (long double *)malloc(block * (size_t)K * sizeof(long double));
+    if (!tile || !sums) {
+        free(tile);
+        free(sums);
         return 920;
     }
-    if (in_order) {
-        #pragma omp parallel for schedule(static) if(N > 200000)
-        for (idx = 0; idx < N; idx++)
-            if (idx == 0 || cluster_ids[idx] != cluster_ids[idx - 1])
-                boundaries[cluster_ids[idx] - base] = idx;
-        boundaries[num_clusters] = N;
+    vce_tiles(K, tile);
+    #pragma omp parallel if((size_t)N * (size_t)K > 100000)
+    {
+        const int team = VCE_TEAM();
+        const int parts = VCE_ROW_PARTS * team;
+        for (size_t at = 0; at < (size_t)num_clusters; at += block) {
+            const ST_int c0 = base + (ST_int)at;
+            const ST_int n = (size_t)num_clusters - at < block ? num_clusters - (ST_int)at : (ST_int)block;
+            const ST_int r0 = vce_row_of(ids, N, 0, c0), r1 = vce_row_of(ids, N, r0, c0 + n);
+            int part;
+            #pragma omp for schedule(dynamic, 1)
+            for (part = 0; part < parts; part++) {
+                /* from the first run that starts in the part to the next part's */
+                ST_int s0 = r0 + (ST_int)((long long)(r1 - r0) * part / parts);
+                ST_int s1 = r0 + (ST_int)((long long)(r1 - r0) * (part + 1) / parts);
+                if (s0 > r0 && s0 < r1 && ids[s0] == ids[s0 - 1]) s0 = vce_row_of(ids, r1, s0, ids[s0] + 1);
+                if (s1 > r0 && s1 < r1 && ids[s1] == ids[s1 - 1]) s1 = vce_row_of(ids, r1, s1, ids[s1] + 1);
+                if (s0 < s1) vce_runs_sums(d, shift, ids, s0, s1, e_w, sums + (size_t)(ids[s0] - c0) * K);
+            }
+            vce_meat_add_all(meat, (vce_sums){sums, (size_t)K, 1}, n, K, tile, tiles, team);
+        }
     }
+    free(tile);
+    free(sums);
+    return 0;
+}
 
-    /* c0 advances to c1, which never passes num_clusters (c0 += block_clusters
-     * could overflow int on the last block) */
-    for (ST_int c0 = 0, c1; c0 < num_clusters; c0 = c1) {
-        c1 = (num_clusters - c0 < block_clusters) ? num_clusters : c0 + block_clusters;
-        #ifdef _OPENMP
-        const size_t block_obs = (size_t)(boundaries[c1] - boundaries[c0]);
-        #endif
-        ST_int c;
-        #pragma omp parallel for schedule(static) if(block_obs * (size_t)K > 100000)
-        for (c = c0; c < c1; c++) {
-            for (ST_int k = 0; k < K; k++) {
-                block_sums[(size_t)(c - c0) * K + k] =
-                    vce_sum(0.0L, e_w, vce_column_of(d, shift, k), sort_perm, boundaries[c],
-                            boundaries[c + 1]);
+/* The clustered meat (upper triangle) with all the sums at once: a column's
+ * pass over the rows adds every row to its cluster's sum, the columns in
+ * parallel. Returns 0 or 920. */
+static ST_retcode vce_cluster_meat_columns(const ctools_vce_data *d, const ST_double *shift,
+                                           const ST_int *ids, ST_int base, ST_int num_clusters,
+                                           const ST_double *e_w, long double *meat)
+{
+    const ST_int N = d->N, K = d->K, tiles = vce_tiles(K, NULL);
+    const size_t G = (size_t)num_clusters;
+    vce_tile *tile = (vce_tile *)malloc((size_t)tiles * sizeof(vce_tile));
+    long double *sums = (long double *)malloc(G * (size_t)K * sizeof(long double));
+    ST_int k;
+    if (!tile || !sums) {
+        free(tile);
+        free(sums);
+        return 920;
+    }
+    vce_tiles(K, tile);
+    #pragma omp parallel for schedule(static) if(K > 1 && (size_t)N * (size_t)K > 100000)
+    for (k = 0; k < K; k++)
+        vce_sums_by_cluster(sums + (size_t)k * G, num_clusters, ids, base, e_w,
+                            vce_column_of(d, shift, k), N);
+    #pragma omp parallel if(G * (size_t)K * (size_t)K > 400000)
+    {
+        const int team = VCE_TEAM();
+        vce_meat_add_all(meat, (vce_sums){sums, 1, G}, num_clusters, K, tile, tiles, team);
+    }
+    free(tile);
+    free(sums);
+    return 0;
+}
+
+/* The records of rows i0 .. i1-1 whose cluster is in buckets b0 .. b1-1,
+ * each to the next free place at[b] of its bucket: the cluster (relative to
+ * base), the weighted residual, and the regressors (not the constant that
+ * shift stands for) */
+static void vce_deal_rows(const ctools_vce_data *d, const ST_double *shift, const ST_int *ids,
+                          ST_int base, int bits, ST_int b0, ST_int b1, const ST_double *e_w,
+                          ST_int i0, ST_int i1, ST_double *restrict recs, size_t width, size_t *at)
+{
+    enum { ROWS = 512 };
+    ST_int pick[ROWS];
+    const ST_int N = d->N, stored = shift ? d->K - 1 : d->K;
+    for (ST_int r0 = i0; r0 < i1;) {
+        const ST_int r1 = i1 - r0 < ROWS ? i1 : r0 + ROWS;
+        int n = 0;
+        for (ST_int r = r0; r < r1; r++) {
+            const ST_int b = (ids[r] - base) >> bits;
+            pick[n] = r;
+            n += (b >= b0) & (b < b1);
+        }
+        for (int q = 0; q < n; q++) {
+            const ST_int r = pick[q], c = ids[r] - base;
+            ST_double *restrict to = recs + at[c >> bits]++ * width;
+            const ST_double *x = d->X_eff + r;
+            to[0] = (ST_double)c;
+            to[1] = e_w[r];
+            if (shift)
+                for (ST_int k = 0; k < stored; k++, x += N) to[2 + k] = *x + shift[k];
+            else
+                for (ST_int k = 0; k < stored; k++, x += N) to[2 + k] = *x;
+        }
+        r0 = r1;
+    }
+}
+
+/* Adds n records to the sums of their clusters, K at sums[(c - c0) * K] */
+static void vce_add_records(long double *restrict sums, ST_int c0, const ST_double *restrict rec,
+                            size_t n, ST_int K, ST_int stored)
+{
+    for (size_t r = 0; r < n; r++, rec += stored + 2) {
+        long double *restrict s = sums + (size_t)((ST_int)rec[0] - c0) * K;
+        const long double e = (long double)rec[1];
+        for (ST_int k = 0; k < stored; k++) s[k] += e * (long double)rec[2 + k];
+        if (stored < K) s[stored] += e;
+    }
+}
+
+/* The clustered meat (upper triangle) for rows in any order. The clusters are
+ * cut into buckets of consecutive numbers whose sums fit in the nearest
+ * caches. The threads first deal the rows, with their regressors, to the
+ * buckets, every bucket's in row order; then add each bucket's rows to the
+ * sums of its clusters; then the outer products, some elements of the meat
+ * each. So memory is read and written in order, not one far row after
+ * another. Passes over consecutive buckets keep the scratch within
+ * CTOOLS_VCE_PASS_BYTES or half the memory of the regressors (more only when
+ * one bucket's rows take more). Returns 0 or 920. */
+static ST_retcode vce_cluster_meat_dealt(const ctools_vce_data *d, const ST_double *shift,
+                                         const ST_int *cluster_ids, ST_int base,
+                                         ST_int num_clusters, const ST_double *e_w,
+                                         long double *meat)
+{
+    const ST_int N = d->N, K = d->K, stored = shift ? K - 1 : K;
+    const size_t width = (size_t)stored + 2;
+    const ST_int tiles = vce_tiles(K, NULL);
+    int bits = 0;
+    while (((size_t)2 << bits) * (size_t)K * sizeof(long double) <= CTOOLS_VCE_BUCKET_BYTES &&
+           bits < 30)
+        bits++;
+    const ST_int buckets = ((num_clusters - 1) >> bits) + 1;
+    const int threads = (size_t)N * (size_t)K > 100000 ? VCE_MAX_THREADS() : 1;
+    const int parts = VCE_ROW_PARTS * threads;
+    /* where each part of the rows writes in each bucket, then where the buckets start */
+    size_t *at = (size_t *)calloc((size_t)parts * (size_t)buckets, sizeof(size_t));
+    size_t *start = (size_t *)malloc(((size_t)buckets + 1) * sizeof(size_t));
+    ST_int *pass = (ST_int *)malloc(((size_t)buckets + 1) * sizeof(ST_int));
+    vce_tile *tile = (vce_tile *)malloc((size_t)tiles * sizeof(vce_tile));
+    ST_double *recs = NULL;
+    long double *sums = NULL;
+    ST_retcode rc = (at && start && pass && tile) ? 0 : 920;
+    if (!rc) {
+        ST_int passes = 0;
+        vce_tiles(K, tile);
+        #pragma omp parallel num_threads(threads)
+        {
+            const int team = VCE_TEAM();
+            int part;
+            #pragma omp for schedule(dynamic, 1)
+            for (part = 0; part < parts; part++) {
+                const ST_int i1 = (ST_int)((long long)N * (part + 1) / parts);
+                size_t *mine = at + (size_t)part * (size_t)buckets;
+                for (ST_int r = (ST_int)((long long)N * part / parts); r < i1; r++)
+                    mine[(cluster_ids[r] - base) >> bits]++;
+            }
+            #pragma omp single
+            {
+                /* the passes, and every bucket's and thread's place in them */
+                size_t budget = (size_t)N * (size_t)K * sizeof(ST_double) / 2;
+                if (budget < CTOOLS_VCE_PASS_BYTES) budget = CTOOLS_VCE_PASS_BYTES;
+                const size_t bucket_bytes = ((size_t)K << bits) * sizeof(long double);
+                size_t rows = 0, most_rows = 0, bytes = 0;
+                ST_int most_buckets = 0;
+                for (ST_int b = 0; b < buckets; b++) {
+                    size_t in_b = 0;
+                    for (int t = 0; t < parts; t++) in_b += at[(size_t)t * (size_t)buckets + b];
+                    const size_t need = in_b * width * sizeof(ST_double) + bucket_bytes;
+                    if (b == 0 || bytes + need > budget) {
+                        pass[passes++] = b;
+                        rows = bytes = 0;
+                    }
+                    bytes += need;
+                    start[b] = rows;
+                    for (int t = 0; t < parts; t++) {
+                        size_t *cell = &at[(size_t)t * (size_t)buckets + b];
+                        const size_t m = *cell;
+                        *cell = rows;
+                        rows += m;
+                    }
+                    if (rows > most_rows) most_rows = rows;
+                    if (b + 1 - pass[passes - 1] > most_buckets) most_buckets = b + 1 - pass[passes - 1];
+                }
+                pass[passes] = buckets;
+                recs = (ST_double *)malloc((most_rows ? most_rows : 1) * width * sizeof(ST_double));
+                sums = (long double *)malloc((size_t)most_buckets * bucket_bytes);
+                if (!recs || !sums) rc = 920;
+            }
+            for (ST_int p = 0; p < passes && !rc; p++) {
+                const ST_int b0 = pass[p], b1 = pass[p + 1], c0 = b0 << bits;
+                const ST_int c1 = b1 == buckets ? num_clusters : b1 << bits;
+                ST_int b;
+                #pragma omp for schedule(dynamic, 1)
+                for (part = 0; part < parts; part++)
+                    vce_deal_rows(d, shift, cluster_ids, base, bits, b0, b1, e_w,
+                                  (ST_int)((long long)N * part / parts),
+                                  (ST_int)((long long)N * (part + 1) / parts), recs, width,
+                                  at + (size_t)part * (size_t)buckets);
+                #pragma omp for schedule(dynamic, 1)
+                for (b = b0; b < b1; b++) {
+                    const ST_int g0 = b << bits;
+                    const ST_int g1 = b + 1 == buckets ? num_clusters : (b + 1) << bits;
+                    /* the last part's rows end where the bucket does */
+                    const size_t end = at[(size_t)(parts - 1) * (size_t)buckets + b];
+                    long double *s = sums + (size_t)(g0 - c0) * K;
+                    for (size_t q = 0; q < (size_t)(g1 - g0) * K; q++) s[q] = 0.0L;
+                    vce_add_records(s, g0, recs + start[b] * width, end - start[b], K, stored);
+                }
+                vce_meat_add_all(meat, (vce_sums){sums, (size_t)K, 1}, c1 - c0, K, tile, tiles, team);
             }
         }
-
-        /* Accumulate outer product ecX * ecX' into meat (upper triangle) */
-        vce_meat_add_all(meat, block_sums, c1 - c0, (size_t)K, 1, K);
     }
-    free(sort_perm);
-    free(boundaries);
-    free(block_sums);
-    return 0;
+    free(at);
+    free(start);
+    free(pass);
+    free(tile);
+    free(recs);
+    free(sums);
+    return rc;
+}
+
+/* Rows r0 .. r1-1 (r0 > 0): the runs of rows that start there, *bad set for a
+ * number outside base .. base + num_clusters - 1, *grouped cleared unless each
+ * number is the previous row's or one more */
+static ST_int vce_scan_ids(const ST_int *restrict ids, ST_int base, ST_int num_clusters, ST_int r0,
+                           ST_int r1, int *bad, int *grouped)
+{
+    int out = 0, steps = 1;
+    ST_int runs = 0;
+    for (ST_int r = r0; r < r1; r++) {
+        const unsigned int id = (unsigned int)ids[r] - (unsigned int)base;
+        const unsigned int step = (unsigned int)ids[r] - (unsigned int)ids[r - 1];
+        out |= id >= (unsigned int)num_clusters;
+        steps &= step <= 1u;
+        runs += step != 0u;
+    }
+    *bad |= out;
+    *grouped &= steps;
+    return runs;
 }
 
 /*
@@ -737,7 +1027,7 @@ ST_retcode ctools_vce_cluster_shifted(const ctools_vce_data *d, const ST_double 
                         const ST_int *cluster_ids, ST_int base, ST_int num_clusters,
                         ST_double dof_adj, ST_double *V)
 {
-    ST_int k, idx;
+    ST_int idx;
     ST_int N = d->N;
     ST_int K = d->K;
 
@@ -745,13 +1035,32 @@ ST_retcode ctools_vce_cluster_shifted(const ctools_vce_data *d, const ST_double 
         return 498;
 
     if (!cluster_ids || num_clusters <= 1) return 498;
+    /* Rows grouped by cluster, the clusters numbered 0, 1, 2, ... along the
+     * rows (each id the previous row's or one more, from the first to the
+     * last): every cluster one run of rows, as in a panel sorted by its unit */
+    int bad = (cluster_ids[0] < base) | (cluster_ids[0] - base >= num_clusters);
+    int grouped = cluster_ids[0] == base && cluster_ids[N - 1] == base + num_clusters - 1;
+    ST_int runs = 1;
     {
-        int bad = 0;
-        #pragma omp parallel for schedule(static) reduction(| : bad) if(N > 200000)
-        for (idx = 0; idx < N; idx++)
-            bad |= (cluster_ids[idx] < base) | (cluster_ids[idx] - base >= num_clusters);
-        if (bad) return 498;
+        enum { ROWS = 65536 };
+        const ST_int pieces = (N - 1) / ROWS + 1;
+        ST_int p;
+        #pragma omp parallel for schedule(static) reduction(| : bad) reduction(& : grouped)      \
+            reduction(+ : runs) if(N > 200000)
+        for (p = 0; p < pieces; p++) {
+            const ST_int r1 = p + 1 == pieces ? N : (p + 1) * ROWS;
+            runs += vce_scan_ids(cluster_ids, base, num_clusters, p ? p * ROWS : 1, r1, &bad, &grouped);
+        }
     }
+    if (bad) return 498;
+    /* The column passes, one thread per regressor, when all the sums fit and
+     * a row finds its cluster's sum in the cache: few clusters, or long runs
+     * of rows of one cluster */
+    const int threads = VCE_MAX_THREADS();
+    const int by_column =
+        (size_t)num_clusters <= CTOOLS_VCE_CLUSTER_SUMS / (size_t)K &&
+        ((size_t)num_clusters * sizeof(long double) <= CTOOLS_VCE_COLUMN_BYTES ||
+         (num_clusters <= N / 4 && runs <= N / 4));
 
     /* Normalize weights for aweight/pweight (OLS convention): w * scale,
      * rounded to a double, formed where it is used */
@@ -795,78 +1104,15 @@ ST_retcode ctools_vce_cluster_shifted(const ctools_vce_data *d, const ST_double 
     const ST_double *e_w = d->weights ? e_w_buf : d->resid;
 
     /* e'X of every cluster: each element sums its cluster's observations in
-     * row order. When all the sums fit, a regressor's pass over the rows adds
-     * every observation to its cluster's sum (the regressors in parallel):
-     * the rows are read in order and nothing is sorted. Otherwise the
-     * observations are sorted by cluster and the clusters taken in blocks;
-     * the sums, and the order in which their outer products enter the meat
-     * (cluster order), are the same. */
-    ST_retcode meat_rc = 0;
-    long double *all_sums = NULL;
-    /* The sums fit when there are few of them next to the data: at most a
-     * quarter as many clusters as rows (the sums then take no more than half
-     * the memory of X_eff), and CTOOLS_VCE_CLUSTER_SUMS in all */
-    const int sums_fit = num_clusters <= N / 4 &&
-                         (size_t)num_clusters <= CTOOLS_VCE_CLUSTER_SUMS / (size_t)K;
-    if (sums_fit) {
-        all_sums = (long double *)malloc((size_t)num_clusters * (size_t)K * sizeof(long double));
-        if (!all_sums) meat_rc = 920;
-    }
-    /* Rows grouped by cluster, the clusters numbered 0, 1, 2, ... along the
-     * rows (each id the previous row's or one more, from 0 to the last: every
-     * cluster one run of rows, as in a panel sorted by its unit): the threads
-     * take the rows in stretches that begin where a run begins, each run's
-     * sums from zero over its rows in order, as the pass below forms them;
-     * every thread busy instead of one per regressor. */
-    int grouped = 0;
-    #ifdef _OPENMP
-    if (all_sums && N > 200000 && K < omp_get_max_threads() && cluster_ids[0] == base &&
-        cluster_ids[N - 1] == base + num_clusters - 1) {
-        int in_order = 1;
-        #pragma omp parallel for schedule(static) reduction(& : in_order)
-        for (idx = 1; idx < N; idx++) {
-            const ST_int step = cluster_ids[idx] - cluster_ids[idx - 1];
-            in_order &= step == 0 || step == 1;
-        }
-        grouped = in_order;
-    }
-    #endif
-    if (all_sums && grouped) {
-        #pragma omp parallel
-        {
-            int team = 1, me = 0;
-            #ifdef _OPENMP
-            team = omp_get_num_threads();
-            me = omp_get_thread_num();
-            #endif
-            ST_int r0 = (ST_int)((long long)N * me / team);
-            ST_int r1 = (ST_int)((long long)N * (me + 1) / team);
-            while (r0 > 0 && r0 < N && cluster_ids[r0] == cluster_ids[r0 - 1]) r0++;
-            while (r1 > 0 && r1 < N && cluster_ids[r1] == cluster_ids[r1 - 1]) r1++;
-            for (ST_int obs = r0; obs < r1;) {
-                const ST_int c = cluster_ids[obs] - base;
-                ST_int end = obs + 1;
-                while (end < N && cluster_ids[end] == cluster_ids[obs]) end++;
-                for (ST_int kk = 0; kk < K; kk++) {
-                    all_sums[(size_t)kk * num_clusters + c] =
-                        vce_sum(0.0L, e_w, vce_column_of(d, shift, kk), NULL, obs, end);
-                }
-                obs = end;
-            }
-        }
-        vce_meat_add_all(meat, all_sums, num_clusters, 1, (size_t)num_clusters, K);
-        free(all_sums);
-    } else if (all_sums) {
-        #pragma omp parallel for schedule(static) if(K > 1 && (size_t)N * (size_t)K > 100000)
-        for (k = 0; k < K; k++) {
-            vce_sums_by_cluster(all_sums + (size_t)k * num_clusters, num_clusters, cluster_ids,
-                                base, e_w, vce_column_of(d, shift, k), N);
-        }
-        vce_meat_add_all(meat, all_sums, num_clusters, 1, (size_t)num_clusters, K);
-        free(all_sums);
-    } else if (!sums_fit) {
-        meat_rc = vce_cluster_meat_sorted(d, shift, cluster_ids, base, num_clusters, e_w, meat);
-    }
+     * row order, and the outer products enter the meat in cluster order, by
+     * whichever of three routes is fastest. All give the same bits. */
+    ST_retcode meat_rc;
+    if (grouped && num_clusters >= (K < threads ? K : threads))
+        meat_rc = vce_cluster_meat_grouped(d, shift, cluster_ids, base, num_clusters, e_w, meat);
+    else if (by_column)
+        meat_rc = vce_cluster_meat_columns(d, shift, cluster_ids, base, num_clusters, e_w, meat);
+    else
+        meat_rc = vce_cluster_meat_dealt(d, shift, cluster_ids, base, num_clusters, e_w, meat);
     free(e_w_buf);
     if (meat_rc) {
         free(meat);

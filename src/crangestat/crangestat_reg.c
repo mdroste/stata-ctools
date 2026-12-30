@@ -226,14 +226,14 @@ static crangestat_multi_status reg_group(const reg_data *d, reg_work *w, const d
     size_t a = start, b = start;
     for (size_t i = start; i < end; ++i)
     {
-        size_t lo, hi;
+        size_t lo = a, hi = b;
         const double low =
             lows ? lows[i]
                  : crangestat_interval_bound(key[i], cfg->interval_low, cfg->low_is_missing, 0);
         const double high =
             highs ? highs[i]
                   : crangestat_interval_bound(key[i], cfg->interval_high, cfg->high_is_missing, 1);
-        crangestat_var_window(key, start, end, low, high, &lo, &hi);
+        crangestat_window_near(key, start, end, low, high, &lo, &hi);
         if (i > start && a == lo && b == hi &&
             (d->classes ? d->classes[i - 1] == d->classes[i] : !cfg->exclude_self))
         {

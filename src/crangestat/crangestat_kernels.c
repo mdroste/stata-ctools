@@ -258,7 +258,7 @@ static crangestat_multi_status pair_indexed(const double *key, const double *x, 
             t.classes = NULL;
             pair_build(&t);
         }
-        size_t splits = 0, prev_lo = 0, prev_hi = 0, prev = 0;
+        size_t splits = 0, prev_lo = start, prev_hi = start, prev = 0;
         for (size_t k = first; k < last; k++)
         {
             const size_t i = order ? order[k].row : start + k;
@@ -268,8 +268,8 @@ static crangestat_multi_status pair_indexed(const double *key, const double *x, 
             double high = highs ? highs[i]
                                 : crangestat_interval_bound(key[i], cfg->interval_high,
                                                             cfg->high_is_missing, 1);
-            size_t lo, hi;
-            crangestat_var_window(key, start, end, low, high, &lo, &hi);
+            size_t lo = prev_lo, hi = prev_hi;
+            crangestat_window_near(key, start, end, low, high, &lo, &hi);
             if (lo == hi)
                 continue;
             /* Equal intervals keep the same rows within a class. A self
@@ -282,10 +282,10 @@ static crangestat_multi_status pair_indexed(const double *key, const double *x, 
                     values[i] = values[prev];
                     continue;
                 }
-                prev_lo = lo;
-                prev_hi = hi;
                 prev = i;
             }
+            prev_lo = lo;
+            prev_hi = hi;
             /* Splitting a window adds two partial blocks to scan, about
              * one block on average. After a group's worth of block scans
              * build a tree without this class in a single pass. */
@@ -415,7 +415,9 @@ crangestat_multi_status crangestat_pairs(const double *key, const double *x, con
                                          int threads, double *counts, double *values)
 {
     int status = CRS_MULTI_EMPTY;
-#ifdef _OPENMP
+#ifndef _OPENMP
+    (void)threads;
+#else
 #pragma omp parallel for schedule(guided) num_threads(threads) if (threads > 1 && ngroups > 1) reduction(max: status)
 #endif
     for (size_t g = 0; g < ngroups; g++)
@@ -463,10 +465,7 @@ size_t crangestat_upper_bound(const double *key, size_t start, size_t end, doubl
     return start;
 }
 
-/* A sparse table costs about log2(rows) passes over the group to build and
- * answers a window in a few reads; a scan costs a pass over the window. The
- * scan wins until windows are a few dozen rows wide. Both give the same
- * minimum and maximum. */
+/* Build the block index only for groups with wide windows. */
 int crangestat_windows_wide(const double *key, size_t start, size_t end,
                             const crangestat_config *cfg, const double *lows,
                             const double *highs)
@@ -532,6 +531,17 @@ void crangestat_build_prefix_arrays(const double *data, size_t start, size_t cou
                                     prefix_arrays *pa)
 {
     const double miss = SV_missval;
+    if (!pa->prefix_sum)
+    {
+        size_t n = 0;
+        pa->prefix_count[0] = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            n += data[start + i] < miss;
+            pa->prefix_count[i + 1] = n;
+        }
+        return;
+    }
     pa->origin = 0.0;
     for (size_t i = 0; i < count; i++)
     {
@@ -701,316 +711,160 @@ void crangestat_query_prefix_sums(const prefix_arrays *pa, size_t g_start, size_
     *out_count = pa->prefix_count[b] - pa->prefix_count[a];
 }
 
-int crangestat_build_sparse_table(const double *data, size_t start, size_t count, sparse_table *st,
-                                  const double miss)
+/* At 200,000 rows, 16-row blocks take 9.2 MB per indexed source
+ * (two edge summaries per row plus 14 levels per block), down from
+ * 58.4 MB for all row-level ranges and the log table. */
+#define CRS_EXTREMA_BLOCK 16
+
+static inline size_t crs_block_count(size_t n)
 {
-    memset(st, 0, sizeof(*st));
-    if (count == 0)
-        return 0;
+    return n / CRS_EXTREMA_BLOCK + (n % CRS_EXTREMA_BLOCK != 0);
+}
 
-    /* Compute max_log = floor(log2(count)) */
-    int max_log = 0;
-    size_t temp = count;
-    while (temp > 1)
-    {
-        temp >>= 1;
-        max_log++;
-    }
-    if (max_log >= CRANGESTAT_SPARSE_TABLE_LOG)
-    {
-        max_log = CRANGESTAT_SPARSE_TABLE_LOG - 1;
-    }
-    st->max_log = max_log;
-    st->nobs = count;
-
-    /* Allocate log table */
-    st->log_table = (int *)malloc((count + 1) * sizeof(int));
-    if (!st->log_table)
-        return -1;
-
-    st->log_table[0] = 0;
-    st->log_table[1] = 0;
-    for (size_t i = 2; i <= count; i++)
-    {
-        st->log_table[i] = st->log_table[i / 2] + 1;
-    }
-
-    /* Allocate pointer arrays for sparse tables */
-    int nlevels = max_log + 1;
-    st->sparse_min = (double **)malloc(nlevels * sizeof(double *));
-    st->sparse_max = (double **)malloc(nlevels * sizeof(double *));
-    if (!st->sparse_min || !st->sparse_max)
-    {
-        free(st->log_table);
-        if (st->sparse_min)
-            free(st->sparse_min);
-        if (st->sparse_max)
-            free(st->sparse_max);
-        memset(st, 0, sizeof(*st));
-        return -1;
-    }
-
-    /* Single contiguous allocation for all sparse table data:
-     * 2 * nlevels * count doubles (min and max for each level) */
-    double *block = (double *)malloc(2 * (size_t)nlevels * count * sizeof(double));
-    if (!block)
-    {
-        free(st->sparse_min);
-        free(st->sparse_max);
-        free(st->log_table);
-        memset(st, 0, sizeof(*st));
-        return -1;
-    }
-
-    for (int j = 0; j < nlevels; j++)
-    {
-        st->sparse_min[j] = block + (size_t)j * count;
-        st->sparse_max[j] = block + (size_t)(nlevels + j) * count;
-    }
-
-    /* Initialize level 0: individual elements */
-    for (size_t i = 0; i < count; i++)
-    {
-        double val = data[start + i];
-        if (val >= miss)
-        {
-            /* Missing values: use sentinel values */
-            st->sparse_min[0][i] = DBL_MAX;
-            st->sparse_max[0][i] = -DBL_MAX;
-        }
-        else
-        {
-            st->sparse_min[0][i] = val;
-            st->sparse_max[0][i] = val;
-        }
-    }
-
-    /* Build higher levels */
-    for (int j = 1; j <= max_log; j++)
-    {
-        size_t range_size = (size_t)1 << j;
-        size_t half_range = (size_t)1 << (j - 1);
-        size_t limit = (range_size <= count) ? count - range_size + 1 : 0;
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (count > 10000)
+/* Number of the highest available level for a positive number of blocks. */
+static inline unsigned crs_level(size_t blocks)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    unsigned level = 63u - (unsigned)__builtin_clzll(blocks);
+#else
+    unsigned level = 0;
+    while (blocks >>= 1) ++level;
 #endif
-        for (size_t i = 0; i < limit; i++)
-        {
-            double min1 = st->sparse_min[j - 1][i];
-            double min2 = st->sparse_min[j - 1][i + half_range];
-            double max1 = st->sparse_max[j - 1][i];
-            double max2 = st->sparse_max[j - 1][i + half_range];
-
-            st->sparse_min[j][i] = (min1 < min2) ? min1 : min2;
-            st->sparse_max[j][i] = (max1 > max2) ? max1 : max2;
-        }
-    }
-
-    return 0;
+    return level < CRANGESTAT_SPARSE_TABLE_LOG ? level : CRANGESTAT_SPARSE_TABLE_LOG - 1;
 }
 
-double crangestat_query_range_min(const sparse_table *st, size_t l, size_t r)
+size_t crangestat_sparse_bytes(size_t count)
 {
-    if (l >= r)
-        return DBL_MAX;
-    int k = st->log_table[r - l];
-    if (k > st->max_log)
-        k = st->max_log;
-    size_t range = (size_t)1 << k;
-    const double *level = st->sparse_min[k];
-
-    double min1 = level[l];
-    for (size_t p = l + range; p + range < r; p += range)
-    {
-        if (level[p] < min1)
-            min1 = level[p];
-    }
-    double min2 = level[r - range];
-
-    return (min1 < min2) ? min1 : min2;
-}
-
-double crangestat_query_range_max(const sparse_table *st, size_t l, size_t r)
-{
-    if (l >= r)
-        return -DBL_MAX;
-    int k = st->log_table[r - l];
-    if (k > st->max_log)
-        k = st->max_log;
-    size_t range = (size_t)1 << k;
-    const double *level = st->sparse_max[k];
-
-    double max1 = level[l];
-    for (size_t p = l + range; p + range < r; p += range)
-    {
-        if (level[p] > max1)
-            max1 = level[p];
-    }
-    double max2 = level[r - range];
-
-    return (max1 > max2) ? max1 : max2;
-}
-
-void crangestat_free_sparse_table(sparse_table *st)
-{
-    if (st->sparse_min)
-    {
-        /* All level data is in a single contiguous block starting at sparse_min[0] */
-        free(st->sparse_min[0]);
-        free(st->sparse_min);
-    }
-    if (st->sparse_max)
-    {
-        /* sparse_max pointers point into the same block; just free the pointer array */
-        free(st->sparse_max);
-    }
-    if (st->log_table)
-        free(st->log_table);
-    memset(st, 0, sizeof(*st));
+    if (!count)
+        return 0;
+    size_t blocks = crs_block_count(count);
+    size_t levels = crs_level(blocks) + 1;
+    size_t limit = SIZE_MAX / sizeof(crs_extrema);
+    if (count > limit / 2 || blocks > (limit - 2 * count) / levels)
+        return SIZE_MAX;
+    return (2 * count + blocks * levels) * sizeof(crs_extrema);
 }
 
 int crangestat_alloc_sparse_table(sparse_table *st, size_t max_count)
 {
-    if (max_count == 0)
+    *st = (sparse_table){0};
+    size_t bytes = crangestat_sparse_bytes(max_count);
+    if (!bytes)
         return 0;
-
-    /* Compute max_log for the largest possible group */
-    int max_log = 0;
-    size_t temp = max_count;
-    while (temp > 1)
-    {
-        temp >>= 1;
-        max_log++;
-    }
-    if (max_log >= CRANGESTAT_SPARSE_TABLE_LOG)
-        max_log = CRANGESTAT_SPARSE_TABLE_LOG - 1;
-
-    st->max_log = max_log;
-    st->nobs = max_count;
-
-    /* Allocate log table for [0, max_count] */
-    st->log_table = (int *)malloc((max_count + 1) * sizeof(int));
-    if (!st->log_table)
+    if (bytes == SIZE_MAX || !(st->prefix = malloc(bytes)))
         return -1;
-
-    /* Pre-fill log table */
-    st->log_table[0] = 0;
-    if (max_count >= 1)
-        st->log_table[1] = 0;
-    for (size_t i = 2; i <= max_count; i++)
-    {
-        st->log_table[i] = st->log_table[i / 2] + 1;
-    }
-
-    /* Allocate pointer arrays */
-    int nlevels = max_log + 1;
-    st->sparse_min = (double **)malloc(nlevels * sizeof(double *));
-    st->sparse_max = (double **)malloc(nlevels * sizeof(double *));
-    if (!st->sparse_min || !st->sparse_max)
-    {
-        free(st->log_table);
-        if (st->sparse_min)
-            free(st->sparse_min);
-        if (st->sparse_max)
-            free(st->sparse_max);
-        st->log_table = NULL;
-        st->sparse_min = NULL;
-        st->sparse_max = NULL;
-        return -1;
-    }
-
-    /* Single contiguous allocation: stride = max_count per level */
-    double *block = (double *)malloc(2 * (size_t)nlevels * max_count * sizeof(double));
-    if (!block)
-    {
-        free(st->sparse_min);
-        free(st->sparse_max);
-        free(st->log_table);
-        st->sparse_min = NULL;
-        st->sparse_max = NULL;
-        st->log_table = NULL;
-        return -1;
-    }
-
-    for (int j = 0; j < nlevels; j++)
-    {
-        st->sparse_min[j] = block + (size_t)j * max_count;
-        st->sparse_max[j] = block + (size_t)(nlevels + j) * max_count;
-    }
-
+    st->suffix = st->prefix + max_count;
+    st->levels = st->suffix + max_count;
+    st->stride = crs_block_count(max_count);
     return 0;
+}
+
+void crangestat_free_sparse_table(sparse_table *st)
+{
+    free(st->prefix);
+    *st = (sparse_table){0};
+}
+
+static inline crs_extrema crs_combine(crs_extrema a, crs_extrema b)
+{
+    return (crs_extrema){a.min < b.min ? a.min : b.min, a.max > b.max ? a.max : b.max};
+}
+
+static inline crs_extrema crs_point(double x, double miss)
+{
+    return x < miss ? (crs_extrema){x, x} : (crs_extrema){DBL_MAX, -DBL_MAX};
 }
 
 void crangestat_rebuild_sparse_table(sparse_table *st, const double *data, size_t start,
                                      size_t count, double miss)
 {
-    if (count == 0)
-    {
-        st->nobs = 0;
+    if (!count)
         return;
-    }
-
-    /* Recompute max_log for this group's count */
-    int max_log = 0;
-    size_t temp = count;
-    while (temp > 1)
+    st->data = data + start;
+    st->miss = miss;
+    const size_t blocks = crs_block_count(count);
+    const unsigned last = crs_level(blocks);
+    #ifdef _OPENMP
+    #pragma omp parallel if (count > CRANGESTAT_PARALLEL_THRESHOLD && !omp_in_parallel())
+    #endif
     {
-        temp >>= 1;
-        max_log++;
-    }
-    if (max_log >= CRANGESTAT_SPARSE_TABLE_LOG)
-        max_log = CRANGESTAT_SPARSE_TABLE_LOG - 1;
-
-    st->max_log = max_log;
-    st->nobs = count;
-
-    /* Rebuild log table for [0, count] */
-    st->log_table[0] = 0;
-    if (count >= 1)
-        st->log_table[1] = 0;
-    for (size_t i = 2; i <= count; i++)
-    {
-        st->log_table[i] = st->log_table[i / 2] + 1;
-    }
-
-    /* Initialize level 0 */
-    for (size_t i = 0; i < count; i++)
-    {
-        double val = data[start + i];
-        if (val >= miss)
+        #ifdef _OPENMP
+        #pragma omp for schedule(static)
+        #endif
+        for (size_t b = 0; b < blocks; b++)
         {
-            st->sparse_min[0][i] = DBL_MAX;
-            st->sparse_max[0][i] = -DBL_MAX;
+            size_t l = b * CRS_EXTREMA_BLOCK, r = l + CRS_EXTREMA_BLOCK;
+            if (r > count) r = count;
+            crs_extrema front = {DBL_MAX, -DBL_MAX}, back = front;
+            for (size_t i = l, j = r; i < r; i++)
+            {
+                --j;
+                front = crs_combine(front, crs_point(st->data[i], miss));
+                back = crs_combine(crs_point(st->data[j], miss), back);
+                st->prefix[i] = front;
+                st->suffix[j] = back;
+            }
+            st->levels[b] = front;
         }
-        else
+        for (unsigned k = 1; k <= last; k++)
         {
-            st->sparse_min[0][i] = val;
-            st->sparse_max[0][i] = val;
-        }
-    }
-
-    /* Build higher levels */
-    for (int j = 1; j <= max_log; j++)
-    {
-        size_t range_size = (size_t)1 << j;
-        size_t half_range = (size_t)1 << (j - 1);
-        size_t limit = (range_size <= count) ? count - range_size + 1 : 0;
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (count > 10000)
-#endif
-        for (size_t i = 0; i < limit; i++)
-        {
-            double min1 = st->sparse_min[j - 1][i];
-            double min2 = st->sparse_min[j - 1][i + half_range];
-            double max1 = st->sparse_max[j - 1][i];
-            double max2 = st->sparse_max[j - 1][i + half_range];
-
-            st->sparse_min[j][i] = (min1 < min2) ? min1 : min2;
-            st->sparse_max[j][i] = (max1 > max2) ? max1 : max2;
+            size_t half = (size_t)1 << (k - 1);
+            size_t limit = blocks - 2 * half + 1;
+            crs_extrema *level = st->levels + k * st->stride;
+            const crs_extrema *prev = level - st->stride;
+            #ifdef _OPENMP
+            #pragma omp for schedule(static)
+            #endif
+            for (size_t i = 0; i < limit; i++)
+                level[i] = crs_combine(prev[i], prev[i + half]);
         }
     }
+}
+
+int crangestat_build_sparse_table(const double *data, size_t start, size_t count, sparse_table *st,
+                                  double miss)
+{
+    if (crangestat_alloc_sparse_table(st, count))
+        return -1;
+    crangestat_rebuild_sparse_table(st, data, start, count, miss);
+    return 0;
+}
+
+static inline crs_extrema crs_range(const sparse_table *st, size_t l, size_t r)
+{
+    crs_extrema result = {DBL_MAX, -DBL_MAX};
+    if (l >= r)
+        return result;
+    size_t a = l / CRS_EXTREMA_BLOCK, b = (r - 1) / CRS_EXTREMA_BLOCK;
+    if (a == b)
+    {
+        for (size_t i = l; i < r; i++)
+            result = crs_combine(result, crs_point(st->data[i], st->miss));
+        return result;
+    }
+    result = st->suffix[l];
+    ++a;
+    if (a < b)
+    {
+        unsigned k = crs_level(b - a);
+        size_t width = (size_t)1 << k;
+        const crs_extrema *level = st->levels + k * st->stride;
+        /* Two overlapping spans, or additional spans at the level cap. */
+        for (size_t i = a; i < b - width; i += width)
+            result = crs_combine(result, level[i]);
+        result = crs_combine(result, level[b - width]);
+    }
+    return crs_combine(result, st->prefix[r - 1]);
+}
+
+double crangestat_query_range_min(const sparse_table *st, size_t l, size_t r)
+{
+    return crs_range(st, l, r).min;
+}
+
+double crangestat_query_range_max(const sparse_table *st, size_t l, size_t r)
+{
+    return crs_range(st, l, r).max;
 }
 
 int crangestat_stat_needs_work_array(stat_type type)
@@ -1033,18 +887,18 @@ int crangestat_stat_needs_work_array(stat_type type)
     }
 }
 
-int crangestat_stat_uses_prefix_sums(stat_type type)
+int crangestat_prefix_kind(stat_type type)
 {
     switch (type)
     {
     case STAT_COUNT:
+    case STAT_MISSING:
+        return CRS_COUNTS;
     case STAT_SUM:
     case STAT_MEAN:
     case STAT_SD:
     case STAT_VARIANCE:
-    case STAT_OBS:
-    case STAT_MISSING:
-        return 1;
+        return CRS_MOMENTS;
     default:
         return 0;
     }
@@ -1140,37 +994,27 @@ double crangestat_compute_stat_with_prefix(stat_type type, const prefix_arrays *
     if (win_end <= win_start)
         return SV_missval;
 
-    /* Query prefix sums - O(1) */
-    crangestat_query_prefix_sums(pa, g_start, win_start, win_end, &sum, &sum2, &n);
-
-    /* Handle excludeself by subtracting self contribution */
-    if (exclude_self && self_idx >= win_start && self_idx < win_end)
-    {
-        double self_val = data[self_idx];
-        if (self_val < SV_missval)
-        {
-            self_val -= pa->origin;
-            sum -= self_val;
-            sum2 -= self_val * self_val;
-            n -= 1;
-        }
-    }
-
-    /* rangestat's obs counts every row of the window; missing counts the rows
-     * without a value, the self row included under excludeself. */
+    /* obs includes excluded rows. missing counts each as missing. */
     if (type == STAT_OBS)
         return (double)(win_end - win_start);
-    if (type == STAT_MISSING)
-        return (double)(win_end - win_start - n);
-
-    if (n == 0)
+    int omit = exclude_self && self_idx >= win_start && self_idx < win_end &&
+               data[self_idx] < SV_missval;
+    if (type == STAT_COUNT || type == STAT_MISSING)
     {
-        /* rangestat: a window with rows but no nonmissing value has count 0
-         * and sum 0; only a window without rows leaves them missing. */
-        if (win_end > win_start && (type == STAT_COUNT || type == STAT_SUM))
-            return 0.0;
-        return SV_missval;
+        n = pa->prefix_count[win_end - g_start] - pa->prefix_count[win_start - g_start] - omit;
+        return type == STAT_COUNT ? (double)n : (double)(win_end - win_start - n);
     }
+
+    crangestat_query_prefix_sums(pa, g_start, win_start, win_end, &sum, &sum2, &n);
+    if (omit)
+    {
+        double self_val = data[self_idx] - pa->origin;
+        sum -= self_val;
+        sum2 -= self_val * self_val;
+        n -= 1;
+    }
+    if (n == 0)
+        return type == STAT_SUM ? 0.0 : SV_missval;
 
     if (type == STAT_SUM || type == STAT_MEAN) {
         double total = sum + (double)n * pa->origin;
@@ -1196,15 +1040,6 @@ double crangestat_compute_stat_with_prefix(stat_type type, const prefix_arrays *
     }
     switch (type)
     {
-    case STAT_COUNT:
-        return (double)n;
-
-    case STAT_SUM:
-        return sum + (double)n * pa->origin;
-
-    case STAT_MEAN:
-        return pa->origin + sum / (double)n;
-
     case STAT_SD:
     case STAT_VARIANCE:
     {
@@ -1412,7 +1247,7 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
         return SV_missval;
     if (type == STAT_OBS)
         return (double)(win_end - win_start);
-    if (type == STAT_MISSING)
+    if (type == STAT_MISSING || type == STAT_COUNT)
     {
         size_t present = 0;
         for (size_t i = win_start; i < win_end; i++)
@@ -1420,10 +1255,18 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
             if (!(exclude_self && i == self_idx) && data[i] < SV_missval)
                 present++;
         }
-        return (double)(win_end - win_start - present);
+        return (double)(type == STAT_COUNT ? present : win_end - win_start - present);
     }
     if (type == STAT_MEAN)
+    {
+        if (win_end - win_start == 1)
+        {
+            double x = data[win_start];
+            return (exclude_self && win_start == self_idx) || !(x < SV_missval)
+                       ? SV_missval : 0.0 + x;
+        }
         return stable_window_mean(data, win_start, win_end, self_idx, exclude_self);
+    }
     /* rangestat's first/last retain endpoint missing values. excludeself
      * replaces the self row with ordinary missing; it does not remove it. */
     if (type == STAT_FIRST || type == STAT_LAST)
@@ -1433,15 +1276,27 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
     }
     if (type == STAT_SD || type == STAT_VARIANCE)
     {
+        if (win_end - win_start < 2)
+            return SV_missval;
         double var =
             crangestat_stable_window_variance(data, win_start, win_end, self_idx, exclude_self);
         return type == STAT_SD && var < SV_missval ? sqrt(var) : var;
+    }
+    /* Only the first retained value from the requested end matters. */
+    if (type == STAT_FIRSTNM || type == STAT_LASTNM)
+    {
+        while (win_start < win_end)
+        {
+            size_t i = type == STAT_FIRSTNM ? win_start++ : --win_end;
+            if ((!exclude_self || i != self_idx) && data[i] < SV_missval)
+                return data[i];
+        }
+        return SV_missval;
     }
     const double miss = SV_missval;
     size_t n = 0;
     double sum = 0.0, sum2 = 0.0;
     double minval = DBL_MAX, maxval = -DBL_MAX;
-    double first_val = miss, last_val = miss;
 
     /* Omit self before summation: adding a large excluded value and then
      * subtracting it can erase the entire sum of the retained rows. */
@@ -1463,31 +1318,6 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
         } else {
             crangestat_simd_sum_minmax(data, win_start, win_end, &sum, &sum2, &minval, &maxval, &n);
         }
-
-        /* Find first and last non-missing (still need sequential scan) */
-        if (type == STAT_FIRST || type == STAT_FIRSTNM || type == STAT_LAST || type == STAT_LASTNM)
-        {
-            for (size_t i = win_start; i < win_end; i++)
-            {
-                if (exclude_self && i == self_idx)
-                    continue;
-                if (data[i] < miss)
-                {
-                    first_val = data[i];
-                    break;
-                }
-            }
-            for (size_t i = win_end; i > win_start; i--)
-            {
-                if (exclude_self && (i - 1) == self_idx)
-                    continue;
-                if (data[i - 1] < miss)
-                {
-                    last_val = data[i - 1];
-                    break;
-                }
-            }
-        }
     }
     else
     {
@@ -1499,9 +1329,6 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
             double val = data[i];
             if (val < miss)
             {
-                if (n == 0)
-                    first_val = val;
-                last_val = val;
                 sum += val;
                 sum2 += val * val;
                 if (val < minval)
@@ -1550,14 +1377,6 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
             var = 0.0;
         return (type == STAT_SD) ? sqrt(var) : var;
     }
-
-    case STAT_FIRST:
-    case STAT_FIRSTNM:
-        return first_val;
-
-    case STAT_LAST:
-    case STAT_LASTNM:
-        return last_val;
 
     case STAT_SKEWNESS:
     {
@@ -1614,64 +1433,6 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
             return SV_missval;
         return m4 / (m2 * m2);
     }
-
-    default:
-        return SV_missval;
-    }
-}
-
-double crangestat_compute_window_stat_complex(stat_type type, const double *data, size_t win_start,
-                                              size_t win_end, size_t self_idx, int exclude_self,
-                                              double *work)
-{
-    const double miss = SV_missval;
-
-    /* Extract non-missing values into work array */
-    size_t n = 0;
-    for (size_t i = win_start; i < win_end; i++)
-    {
-        if (exclude_self && i == self_idx)
-            continue;
-        double val = data[i];
-        if (val < miss)
-        {
-            work[n++] = val;
-        }
-    }
-
-    if (n == 0)
-        return SV_missval;
-
-    switch (type)
-    {
-    case STAT_MEDIAN:
-        return crangestat_compute_percentile(work, n, 50.0);
-
-    case STAT_IQR:
-    {
-        double p25 = crangestat_compute_percentile(work, n, 25.0);
-        double p75 = crangestat_compute_percentile(work, n, 75.0);
-        if (p25 >= miss || p75 >= miss)
-            return SV_missval;
-        return p75 - p25;
-    }
-
-    case STAT_P1:
-        return crangestat_compute_percentile(work, n, 1.0);
-    case STAT_P5:
-        return crangestat_compute_percentile(work, n, 5.0);
-    case STAT_P10:
-        return crangestat_compute_percentile(work, n, 10.0);
-    case STAT_P25:
-        return crangestat_compute_percentile(work, n, 25.0);
-    case STAT_P75:
-        return crangestat_compute_percentile(work, n, 75.0);
-    case STAT_P90:
-        return crangestat_compute_percentile(work, n, 90.0);
-    case STAT_P95:
-        return crangestat_compute_percentile(work, n, 95.0);
-    case STAT_P99:
-        return crangestat_compute_percentile(work, n, 99.0);
 
     default:
         return SV_missval;

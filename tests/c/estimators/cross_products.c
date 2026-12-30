@@ -556,6 +556,9 @@ int main(void)
              * rows among the threads (fewer regressors than its four threads) and
              * sums its elements side by side */
             variance(300000, 3, 30000, weight_type, layout);
+            /* many clusters: rows dealt to buckets of clusters */
+            variance(60000, 9, 40000, weight_type, layout);
+            variance(300000, 3, 150000, weight_type, layout);
         }
     for (int weight_type = 0; weight_type <= 3; weight_type++)
     {

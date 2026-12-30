@@ -40,7 +40,7 @@ speedup over all its cases and sizes (two for `summarize`: with and without
 | `cappend` | `append` (the same 20 variables), `append_many` (four files of a quarter of the observations), `append_wide` (50 more variables), `append_str` (two strings widened, eight more) |
 | `creshape` | `reshape_wide`, `reshape_long`, and the same for `greshape` and `fastreshape` |
 | `ccollapse` | `collapse_mean`, `collapse_stats`, `collapse_str`, `collapse_w`, and the same for `gcollapse` and `fcollapse` |
-| `cstatsby` | `statsby` (`regress` by 100 groups), `statsby_sum` (`summarize`), `statsby_many` (`regress` by firm), `statsby_generic` (`ci means`, run in Stata for each group) |
+| `cstatsby` | `statsby` (`regress` by 100 groups), `statsby_sum` (`summarize`), `statsby_many` (`regress` by firm), `statsby_generic` (`ci means`) |
 | `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, and the same for `gegen` |
 | `csummarize` (`csu`, `csum`, `csumm`) | `summarize` (ten calls on five variables, one of each numeric storage type), `summarize_detail` (three calls with `detail`) |
 | `cdistinct` | `distinct`, `gdistinct` |

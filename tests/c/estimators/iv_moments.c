@@ -1,4 +1,4 @@
-/* Intersection and string cluster ids (ctools_hdfe_utils.c) and the moment
+/* Intersection, numeric and string cluster ids (ctools_hdfe_utils.c) and the moment
  * covariances of civ_omega_build against plain references: rows sorted by the
  * first or the second cluster variable or in no order, few and many clusters,
  * weights, several residual columns, centring, one thread and four, and every
@@ -114,6 +114,59 @@ static void check_ids(const int *a, const int *b, int N)
         assert(!memcmp(got, first, (size_t)N * sizeof(int)));
     }
     free(r); free(want); free(seen); free(first); free(got);
+}
+
+static ST_boolean missing(ST_double v) { return v >= mock.missval; }
+static int by_value(const void *x, const void *y)
+{
+    const double a = *(const double *)x, b = *(const double *)y;
+    return (a > b) - (a < b);
+}
+
+/* ctools_numeric_to_cluster_ids: the rank of each value among the distinct
+ * valid ones (the two zeros are one value), missing -1, by every route; a
+ * refused allocation gives the same ids or -1 */
+static void check_numeric(int design, int N, int ordered)
+{
+    double *v = malloc((size_t)N * sizeof(double)), *u = malloc((size_t)N * sizeof(double));
+    int *want = malloc((size_t)N * sizeof(int)), *got = malloc((size_t)N * sizeof(int));
+    int m = 0, groups = 0, n = 0;
+    for (int i = 0; i < N; i++)
+    {
+        const double d = floor(uniform() * N / 4);
+        v[i] = design == 0 ? d :                                            /* compact codes */
+               design == 1 ? fmod(d * 2654435761.0, 1000000007.0) - 3e8 :   /* nine digits */
+               design == 2 ? fmod(d * 1099511627.0, 4e15) :                 /* sixteen digits */
+               design == 3 ? d * 1000003.0 + .5 :                           /* fractions */
+               design == 4 ? (d - N / 8) / 7 * (fmod(d, 3) - 1) :           /* both signs and zeros */
+               design == 5 ? ldexp(d + 1, (int)fmod(d, 1900) - 950) : 12.5; /* any size; one value */
+        if (design == 6 && i % 13 == 0) v[i] = mock.missval;
+    }
+    if (ordered) qsort(v, (size_t)N, sizeof(double), by_value);
+    for (int i = 0; i < N; i++)
+        if (v[i] < mock.missval) u[m++] = v[i];
+    qsort(u, (size_t)m, sizeof(double), by_value);
+    for (int i = 0; i < m; i++)
+        if (i == 0 || u[i] != u[i - 1]) u[groups++] = u[i];
+    for (int i = 0; i < N; i++)
+    {
+        const double *at = v[i] < mock.missval ? bsearch(&v[i], u, (size_t)groups, sizeof(double), by_value) : NULL;
+        want[i] = at ? (int)(at - u) : -1;
+    }
+    for (int t = 1; t <= 4; t += 3)
+    {
+        threads(t);
+        for (int f = 0; f <= 12; f++)
+        {
+            calls = 0;
+            fail_at = f;
+            const int rc = ctools_numeric_to_cluster_ids(v, N, got, &n);
+            fail_at = 0;
+            assert(live == 0 && (rc == 0 || (rc == -1 && f)));
+            if (!rc) assert(n == groups && !memcmp(got, want, (size_t)N * sizeof(int)));
+        }
+    }
+    free(v); free(u); free(want); free(got);
 }
 
 /* ctools_strings_to_cluster_ids: the distinct strings numbered in strcmp()
@@ -244,6 +297,14 @@ static void check_moments(int N, int layout, int G1, int G2, int kind, int K, in
 int main(void)
 {
     const int N = 230000;
+    mock.missval = 8.98846567431158e307;
+    mock.ismissing = missing;
+    for (int design = 0; design < 7; design++)
+        for (int ordered = 0; ordered < 2; ordered++)
+        {
+            check_numeric(design, 230000, ordered);
+            check_numeric(design, 50, ordered);
+        }
     int *a = malloc((size_t)N * sizeof(int)), *b = malloc((size_t)N * sizeof(int));
     for (int design = 0; design < 7; design++)
     {

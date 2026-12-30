@@ -56,7 +56,6 @@ static _Thread_local double fn_time_scaling = 0.0;
 static _Thread_local double fn_time_xtdx = 0.0;
 static _Thread_local double fn_time_cholesky = 0.0;
 static _Thread_local double fn_time_direction = 0.0;
-static _Thread_local double fn_time_steplength = 0.0;
 static _Thread_local double fn_time_corrector = 0.0;
 static _Thread_local double fn_time_update = 0.0;
 static _Thread_local int fn_iter_count = 0;
@@ -66,7 +65,6 @@ static _Thread_local double fn_corr_loop2 = 0.0;
 static _Thread_local double fn_corr_gemv1 = 0.0;
 static _Thread_local double fn_corr_gemv2 = 0.0;
 static _Thread_local double fn_corr_loop3 = 0.0;
-static _Thread_local double fn_corr_step = 0.0;
 
 static void fn_timing_reset(void) {
     fn_time_init = 0.0;
@@ -74,28 +72,27 @@ static void fn_timing_reset(void) {
     fn_time_xtdx = 0.0;
     fn_time_cholesky = 0.0;
     fn_time_direction = 0.0;
-    fn_time_steplength = 0.0;
     fn_time_corrector = 0.0;
     fn_time_update = 0.0;
     fn_iter_count = 0;
-    fn_corr_loop1 = fn_corr_loop2 = fn_corr_gemv1 = fn_corr_gemv2 = fn_corr_loop3 = fn_corr_step = 0.0;
+    fn_corr_loop1 = fn_corr_loop2 = fn_corr_gemv1 = fn_corr_gemv2 = fn_corr_loop3 = 0.0;
 }
 
 static void fn_timing_report(ST_int N, ST_int K, ST_int verbose) {
     if (!verbose) return;  /* Only report timing in verbose mode */
     double total = fn_time_init + fn_time_scaling + fn_time_xtdx + fn_time_cholesky +
-                   fn_time_direction + fn_time_steplength + fn_time_corrector + fn_time_update;
+                   fn_time_direction + fn_time_corrector + fn_time_update;
     char buf[1024];
     snprintf(buf, sizeof(buf),
         "FN Timing (N=%d, K=%d, iters=%d): total=%.3fs\n"
         "  init=%.3fs  scaling=%.3fs  X'DX=%.3fs  chol=%.3fs\n"
-        "  direction=%.3fs  steplength=%.3fs  corrector=%.3fs  update=%.3fs\n"
+        "  direction+step=%.3fs  corrector=%.3fs  update=%.3fs\n"
         "  Corrector breakdown:\n"
-        "    loop1=%.3fs  loop2=%.3fs  gemv1=%.3fs  gemv2=%.3fs  loop3=%.3fs  step=%.3fs\n",
+        "    loop1=%.3fs  loop2=%.3fs  gemv1=%.3fs  gemv2=%.3fs  loop3+step=%.3fs\n",
         N, K, fn_iter_count, total,
         fn_time_init, fn_time_scaling, fn_time_xtdx, fn_time_cholesky,
-        fn_time_direction, fn_time_steplength, fn_time_corrector, fn_time_update,
-        fn_corr_loop1, fn_corr_loop2, fn_corr_gemv1, fn_corr_gemv2, fn_corr_loop3, fn_corr_step);
+        fn_time_direction, fn_time_corrector, fn_time_update,
+        fn_corr_loop1, fn_corr_loop2, fn_corr_gemv1, fn_corr_gemv2, fn_corr_loop3);
     SF_display(buf);
 }
 #else
@@ -122,6 +119,45 @@ static void ipm_debug_close(void) {
 #define IPM_LOG(...)
 #endif
 
+/* Largest steps keeping x, s, z and w positive. Since ds = -dx only
+ * one primal bound can apply. Give inactive bounds a harmless divisor so
+ * all lanes can compute their ratios without dividing by zero. */
+#if CQREG_USE_NEON
+static inline void step_bounds_neon(float64x2_t *vp, float64x2_t *vd,
+                                    float64x2_t x, float64x2_t s, float64x2_t z, float64x2_t w,
+                                    float64x2_t dx, float64x2_t dz, float64x2_t dw)
+{
+    const float64x2_t one = vdupq_n_f64(1.0), inf = vdupq_n_f64(1e20);
+    const uint64x2_t zero = vceqzq_f64(dx), za = vcltzq_f64(dz), wb = vcltzq_f64(dw);
+    const float64x2_t slack = vbslq_f64(vcltzq_f64(dx), vnegq_f64(x), s);
+    const float64x2_t bp = vdivq_f64(vbslq_f64(zero, inf, slack), vbslq_f64(zero, one, dx));
+    const float64x2_t bz = vdivq_f64(vbslq_f64(za, vnegq_f64(z), inf), vbslq_f64(za, dz, one));
+    const float64x2_t bw = vdivq_f64(vbslq_f64(wb, vnegq_f64(w), inf), vbslq_f64(wb, dw, one));
+    *vp = vminnmq_f64(*vp, bp);
+    *vd = vminnmq_f64(*vd, vminnmq_f64(bz, bw));
+}
+#endif
+
+static inline void step_bounds(ST_double *fp_min, ST_double *fd_min, ST_int n,
+                               const ST_double *CQREG_RESTRICT x, const ST_double *CQREG_RESTRICT s,
+                               const ST_double *CQREG_RESTRICT z, const ST_double *CQREG_RESTRICT w,
+                               const ST_double *CQREG_RESTRICT dx, const ST_double *CQREG_RESTRICT dz,
+                               const ST_double *CQREG_RESTRICT dw)
+{
+    ST_double fpm = *fp_min, fdm = *fd_min;
+    for (ST_int i = 0; i < n; i++) {
+        const ST_double d = dx[i];
+        const ST_double bp = d < 0.0 ? -x[i] / d : (d > 0.0 ? s[i] / d : 1e20);
+        const ST_double bz = dz[i] < 0.0 ? -z[i] / dz[i] : 1e20;
+        const ST_double bw = dw[i] < 0.0 ? -w[i] / dw[i] : 1e20;
+        const ST_double bd = bz < bw ? bz : bw;
+        if (bp < fpm) fpm = bp;
+        if (bd < fdm) fdm = bd;
+    }
+    *fp_min = fpm;
+    *fd_min = fdm;
+}
+
 /* ============================================================================
  * SIMD-optimized corrector loop helpers
  * These optimize the hottest loops in the corrector step (loop1, loop3)
@@ -136,8 +172,6 @@ static void corrector_loop1_neon(
     ST_double *g0_out, ST_double *gfpfd_out,
     ST_double *CQREG_RESTRICT dxdz,
     ST_double *CQREG_RESTRICT dsdw,
-    ST_double *CQREG_RESTRICT xinv,
-    ST_double *CQREG_RESTRICT sinv,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT x_p,
     const ST_double *CQREG_RESTRICT w,
@@ -145,14 +179,12 @@ static void corrector_loop1_neon(
     const ST_double *CQREG_RESTRICT dz,
     const ST_double *CQREG_RESTRICT dx,
     const ST_double *CQREG_RESTRICT dw,
-    const ST_double *CQREG_RESTRICT ds,
     ST_double fp, ST_double fd, ST_int N)
 {
     float64x2_t g0_vec = vdupq_n_f64(0.0);
     float64x2_t gfpfd_vec = vdupq_n_f64(0.0);
     float64x2_t fp_vec = vdupq_n_f64(fp);
     float64x2_t fd_vec = vdupq_n_f64(fd);
-    float64x2_t one_vec = vdupq_n_f64(1.0);
 
     ST_int N2 = N - (N % 2);
     ST_int i;
@@ -166,7 +198,7 @@ static void corrector_loop1_neon(
         float64x2_t dz_v = vld1q_f64(&dz[i]);
         float64x2_t dx_v = vld1q_f64(&dx[i]);
         float64x2_t dw_v = vld1q_f64(&dw[i]);
-        float64x2_t ds_v = vld1q_f64(&ds[i]);
+        float64x2_t ds_v = vnegq_f64(dx_v);
 
         /* g0 += z[i] * x_p[i] + w[i] * s[i] */
         g0_vec = vfmaq_f64(g0_vec, z_v, xp_v);
@@ -184,8 +216,6 @@ static void corrector_loop1_neon(
         /* Corrector intermediates */
         vst1q_f64(&dxdz[i], vmulq_f64(dx_v, dz_v));
         vst1q_f64(&dsdw[i], vmulq_f64(ds_v, dw_v));
-        vst1q_f64(&xinv[i], vdivq_f64(one_vec, xp_v));
-        vst1q_f64(&sinv[i], vdivq_f64(one_vec, s_v));
     }
 
     /* Horizontal sum */
@@ -196,11 +226,9 @@ static void corrector_loop1_neon(
     for (; i < N; i++) {
         g0 += z[i] * x_p[i] + w[i] * s[i];
         gfpfd += (z[i] + fd * dz[i]) * (x_p[i] + fp * dx[i])
-               + (w[i] + fd * dw[i]) * (s[i] + fp * ds[i]);
+               + (w[i] + fd * dw[i]) * (s[i] + fp * (-dx[i]));
         dxdz[i] = dx[i] * dz[i];
-        dsdw[i] = ds[i] * dw[i];
-        xinv[i] = 1.0 / x_p[i];
-        sinv[i] = 1.0 / s[i];
+        dsdw[i] = (-dx[i]) * dw[i];
     }
 
     *g0_out = g0;
@@ -213,20 +241,20 @@ static void corrector_loop1_neon(
  */
 static void corrector_loop3_neon(
     ST_double *CQREG_RESTRICT dx,
-    ST_double *CQREG_RESTRICT ds,
     ST_double *CQREG_RESTRICT dz,
     ST_double *CQREG_RESTRICT dw,
     const ST_double *CQREG_RESTRICT q,
     const ST_double *CQREG_RESTRICT tmp,
-    const ST_double *CQREG_RESTRICT xi,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT w,
     const ST_double *CQREG_RESTRICT dxdz,
     const ST_double *CQREG_RESTRICT dsdw,
     const ST_double *CQREG_RESTRICT xinv,
     const ST_double *CQREG_RESTRICT sinv,
-    ST_double mu, ST_int N)
+    const ST_double *x_p, const ST_double *s, ST_double mu, ST_int N,
+    ST_double *fp_min, ST_double *fd_min)
 {
+    float64x2_t vp = vdupq_n_f64(*fp_min), vd = vdupq_n_f64(*fd_min);
     float64x2_t mu_vec = vdupq_n_f64(mu);
     ST_int N2 = N - (N % 2);
     ST_int i;
@@ -235,22 +263,22 @@ static void corrector_loop3_neon(
         /* Load vectors */
         float64x2_t q_v = vld1q_f64(&q[i]);
         float64x2_t tmp_v = vld1q_f64(&tmp[i]);
-        float64x2_t xi_v = vld1q_f64(&xi[i]);
         float64x2_t z_v = vld1q_f64(&z[i]);
         float64x2_t w_v = vld1q_f64(&w[i]);
         float64x2_t dxdz_v = vld1q_f64(&dxdz[i]);
         float64x2_t dsdw_v = vld1q_f64(&dsdw[i]);
         float64x2_t xinv_v = vld1q_f64(&xinv[i]);
         float64x2_t sinv_v = vld1q_f64(&sinv[i]);
+        float64x2_t xi_v = vmulq_f64(mu_vec, vsubq_f64(xinv_v, sinv_v));
 
-        /* dx[i] = q[i] * (tmp[i] + xi[i] - (z[i] - w[i]) - dxdz[i] + dsdw[i]) */
+        /* dx = q * (tmp + xi - (z - w) - dxdz + dsdw) */
         float64x2_t z_minus_w = vsubq_f64(z_v, w_v);
         float64x2_t inner = vsubq_f64(vaddq_f64(tmp_v, xi_v), z_minus_w);
         inner = vsubq_f64(inner, dxdz_v);
         inner = vaddq_f64(inner, dsdw_v);
         float64x2_t dx_v = vmulq_f64(q_v, inner);
 
-        /* ds[i] = -dx[i] */
+        /* ds = -dx throughout the iteration. */
         float64x2_t ds_v = vnegq_f64(dx_v);
 
         /* dz[i] = (mu - z[i] * dx[i]) * xinv[i] - z[i] - dxdz[i] */
@@ -258,25 +286,29 @@ static void corrector_loop3_neon(
         float64x2_t mu_minus_zdx = vsubq_f64(mu_vec, z_dx);
         float64x2_t dz_v = vfmsq_f64(vsubq_f64(vmulq_f64(mu_minus_zdx, xinv_v), z_v), vdupq_n_f64(1.0), dxdz_v);
 
-        /* dw[i] = (mu - w[i] * ds[i]) * sinv[i] - w[i] - dsdw[i] */
+        /* dw = (mu - w * ds) * sinv - w - dsdw */
         float64x2_t w_ds = vmulq_f64(w_v, ds_v);
         float64x2_t mu_minus_wds = vsubq_f64(mu_vec, w_ds);
         float64x2_t dw_v = vfmsq_f64(vsubq_f64(vmulq_f64(mu_minus_wds, sinv_v), w_v), vdupq_n_f64(1.0), dsdw_v);
 
-        /* Store results */
+        float64x2_t xp_v = vld1q_f64(x_p + i), s_v = vld1q_f64(s + i);
+        step_bounds_neon(&vp, &vd, xp_v, s_v, z_v, w_v, dx_v, dz_v, dw_v);
         vst1q_f64(&dx[i], dx_v);
-        vst1q_f64(&ds[i], ds_v);
         vst1q_f64(&dz[i], dz_v);
         vst1q_f64(&dw[i], dw_v);
     }
 
     /* Handle remainder */
     for (; i < N; i++) {
-        dx[i] = q[i] * (tmp[i] + xi[i] - (z[i] - w[i]) - dxdz[i] + dsdw[i]);
-        ds[i] = -dx[i];
+        dx[i] = q[i] * (tmp[i] + mu * (xinv[i] - sinv[i]) - (z[i] - w[i]) - dxdz[i] + dsdw[i]);
         dz[i] = (mu - z[i] * dx[i]) * xinv[i] - z[i] - dxdz[i];
-        dw[i] = (mu - w[i] * ds[i]) * sinv[i] - w[i] - dsdw[i];
+        dw[i] = (mu - w[i] * (-dx[i])) * sinv[i] - w[i] - dsdw[i];
     }
+    *fp_min = vminvq_f64(vp);
+    *fd_min = vminvq_f64(vd);
+    if (N2 < N)
+        step_bounds(fp_min, fd_min, 1, x_p + N2, s + N2, z + N2, w + N2,
+                    dx + N2, dz + N2, dw + N2);
 }
 #endif /* CQREG_USE_NEON */
 
@@ -285,8 +317,6 @@ static void corrector_loop1_scalar(
     ST_double *g0_out, ST_double *gfpfd_out,
     ST_double *CQREG_RESTRICT dxdz,
     ST_double *CQREG_RESTRICT dsdw,
-    ST_double *CQREG_RESTRICT xinv,
-    ST_double *CQREG_RESTRICT sinv,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT x_p,
     const ST_double *CQREG_RESTRICT w,
@@ -294,7 +324,6 @@ static void corrector_loop1_scalar(
     const ST_double *CQREG_RESTRICT dz,
     const ST_double *CQREG_RESTRICT dx,
     const ST_double *CQREG_RESTRICT dw,
-    const ST_double *CQREG_RESTRICT ds,
     ST_double fp, ST_double fd, ST_int N)
 {
     ST_double g0 = 0.0, gfpfd = 0.0;
@@ -302,11 +331,9 @@ static void corrector_loop1_scalar(
     for (ST_int i = 0; i < N; i++) {
         g0 += z[i] * x_p[i] + w[i] * s[i];
         gfpfd += (z[i] + fd * dz[i]) * (x_p[i] + fp * dx[i])
-               + (w[i] + fd * dw[i]) * (s[i] + fp * ds[i]);
+               + (w[i] + fd * dw[i]) * (s[i] + fp * (-dx[i]));
         dxdz[i] = dx[i] * dz[i];
-        dsdw[i] = ds[i] * dw[i];
-        xinv[i] = 1.0 / x_p[i];
-        sinv[i] = 1.0 / s[i];
+        dsdw[i] = (-dx[i]) * dw[i];
     }
 
     *g0_out = g0;
@@ -315,12 +342,10 @@ static void corrector_loop1_scalar(
 
 static void corrector_loop3_scalar(
     ST_double *CQREG_RESTRICT dx,
-    ST_double *CQREG_RESTRICT ds,
     ST_double *CQREG_RESTRICT dz,
     ST_double *CQREG_RESTRICT dw,
     const ST_double *CQREG_RESTRICT q,
     const ST_double *CQREG_RESTRICT tmp,
-    const ST_double *CQREG_RESTRICT xi,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT w,
     const ST_double *CQREG_RESTRICT dxdz,
@@ -330,60 +355,61 @@ static void corrector_loop3_scalar(
     ST_double mu, ST_int N)
 {
     for (ST_int i = 0; i < N; i++) {
-        dx[i] = q[i] * (tmp[i] + xi[i] - (z[i] - w[i]) - dxdz[i] + dsdw[i]);
-        ds[i] = -dx[i];
+        dx[i] = q[i] * (tmp[i] + mu * (xinv[i] - sinv[i]) - (z[i] - w[i]) - dxdz[i] + dsdw[i]);
         dz[i] = (mu - z[i] * dx[i]) * xinv[i] - z[i] - dxdz[i];
-        dw[i] = (mu - w[i] * ds[i]) * sinv[i] - w[i] - dsdw[i];
+        dw[i] = (mu - w[i] * (-dx[i])) * sinv[i] - w[i] - dsdw[i];
     }
 }
 
 /* Dispatcher functions that select SIMD or scalar based on availability */
 static inline void corrector_loop1(
     ST_double *g0_out, ST_double *gfpfd_out,
-    ST_double *dxdz, ST_double *dsdw, ST_double *xinv, ST_double *sinv,
+    ST_double *dxdz, ST_double *dsdw,
     const ST_double *z, const ST_double *x_p, const ST_double *w, const ST_double *s,
-    const ST_double *dz, const ST_double *dx, const ST_double *dw, const ST_double *ds,
+    const ST_double *dz, const ST_double *dx, const ST_double *dw,
     ST_double fp, ST_double fd, ST_int N)
 {
 #if CQREG_USE_NEON
     if (N >= 64) {
-        corrector_loop1_neon(g0_out, gfpfd_out, dxdz, dsdw, xinv, sinv,
-                             z, x_p, w, s, dz, dx, dw, ds, fp, fd, N);
+        corrector_loop1_neon(g0_out, gfpfd_out, dxdz, dsdw,
+                             z, x_p, w, s, dz, dx, dw, fp, fd, N);
         return;
     }
 #endif
-    corrector_loop1_scalar(g0_out, gfpfd_out, dxdz, dsdw, xinv, sinv,
-                           z, x_p, w, s, dz, dx, dw, ds, fp, fd, N);
+    corrector_loop1_scalar(g0_out, gfpfd_out, dxdz, dsdw,
+                           z, x_p, w, s, dz, dx, dw, fp, fd, N);
 }
 
 static inline void corrector_loop3(
-    ST_double *dx, ST_double *ds, ST_double *dz, ST_double *dw,
-    const ST_double *q, const ST_double *tmp, const ST_double *xi,
+    ST_double *dx, ST_double *dz, ST_double *dw,
+    const ST_double *q, const ST_double *tmp,
     const ST_double *z, const ST_double *w,
     const ST_double *dxdz, const ST_double *dsdw,
     const ST_double *xinv, const ST_double *sinv,
-    ST_double mu, ST_int N)
+    const ST_double *x_p, const ST_double *s, ST_double mu, ST_int N,
+    ST_double *fp_min, ST_double *fd_min)
 {
 #if CQREG_USE_NEON
     if (N >= 64) {
-        corrector_loop3_neon(dx, ds, dz, dw, q, tmp, xi, z, w,
-                             dxdz, dsdw, xinv, sinv, mu, N);
+        corrector_loop3_neon(dx, dz, dw, q, tmp, z, w,
+                             dxdz, dsdw, xinv, sinv, x_p, s, mu, N, fp_min, fd_min);
         return;
     }
 #endif
-    corrector_loop3_scalar(dx, ds, dz, dw, q, tmp, xi, z, w,
+    corrector_loop3_scalar(dx, dz, dw, q, tmp, z, w,
                            dxdz, dsdw, xinv, sinv, mu, N);
+    step_bounds(fp_min, fd_min, N, x_p, s, z, w, dx, dz, dw);
 }
 
 /* ============================================================================
- * SIMD-optimized scaling loop: compute q and r
+ * SIMD-optimized scaling loop: compute q and q*r
  * q[i] = 1.0 / (z[i]/x_p[i] + w[i]/s[i])
- * r[i] = z[i] - w[i]
+ * qr[i] = q[i] * (z[i] - w[i])
  * ============================================================================ */
 #if CQREG_USE_NEON
 static void compute_scaling_neon(
     ST_double *CQREG_RESTRICT q,
-    ST_double *CQREG_RESTRICT r,
+    ST_double *CQREG_RESTRICT qr,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT x_p,
     const ST_double *CQREG_RESTRICT w,
@@ -409,19 +435,19 @@ static void compute_scaling_neon(
         float64x2_t r_v = vsubq_f64(z_v, w_v);
 
         vst1q_f64(&q[i], q_v);
-        vst1q_f64(&r[i], r_v);
+        vst1q_f64(&qr[i], vmulq_f64(q_v, r_v));
     }
 
     for (; i < N; i++) {
         q[i] = 1.0 / (z[i] / x_p[i] + w[i] / s[i]);
-        r[i] = z[i] - w[i];
+        qr[i] = q[i] * (z[i] - w[i]);
     }
 }
 #endif
 
 static void compute_scaling_scalar(
     ST_double *CQREG_RESTRICT q,
-    ST_double *CQREG_RESTRICT r,
+    ST_double *CQREG_RESTRICT qr,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT x_p,
     const ST_double *CQREG_RESTRICT w,
@@ -430,61 +456,59 @@ static void compute_scaling_scalar(
 {
     for (ST_int i = 0; i < N; i++) {
         q[i] = 1.0 / (z[i] / x_p[i] + w[i] / s[i]);
-        r[i] = z[i] - w[i];
+        qr[i] = q[i] * (z[i] - w[i]);
     }
 }
 
 static inline void compute_scaling(
-    ST_double *q, ST_double *r,
+    ST_double *q, ST_double *qr,
     const ST_double *z, const ST_double *x_p,
     const ST_double *w, const ST_double *s, ST_int N)
 {
 #if CQREG_USE_NEON
     if (N >= 64) {
-        compute_scaling_neon(q, r, z, x_p, w, s, N);
+        compute_scaling_neon(q, qr, z, x_p, w, s, N);
         return;
     }
 #endif
-    compute_scaling_scalar(q, r, z, x_p, w, s, N);
+    compute_scaling_scalar(q, qr, z, x_p, w, s, N);
 }
 
 /* ============================================================================
  * SIMD-optimized direction computation (fused loops)
- * Computes dx, ds, dz, dw in a single pass
+ * Compute dx, dz, dw in a single pass. Use ds = -dx wherever needed.
  * ============================================================================ */
 #if CQREG_USE_NEON
 static void compute_directions_neon(
     ST_double *CQREG_RESTRICT dx,
-    ST_double *CQREG_RESTRICT ds,
     ST_double *CQREG_RESTRICT dz,
     ST_double *CQREG_RESTRICT dw,
     const ST_double *CQREG_RESTRICT q,
     const ST_double *CQREG_RESTRICT tmp,
-    const ST_double *CQREG_RESTRICT r,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT x_p,
     const ST_double *CQREG_RESTRICT w,
     const ST_double *CQREG_RESTRICT s,
-    ST_int N)
+    ST_int N, ST_double *fp_min, ST_double *fd_min)
 {
+    float64x2_t vp = vdupq_n_f64(*fp_min), vd = vdupq_n_f64(*fd_min);
     float64x2_t one = vdupq_n_f64(1.0);
-    float64x2_t neg_one = vdupq_n_f64(-1.0);
     ST_int N2 = N - (N % 2);
     ST_int i;
 
     for (i = 0; i < N2; i += 2) {
         float64x2_t q_v = vld1q_f64(&q[i]);
         float64x2_t tmp_v = vld1q_f64(&tmp[i]);
-        float64x2_t r_v = vld1q_f64(&r[i]);
         float64x2_t z_v = vld1q_f64(&z[i]);
         float64x2_t xp_v = vld1q_f64(&x_p[i]);
         float64x2_t w_v = vld1q_f64(&w[i]);
         float64x2_t s_v = vld1q_f64(&s[i]);
 
-        /* dx = q * (tmp - r) */
+        /* Recompute z - w from the slacks already in registers. */
+        float64x2_t r_v = vsubq_f64(z_v, w_v);
         float64x2_t dx_v = vmulq_f64(q_v, vsubq_f64(tmp_v, r_v));
         /* ds = -dx */
-        float64x2_t ds_v = vmulq_f64(neg_one, dx_v);
+        float64x2_t ds_v = vnegq_f64(dx_v);
 
         /* dz = -z * (1 + dx/x_p) */
         float64x2_t dz_v = vmulq_f64(vnegq_f64(z_v),
@@ -493,29 +517,31 @@ static void compute_directions_neon(
         float64x2_t dw_v = vmulq_f64(vnegq_f64(w_v),
                                       vaddq_f64(one, vdivq_f64(ds_v, s_v)));
 
+        step_bounds_neon(&vp, &vd, xp_v, s_v, z_v, w_v, dx_v, dz_v, dw_v);
         vst1q_f64(&dx[i], dx_v);
-        vst1q_f64(&ds[i], ds_v);
         vst1q_f64(&dz[i], dz_v);
         vst1q_f64(&dw[i], dw_v);
     }
 
     for (; i < N; i++) {
-        dx[i] = q[i] * (tmp[i] - r[i]);
-        ds[i] = -dx[i];
+        dx[i] = q[i] * (tmp[i] - (z[i] - w[i]));
         dz[i] = -z[i] * (1.0 + dx[i] / x_p[i]);
-        dw[i] = -w[i] * (1.0 + ds[i] / s[i]);
+        dw[i] = -w[i] * (1.0 + (-dx[i]) / s[i]);
     }
+    *fp_min = vminvq_f64(vp);
+    *fd_min = vminvq_f64(vd);
+    if (N2 < N)
+        step_bounds(fp_min, fd_min, 1, x_p + N2, s + N2, z + N2, w + N2,
+                    dx + N2, dz + N2, dw + N2);
 }
 #endif
 
 static void compute_directions_scalar(
     ST_double *CQREG_RESTRICT dx,
-    ST_double *CQREG_RESTRICT ds,
     ST_double *CQREG_RESTRICT dz,
     ST_double *CQREG_RESTRICT dw,
     const ST_double *CQREG_RESTRICT q,
     const ST_double *CQREG_RESTRICT tmp,
-    const ST_double *CQREG_RESTRICT r,
     const ST_double *CQREG_RESTRICT z,
     const ST_double *CQREG_RESTRICT x_p,
     const ST_double *CQREG_RESTRICT w,
@@ -523,32 +549,32 @@ static void compute_directions_scalar(
     ST_int N)
 {
     for (ST_int i = 0; i < N; i++) {
-        ST_double dx_i = q[i] * (tmp[i] - r[i]);
+        ST_double dx_i = q[i] * (tmp[i] - (z[i] - w[i]));
         ST_double ds_i = -dx_i;
         dx[i] = dx_i;
-        ds[i] = ds_i;
         dz[i] = -z[i] * (1.0 + dx_i / x_p[i]);
         dw[i] = -w[i] * (1.0 + ds_i / s[i]);
     }
 }
 
 static inline void compute_directions(
-    ST_double *dx, ST_double *ds, ST_double *dz, ST_double *dw,
-    const ST_double *q, const ST_double *tmp, const ST_double *r,
+    ST_double *dx, ST_double *dz, ST_double *dw,
+    const ST_double *q, const ST_double *tmp,
     const ST_double *z, const ST_double *x_p,
-    const ST_double *w, const ST_double *s, ST_int N)
+    const ST_double *w, const ST_double *s, ST_int N, ST_double *fp_min, ST_double *fd_min)
 {
 #if CQREG_USE_NEON
     if (N >= 64) {
-        compute_directions_neon(dx, ds, dz, dw, q, tmp, r, z, x_p, w, s, N);
+        compute_directions_neon(dx, dz, dw, q, tmp, z, x_p, w, s, N, fp_min, fd_min);
         return;
     }
 #endif
-    compute_directions_scalar(dx, ds, dz, dw, q, tmp, r, z, x_p, w, s, N);
+    compute_directions_scalar(dx, dz, dw, q, tmp, z, x_p, w, s, N);
+    step_bounds(fp_min, fd_min, N, x_p, s, z, w, dx, dz, dw);
 }
 
 /* ============================================================================
- * SIMD-optimized update loop with parallel gap reduction
+ * SIMD-optimized update loop with ordered gap reduction
  * Updates x_p, s, z, w and computes gap = sum(z*x_p + s*w)
  * ============================================================================ */
 #if CQREG_USE_NEON
@@ -558,7 +584,6 @@ static ST_double update_variables_neon(
     ST_double *CQREG_RESTRICT z,
     ST_double *CQREG_RESTRICT w,
     const ST_double *CQREG_RESTRICT dx,
-    const ST_double *CQREG_RESTRICT ds,
     const ST_double *CQREG_RESTRICT dz,
     const ST_double *CQREG_RESTRICT dw,
     ST_double fp, ST_double fd, ST_int N)
@@ -576,7 +601,7 @@ static ST_double update_variables_neon(
         float64x2_t w_v = vld1q_f64(&w[i]);
 
         float64x2_t dx_v = vld1q_f64(&dx[i]);
-        float64x2_t ds_v = vld1q_f64(&ds[i]);
+        float64x2_t ds_v = vnegq_f64(dx_v);
         float64x2_t dz_v = vld1q_f64(&dz[i]);
         float64x2_t dw_v = vld1q_f64(&dw[i]);
 
@@ -600,7 +625,7 @@ static ST_double update_variables_neon(
 
     for (; i < N; i++) {
         x_p[i] += fp * dx[i];
-        s[i] += fp * ds[i];
+        s[i] += fp * (-dx[i]);
         z[i] += fd * dz[i];
         w[i] += fd * dw[i];
         gap += z[i] * x_p[i] + s[i] * w[i];
@@ -616,7 +641,6 @@ static ST_double update_variables_scalar(
     ST_double *CQREG_RESTRICT z,
     ST_double *CQREG_RESTRICT w,
     const ST_double *CQREG_RESTRICT dx,
-    const ST_double *CQREG_RESTRICT ds,
     const ST_double *CQREG_RESTRICT dz,
     const ST_double *CQREG_RESTRICT dw,
     ST_double fp, ST_double fd, ST_int N)
@@ -624,7 +648,7 @@ static ST_double update_variables_scalar(
     ST_double gap = 0.0;
     for (ST_int i = 0; i < N; i++) {
         x_p[i] += fp * dx[i];
-        s[i] += fp * ds[i];
+        s[i] += fp * (-dx[i]);
         z[i] += fd * dz[i];
         w[i] += fd * dw[i];
         gap += z[i] * x_p[i] + s[i] * w[i];
@@ -634,161 +658,47 @@ static ST_double update_variables_scalar(
 
 static inline ST_double update_variables(
     ST_double *x_p, ST_double *s, ST_double *z, ST_double *w,
-    const ST_double *dx, const ST_double *ds,
+    const ST_double *dx,
     const ST_double *dz, const ST_double *dw,
     ST_double fp, ST_double fd, ST_int N)
 {
 #if CQREG_USE_NEON
     if (N >= 64) {
-        return update_variables_neon(x_p, s, z, w, dx, ds, dz, dw, fp, fd, N);
+        return update_variables_neon(x_p, s, z, w, dx, dz, dw, fp, fd, N);
     }
 #endif
-    return update_variables_scalar(x_p, s, z, w, dx, ds, dz, dw, fp, fd, N);
+    return update_variables_scalar(x_p, s, z, w, dx, dz, dw, fp, fd, N);
 }
 
-/* ============================================================================
- * Helper: compute primal and dual step lengths using chunked parallel reduction
- *
- * Optimization strategy:
- * 1. OpenMP parallel for with reduction(min:...) handles thread-private mins
- * 2. 4-way unrolling for better instruction pipelining
- * 3. Tree reduction within each 4-element group reduces comparisons
- *
- * ds = -dx always, so we compute ds bound from dx directly.
- * ============================================================================ */
-
-static void compute_step_lengths_fused(ST_double *fp_out, ST_double *fd_out,
-                                       const ST_double *CQREG_RESTRICT x_p,
-                                       const ST_double *CQREG_RESTRICT s,
-                                       const ST_double *CQREG_RESTRICT z,
-                                       const ST_double *CQREG_RESTRICT w,
-                                       const ST_double *CQREG_RESTRICT dx,
-                                       const ST_double *CQREG_RESTRICT ds,
-                                       const ST_double *CQREG_RESTRICT dz,
-                                       const ST_double *CQREG_RESTRICT dw,
-                                       ST_double damping, ST_int N)
+/* Compute a block of directions and immediately test its step bounds.
+ * The two minima are the only results shared across blocks. The centering
+ * and gap sums keep their original row order and NEON rounding. */
+static void direction_step(cqreg_ipm_state *ipm, int corrector, ST_double mu,
+                           ST_double damping, ST_double *fp, ST_double *fd)
 {
-    (void)ds;  /* ds = -dx, so we don't need to read it */
-
+    const ST_int N = ipm->N;
     ST_double fp_min = 1e20, fd_min = 1e20;
-    ST_int N4 = N - (N % 4);
-
-#ifdef _OPENMP
-    /*
-     * OpenMP parallel for with reduction clause.
-     * Key improvement: 4-way unrolling inside the loop for better pipelining.
-     * schedule(static) gives each thread a contiguous chunk for cache locality.
-     */
-    #pragma omp parallel for schedule(static) reduction(min:fp_min, fd_min)
-    for (ST_int i = 0; i < N4; i += 4) {
-        /* Load and compute bounds for 4 elements */
-        ST_double dx_0 = dx[i];
-        ST_double bx_0 = (dx_0 < 0.0) ? -x_p[i] / dx_0 : 1e20;
-        ST_double bs_0 = (dx_0 > 0.0) ? s[i] / dx_0 : 1e20;
-        ST_double bp_0 = (bx_0 < bs_0) ? bx_0 : bs_0;
-        ST_double bz_0 = (dz[i] < 0.0) ? -z[i] / dz[i] : 1e20;
-        ST_double bw_0 = (dw[i] < 0.0) ? -w[i] / dw[i] : 1e20;
-        ST_double bd_0 = (bz_0 < bw_0) ? bz_0 : bw_0;
-
-        ST_double dx_1 = dx[i+1];
-        ST_double bx_1 = (dx_1 < 0.0) ? -x_p[i+1] / dx_1 : 1e20;
-        ST_double bs_1 = (dx_1 > 0.0) ? s[i+1] / dx_1 : 1e20;
-        ST_double bp_1 = (bx_1 < bs_1) ? bx_1 : bs_1;
-        ST_double bz_1 = (dz[i+1] < 0.0) ? -z[i+1] / dz[i+1] : 1e20;
-        ST_double bw_1 = (dw[i+1] < 0.0) ? -w[i+1] / dw[i+1] : 1e20;
-        ST_double bd_1 = (bz_1 < bw_1) ? bz_1 : bw_1;
-
-        ST_double dx_2 = dx[i+2];
-        ST_double bx_2 = (dx_2 < 0.0) ? -x_p[i+2] / dx_2 : 1e20;
-        ST_double bs_2 = (dx_2 > 0.0) ? s[i+2] / dx_2 : 1e20;
-        ST_double bp_2 = (bx_2 < bs_2) ? bx_2 : bs_2;
-        ST_double bz_2 = (dz[i+2] < 0.0) ? -z[i+2] / dz[i+2] : 1e20;
-        ST_double bw_2 = (dw[i+2] < 0.0) ? -w[i+2] / dw[i+2] : 1e20;
-        ST_double bd_2 = (bz_2 < bw_2) ? bz_2 : bw_2;
-
-        ST_double dx_3 = dx[i+3];
-        ST_double bx_3 = (dx_3 < 0.0) ? -x_p[i+3] / dx_3 : 1e20;
-        ST_double bs_3 = (dx_3 > 0.0) ? s[i+3] / dx_3 : 1e20;
-        ST_double bp_3 = (bx_3 < bs_3) ? bx_3 : bs_3;
-        ST_double bz_3 = (dz[i+3] < 0.0) ? -z[i+3] / dz[i+3] : 1e20;
-        ST_double bw_3 = (dw[i+3] < 0.0) ? -w[i+3] / dw[i+3] : 1e20;
-        ST_double bd_3 = (bz_3 < bw_3) ? bz_3 : bw_3;
-
-        /* Tree reduction: find min of 4 in 3 comparisons instead of 4 */
-        ST_double bp_01 = (bp_0 < bp_1) ? bp_0 : bp_1;
-        ST_double bp_23 = (bp_2 < bp_3) ? bp_2 : bp_3;
-        ST_double bp_min4 = (bp_01 < bp_23) ? bp_01 : bp_23;
-        if (bp_min4 < fp_min) fp_min = bp_min4;
-
-        ST_double bd_01 = (bd_0 < bd_1) ? bd_0 : bd_1;
-        ST_double bd_23 = (bd_2 < bd_3) ? bd_2 : bd_3;
-        ST_double bd_min4 = (bd_01 < bd_23) ? bd_01 : bd_23;
-        if (bd_min4 < fd_min) fd_min = bd_min4;
+    enum { BLOCK = 2048 };
+    #pragma omp parallel for schedule(static) reduction(min:fp_min,fd_min) if(N >= 32768)
+    for (ST_int c = 0; c <= (N - 1) / BLOCK; c++) {
+        const ST_int b = c * BLOCK, n = N - b < BLOCK ? N - b : BLOCK;
+        ST_double *dx = ipm->fn_dx + b;
+        ST_double *dz = ipm->fn_dz + b, *dw = ipm->fn_dw + b;
+        const ST_double *x = ipm->fn_xp + b, *s = ipm->fn_s + b;
+        const ST_double *z = ipm->fn_z + b, *w = ipm->fn_w + b;
+        const ST_double *q = ipm->fn_q + b, *tmp = ipm->fn_tmp + b;
+        if (corrector) {
+            /* Recover xi = mu * (xinv - sinv) from the reciprocals
+             * already needed by the corrected directions. */
+            corrector_loop3(dx, dz, dw, q, tmp, z, w,
+                            ipm->fn_fx + b, ipm->fn_fs + b, ipm->fn_fw + b,
+                            ipm->fn_sinv + b, x, s, mu, n, &fp_min, &fd_min);
+        } else {
+            compute_directions(dx, dz, dw, q, tmp, z, x, w, s, n, &fp_min, &fd_min);
+        }
     }
-#else
-    /* Sequential version with 4-way unrolling */
-    for (ST_int i = 0; i < N4; i += 4) {
-        ST_double dx_0 = dx[i];
-        ST_double bx_0 = (dx_0 < 0.0) ? -x_p[i] / dx_0 : 1e20;
-        ST_double bs_0 = (dx_0 > 0.0) ? s[i] / dx_0 : 1e20;
-        ST_double bp_0 = (bx_0 < bs_0) ? bx_0 : bs_0;
-        ST_double bz_0 = (dz[i] < 0.0) ? -z[i] / dz[i] : 1e20;
-        ST_double bw_0 = (dw[i] < 0.0) ? -w[i] / dw[i] : 1e20;
-        ST_double bd_0 = (bz_0 < bw_0) ? bz_0 : bw_0;
-
-        ST_double dx_1 = dx[i+1];
-        ST_double bx_1 = (dx_1 < 0.0) ? -x_p[i+1] / dx_1 : 1e20;
-        ST_double bs_1 = (dx_1 > 0.0) ? s[i+1] / dx_1 : 1e20;
-        ST_double bp_1 = (bx_1 < bs_1) ? bx_1 : bs_1;
-        ST_double bz_1 = (dz[i+1] < 0.0) ? -z[i+1] / dz[i+1] : 1e20;
-        ST_double bw_1 = (dw[i+1] < 0.0) ? -w[i+1] / dw[i+1] : 1e20;
-        ST_double bd_1 = (bz_1 < bw_1) ? bz_1 : bw_1;
-
-        ST_double dx_2 = dx[i+2];
-        ST_double bx_2 = (dx_2 < 0.0) ? -x_p[i+2] / dx_2 : 1e20;
-        ST_double bs_2 = (dx_2 > 0.0) ? s[i+2] / dx_2 : 1e20;
-        ST_double bp_2 = (bx_2 < bs_2) ? bx_2 : bs_2;
-        ST_double bz_2 = (dz[i+2] < 0.0) ? -z[i+2] / dz[i+2] : 1e20;
-        ST_double bw_2 = (dw[i+2] < 0.0) ? -w[i+2] / dw[i+2] : 1e20;
-        ST_double bd_2 = (bz_2 < bw_2) ? bz_2 : bw_2;
-
-        ST_double dx_3 = dx[i+3];
-        ST_double bx_3 = (dx_3 < 0.0) ? -x_p[i+3] / dx_3 : 1e20;
-        ST_double bs_3 = (dx_3 > 0.0) ? s[i+3] / dx_3 : 1e20;
-        ST_double bp_3 = (bx_3 < bs_3) ? bx_3 : bs_3;
-        ST_double bz_3 = (dz[i+3] < 0.0) ? -z[i+3] / dz[i+3] : 1e20;
-        ST_double bw_3 = (dw[i+3] < 0.0) ? -w[i+3] / dw[i+3] : 1e20;
-        ST_double bd_3 = (bz_3 < bw_3) ? bz_3 : bw_3;
-
-        ST_double bp_01 = (bp_0 < bp_1) ? bp_0 : bp_1;
-        ST_double bp_23 = (bp_2 < bp_3) ? bp_2 : bp_3;
-        ST_double bp_min4 = (bp_01 < bp_23) ? bp_01 : bp_23;
-        if (bp_min4 < fp_min) fp_min = bp_min4;
-
-        ST_double bd_01 = (bd_0 < bd_1) ? bd_0 : bd_1;
-        ST_double bd_23 = (bd_2 < bd_3) ? bd_2 : bd_3;
-        ST_double bd_min4 = (bd_01 < bd_23) ? bd_01 : bd_23;
-        if (bd_min4 < fd_min) fd_min = bd_min4;
-    }
-#endif
-
-    /* Handle remainder (up to 3 elements) */
-    for (ST_int i = N4; i < N; i++) {
-        ST_double dx_i = dx[i];
-        ST_double bx = (dx_i < 0.0) ? -x_p[i] / dx_i : 1e20;
-        ST_double bs = (dx_i > 0.0) ? s[i] / dx_i : 1e20;
-        ST_double bp = (bx < bs) ? bx : bs;
-        if (bp < fp_min) fp_min = bp;
-
-        ST_double bz = (dz[i] < 0.0) ? -z[i] / dz[i] : 1e20;
-        ST_double bw = (dw[i] < 0.0) ? -w[i] / dw[i] : 1e20;
-        ST_double bd = (bz < bw) ? bz : bw;
-        if (bd < fd_min) fd_min = bd;
-    }
-
-    /* Apply damping and cap at 1 */
-    *fp_out = (damping * fp_min > 1.0) ? 1.0 : damping * fp_min;
-    *fd_out = (damping * fd_min > 1.0) ? 1.0 : damping * fd_min;
+    *fp = (damping * fp_min > 1.0) ? 1.0 : damping * fp_min;
+    *fd = (damping * fd_min > 1.0) ? 1.0 : damping * fd_min;
 }
 
 /* Weighted Householder QR avoids squaring the condition number when the
@@ -851,20 +761,97 @@ cleanup:
  * Crossover helpers: objective, basic solution, purification
  * ============================================================================ */
 
-/* Quantile regression objective sum_i rho_tau(y_i - x_i'beta) */
+/* out = X * dy over the rows [b, b + n), added column by column as dgemv adds them */
+static inline void block_xdy(ST_double *CQREG_RESTRICT out, const ST_double *X, ST_int N,
+                            ST_int K, const ST_double *dy, ST_int b, ST_int n)
+{
+    for (ST_int i = 0; i < n; i++) out[i] = 0.0;
+    for (ST_int j = 0; j < K; j++) {
+        const ST_double a = dy[j];
+        const ST_double *CQREG_RESTRICT Xj = X + (size_t)j * N + b;
+        for (ST_int i = 0; i < n; i++) out[i] += a * Xj[i];
+    }
+}
+
+/* Evaluate the objective in row order. Computing X*beta by column within
+ * a block preserves the addition order for each row and reads X contiguously. */
 static ST_double cqreg_fn_objective(const ST_double *Y, const ST_double *X,
                                     ST_int N, ST_int K, ST_double tau,
                                     const ST_double *beta)
 {
-    ST_double obj = 0.0;
-    for (ST_int i = 0; i < N; i++) {
-        ST_double xb = 0.0;
-        for (ST_int j = 0; j < K; j++)
-            xb += X[(size_t)j * N + i] * beta[j];
-        ST_double ri = Y[i] - xb;
-        obj += (ri >= 0) ? tau * ri : (tau - 1.0) * ri;
+    enum { BLOCK = 512 };
+    ST_double obj = 0.0, xb[BLOCK];
+    for (ST_int b = 0; b < N; ) {
+        const ST_int n = N - b < BLOCK ? N - b : BLOCK;
+        block_xdy(xb, X, N, K, beta, b, n);
+        for (ST_int i = 0; i < n; i++) {
+            const ST_double ri = Y[b + i] - xb[i];
+            obj += (ri >= 0) ? tau * ri : (tau - 1.0) * ri;
+        }
+        b += n;
     }
     return obj;
+}
+
+/* Partial selection sort of the K smallest absolute residuals. Keep the
+ * first minimum in each block so that ties, including rows displaced by a
+ * swap, are resolved exactly as in a scan of the entire remaining suffix. */
+enum { BASIS_BLOCK = 256 };
+
+static ST_int basis_min(const ST_double *ar, ST_int start, ST_int end)
+{
+#if CQREG_USE_NEON
+    /* Find the value first, then its earliest occurrence. Minima ignore
+     * unordered candidates, just as the scalar comparison below does. */
+    if (end - start >= 8) {
+        if (isnan(ar[start])) return start;
+        float64x2_t a = vdupq_n_f64(ar[start]), b = a;
+        ST_int i = start;
+        for (; i <= end - 4; i += 4) {
+            a = vminnmq_f64(a, vld1q_f64(ar + i));
+            b = vminnmq_f64(b, vld1q_f64(ar + i + 2));
+        }
+        ST_double low = vminvq_f64(vminq_f64(a, b));
+        for (; i < end; i++) if (ar[i] < low) low = ar[i];
+        for (i = start; i < end; i++) if (ar[i] == low) return i;
+    }
+#endif
+    ST_int best = start;
+    ST_double value = ar[start];
+    for (ST_int i = start + 1; i < end; i++) {
+        if (ar[i] < value) {
+            best = i;
+            value = ar[i];
+        }
+    }
+    return best;
+}
+
+static void basis_select(ST_double *ar, ST_int *idx, ST_int N, ST_int K, ST_int blocks)
+{
+    ST_int *mins = idx + N;
+    for (ST_int c = 1; c < blocks; c++) {
+        const ST_int b = c * BASIS_BLOCK;
+        mins[c] = basis_min(ar, b, N - b < BASIS_BLOCK ? N : b + BASIS_BLOCK);
+    }
+    for (ST_int k = 0; k < K; k++) {
+        const ST_int first = k / BASIS_BLOCK;
+        const ST_int end = first + 1 == blocks ? N : (first + 1) * BASIS_BLOCK;
+        ST_int best = basis_min(ar, k, end);
+        for (ST_int c = first + 1; c < blocks; c++) {
+            if (ar[mins[c]] < ar[best]) best = mins[c];
+        }
+        if (best == k) continue;
+        ar[best] = ar[k];  /* ar[k] is never read again */
+        const ST_int row = idx[best];
+        idx[best] = idx[k];
+        idx[k] = row;
+        /* The first block is rescanned from k+1 on the next pass. */
+        if (best >= end && k + 1 < K) {
+            const ST_int c = best / BASIS_BLOCK, b = c * BASIS_BLOCK;
+            mins[c] = basis_min(ar, b, N - b < BASIS_BLOCK ? N : b + BASIS_BLOCK);
+        }
+    }
 }
 
 /*
@@ -1160,18 +1147,6 @@ static void fuse_combine(const fuse_plan *fp, ST_int count, ST_double *out)
     }
 }
 
-/* out = X * dy over the rows [b, b + n), added column by column as dgemv adds them */
-static inline void fuse_xdy(ST_double *CQREG_RESTRICT out, const ST_double *X, ST_int N,
-                            ST_int K, const ST_double *dy, ST_int b, ST_int n)
-{
-    for (ST_int i = 0; i < n; i++) out[i] = 0.0;
-    for (ST_int j = 0; j < K; j++) {
-        const ST_double a = dy[j];
-        const ST_double *CQREG_RESTRICT Xj = X + (size_t)j * N + b;
-        for (ST_int i = 0; i < n; i++) out[i] += a * Xj[i];
-    }
-}
-
 /* sum_j += X_j . v over the rows [b, b + n), one row at a time as dgemv does */
 static inline void fuse_xtv(ST_double *sums, const ST_double *X, ST_int N, ST_int K,
                             const ST_double *CQREG_RESTRICT v, ST_int b, ST_int n)
@@ -1182,29 +1157,6 @@ static inline void fuse_xtv(ST_double *sums, const ST_double *X, ST_int N, ST_in
         for (ST_int i = 0; i < n; i++) sum += Xj[i] * v[i];
         sums[j] = sum;
     }
-}
-
-/* Step-length bounds of rows [0, n): the largest step keeping x, s, z, w positive */
-static inline void fuse_bounds(ST_double *fp_min, ST_double *fd_min, ST_int n,
-                               const ST_double *CQREG_RESTRICT x, const ST_double *CQREG_RESTRICT s,
-                               const ST_double *CQREG_RESTRICT z, const ST_double *CQREG_RESTRICT w,
-                               const ST_double *CQREG_RESTRICT dx, const ST_double *CQREG_RESTRICT dz,
-                               const ST_double *CQREG_RESTRICT dw)
-{
-    ST_double fpm = *fp_min, fdm = *fd_min;
-    for (ST_int i = 0; i < n; i++) {
-        const ST_double dx_i = dx[i];
-        const ST_double bx = (dx_i < 0.0) ? -x[i] / dx_i : 1e20;
-        const ST_double bs = (dx_i > 0.0) ? s[i] / dx_i : 1e20;
-        const ST_double bp = (bx < bs) ? bx : bs;
-        const ST_double bz = (dz[i] < 0.0) ? -z[i] / dz[i] : 1e20;
-        const ST_double bw = (dw[i] < 0.0) ? -w[i] / dw[i] : 1e20;
-        const ST_double bd = (bz < bw) ? bz : bw;
-        if (bp < fpm) fpm = bp;
-        if (bd < fdm) fdm = bd;
-    }
-    *fp_min = fpm;
-    *fd_min = fdm;
 }
 
 /*
@@ -1285,7 +1237,7 @@ static void fuse_affine(const fuse_plan *fp, const ST_double *X, const ST_double
         const ST_int hi = (N - lo < fp->chunk) ? N : lo + fp->chunk;
         for (ST_int b = lo; b < hi; b += fp->block) {
             const ST_int n = (hi - b < fp->block) ? hi - b : fp->block;
-            fuse_xdy(xdy, X, N, K, dy, b, n);
+            block_xdy(xdy, X, N, K, dy, b, n);
             for (ST_int i = 0; i < n; i++) {
                 const ST_double r_i = z[b + i] - w[b + i];
                 const ST_double dx_i = q[b + i] * (xdy[i] - r_i);
@@ -1294,7 +1246,7 @@ static void fuse_affine(const fuse_plan *fp, const ST_double *X, const ST_double
                 dz[b + i] = -z[b + i] * (1.0 + dx_i / x[b + i]);
                 dw[b + i] = -w[b + i] * (1.0 + ds_i / s[b + i]);
             }
-            fuse_bounds(&fp_min, &fd_min, n, x + b, s + b, z + b, w + b, dx + b, dz + b, dw + b);
+            step_bounds(&fp_min, &fd_min, n, x + b, s + b, z + b, w + b, dx + b, dz + b, dw + b);
         }
     }
     *fp_out = (IPM_BETA * fp_min > 1.0) ? 1.0 : IPM_BETA * fp_min;
@@ -1388,7 +1340,7 @@ static void fuse_corrector(const fuse_plan *fp, const ST_double *X, const ST_dou
         const ST_int hi = (N - lo < fp->chunk) ? N : lo + fp->chunk;
         for (ST_int b = lo; b < hi; b += fp->block) {
             const ST_int n = (hi - b < fp->block) ? hi - b : fp->block;
-            fuse_xdy(xdy, X, N, K, dy, b, n);
+            block_xdy(xdy, X, N, K, dy, b, n);
             for (ST_int i = 0; i < n; i++) {
                 const ST_double z_i = z[b + i], w_i = w[b + i];
                 const ST_double dxdz = dx[b + i] * dz[b + i];
@@ -1402,7 +1354,7 @@ static void fuse_corrector(const fuse_plan *fp, const ST_double *X, const ST_dou
                 dz[b + i] = (mu - z_i * dx_i) * xinv - z_i - dxdz;
                 dw[b + i] = (mu - w_i * ds_i) * sinv - w_i - dsdw;
             }
-            fuse_bounds(&fp_min, &fd_min, n, x + b, s + b, z + b, w + b, dx + b, dz + b, dw + b);
+            step_bounds(&fp_min, &fd_min, n, x + b, s + b, z + b, w + b, dx + b, dz + b, dw + b);
         }
     }
     *fp_out = (IPM_BETA * fp_min > 1.0) ? 1.0 : IPM_BETA * fp_min;
@@ -1474,14 +1426,12 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
     ST_double *z = ipm->fn_z;         /* Dual slack z (N) */
     ST_double *w = ipm->fn_w;         /* Dual slack w (N) */
     ST_double *dx = ipm->fn_dx;       /* Direction for x (N) */
-    ST_double *ds = ipm->fn_ds;       /* Direction for s (N) */
     ST_double *dy = ipm->fn_dy;       /* Direction for y (K) */
     ST_double *dz = ipm->fn_dz;       /* Direction for z (N) */
     ST_double *dw = ipm->fn_dw;       /* Direction for w (N) */
-    ST_double *fx = ipm->fn_fx;       /* Bound for x (N) */
-    ST_double *fs = ipm->fn_fs;       /* Bound for s (N) */
-    ST_double *fz = ipm->fn_fz;       /* Bound for z (N) */
-    ST_double *fw = ipm->fn_fw;       /* Bound for w (N) */
+    ST_double *fx = ipm->fn_fx;       /* dx * dz for corrector (N) */
+    ST_double *fs = ipm->fn_fs;       /* ds * dw for corrector (N) */
+    ST_double *fw = ipm->fn_fw;       /* 1/x for corrector (N) */
     ST_double *q = ipm->fn_q;         /* Diagonal scaling (N) */
     ST_double *r = ipm->fn_r;         /* Residual (N) */
     ST_double *tmp = ipm->fn_tmp;     /* Temp array (N) */
@@ -1490,8 +1440,8 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
     ST_double *XqX = ipm->XDX;        /* Reuse existing XDX (K*K) */
     ST_double *Xqr = ipm->rhs;        /* Reuse existing rhs (K) */
 
-    /* A caller that already holds a solution (preprocessing) needs only the
-     * crossover and residuals below */
+    /* Preprocessing verified this beta on all rows and left the matching
+     * residuals in r_primal. Go directly to the crossover. */
     if (ipm->config.start_is_solution && ipm->config.start_beta && !ipm->config.skip_crossover) {
         memcpy(beta, ipm->config.start_beta, (size_t)K * sizeof(ST_double));
         iter = 1;
@@ -1500,7 +1450,7 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         ipm->time_init = 0.0;
         ipm->time_iterate = 0.0;
         rt_phase_start = ctools_timer_seconds();
-        goto crossover_from_beta;
+        goto crossover_from_residuals;
     }
 
     /* ========================================================================
@@ -1519,13 +1469,21 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
     /* In Julia: b = X'x, but we don't need to store b explicitly */
 
     /* y_d = -X \ Y (OLS with sign flip - this is the dual variable) */
-    /* Compute X'X */
-    memset(XqX, 0, (size_t)K * K * sizeof(ST_double));
+    const ST_double *start = ipm->config.start_beta;
     /* Each element is a plain sum over the rows in order; the rows of the
      * triangle are independent and take four columns k per pass */
     #pragma omp parallel for schedule(dynamic) private(i) if(K > 1 && (size_t)N * (size_t)K > 200000)
     for (j = 0; j < K; j++) {
         const ST_double *Xj = &X[(size_t)j * N];
+        if (start) {
+            /* A band already has starting coefficients. Only the diagonal
+             * of X'X is needed for the ridge, in the same row order. */
+            ST_double ss = 0.0;
+            for (i = 0; i < N; i++) ss += Xj[i] * Xj[i];
+            XqX[j * K + j] = ss;
+            continue;
+        }
+        y_d[j] = cqreg_dot(Xj, Y, N);
         for (ST_int k0 = j; k0 < K; k0 += 4) {
             const ST_int nk = (K - k0 < 4) ? K - k0 : 4;
             const ST_double *Xk[4];
@@ -1545,12 +1503,6 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         }
     }
 
-    /* Compute X'Y */
-    for (j = 0; j < K; j++) {
-        y_d[j] = cqreg_dot(&X[(size_t)j * N], Y, N);
-    }
-
-    /* Solve (X'X) * tmp = X'Y, then y_d = -tmp */
     /* Diagonal ridge for every factorization: IPM_SMALL, but at most
      * IPM_SMALL times the column's sum of squares, so it cannot dominate a
      * regressor measured on a small scale (a column with sum x^2 near 1e-13
@@ -1572,7 +1524,9 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         XqX[j * K + j] += ridge ? ridge_j : IPM_SMALL;
     }
 
-    if (cqreg_cholesky(XqX, K) != 0) {
+    if (start) {
+        for (j = 0; j < K; j++) y_d[j] = -start[j];
+    } else if (cqreg_cholesky(XqX, K) != 0) {
         /* Cholesky failed - use zero */
         memset(y_d, 0, K * sizeof(ST_double));
     } else {
@@ -1581,11 +1535,6 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         for (j = 0; j < K; j++) {
             y_d[j] = -y_d[j];
         }
-    }
-
-    /* A caller that knows a nearby solution starts from it instead */
-    if (ipm->config.start_beta) {
-        for (j = 0; j < K; j++) y_d[j] = -ipm->config.start_beta[j];
     }
 
     /* Compute r = c - X * y_d = -Y - X * y_d */
@@ -1705,15 +1654,21 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
 #if FN_TIMING
         t_phase = ctools_timer_seconds();
 #endif
-        /* SIMD-optimized scaling: compute diagonal scaling q and residual r */
-        compute_scaling(q, r, z, x_p, w, s, N);
+        /* Form q and the weighted right-hand side in one pass. */
+        enum { SCALE_BLOCK = 4096 };
+        #pragma omp parallel for schedule(static) if(N >= 65536)
+        for (ST_int c = 0; c <= (N - 1) / SCALE_BLOCK; c++) {
+            const ST_int b = c * SCALE_BLOCK, n = N - b < SCALE_BLOCK ? N - b : SCALE_BLOCK;
+            compute_scaling(q + b, Xq + b, z + b, x_p + b, w + b, s + b, n);
+        }
 #if FN_TIMING
         fn_time_scaling += ctools_timer_seconds() - t_phase;
         t_phase = ctools_timer_seconds();
 #endif
 
-        /* QR works directly on the weighted design and does not use X'QX. */
-        if (!use_qr) blas_xtdx(XqX, X, N, K, q);
+        /* QR uses the weighted design directly. Otherwise form both
+         * the normal matrix and its right-hand side from q and q*r. */
+        if (!use_qr) blas_xtdx_rhs(XqX, X, N, K, q, Xq, Xqr);
 #if FN_TIMING
         fn_time_xtdx += ctools_timer_seconds() - t_phase;
         t_phase = ctools_timer_seconds();
@@ -1724,13 +1679,6 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
             for (j = 0; j < K; j++) XqX[j * K + j] += ridge ? ridge[j] : IPM_SMALL;
         }
 
-        /* Compute qr = q .* r for the RHS */
-        for (i = 0; i < N; i++) {
-            Xq[i] = q[i] * r[i];  /* Reuse Xq as temp for q.*r */
-        }
-
-        /* Compute Xqr = X' * (q .* r) using single BLAS dgemv transpose */
-        if (!use_qr) blas_dgemv(1, N, K, 1.0, X, N, Xq, 0.0, Xqr);
 
         /* Solve (X'QX) * dy = Xqr via Cholesky */
         if (use_qr) {
@@ -1748,24 +1696,10 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         /* Compute tmp = X * dy using BLAS for vectorization */
         blas_dgemv(0, N, K, 1.0, X, N, dy, 0.0, tmp);
 
-        /* SIMD-optimized fused direction computation:
-         * dx = q .* (X*dy - r), ds = -dx
-         * dz = -z .* (1 + dx./x_p), dw = -w .* (1 + ds./s)
-         */
-        compute_directions(dx, ds, dz, dw, q, tmp, r, z, x_p, w, s, N);
+        ST_double fp, fd;
+        direction_step(ipm, 0, 0.0, damping, &fp, &fd);
 #if FN_TIMING
         fn_time_direction += ctools_timer_seconds() - t_phase;
-        t_phase = ctools_timer_seconds();
-#endif
-
-        /* ====================================================================
-         * COMPUTE STEP LENGTHS (fused loop for 8x speedup)
-         * ==================================================================== */
-
-        ST_double fp, fd;
-        compute_step_lengths_fused(&fp, &fd, x_p, s, z, w, dx, ds, dz, dw, damping, N);
-#if FN_TIMING
-        fn_time_steplength += ctools_timer_seconds() - t_phase;
         t_phase = ctools_timer_seconds();
 #endif
 
@@ -1791,29 +1725,30 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
             ST_double *xinv = fw;
             /* sinv already points to pre-allocated ipm->fn_sinv */
 
-            corrector_loop1(&g0, &gfpfd, dxdz, dsdw, xinv, sinv,
-                           z, x_p, w, s, dz, dx, dw, ds, fp, fd, N);
-            /* The second-order terms of dz and dw are dx*dz/x and ds*dw/s; the
-             * first attempt leaves out the divisions. */
-            if (use_qr || restart) for (i = 0; i < N; i++) {
-                dxdz[i] *= xinv[i];
-                dsdw[i] *= sinv[i];
-            }
-
+            corrector_loop1(&g0, &gfpfd, dxdz, dsdw, z, x_p, w, s,
+                            dz, dx, dw, fp, fd, N);
             ST_double mu = pow(gfpfd / g0, 3.0) * g0 / (2.0 * N);
 #if FN_TIMING
             fn_corr_loop1 += ctools_timer_seconds() - t_corr;
             t_corr = ctools_timer_seconds();
 #endif
 
-            /* Fused loop: compute xi, r, and qr in one pass */
+            /* Keep the divisions out of the ordered centering sums.
+             * Only the QR retry and restart scale the second-order
+             * products by the reciprocals of the primal slacks. Keep SIMD
+             * enabled even when this loop runs on one thread. */
+            #pragma omp parallel for simd schedule(static) if(parallel: N >= 32768)
             for (i = 0; i < N; i++) {
+                xinv[i] = 1.0 / x_p[i];
+                sinv[i] = 1.0 / s[i];
+                if (use_qr || restart) {
+                    dxdz[i] *= xinv[i];
+                    dsdw[i] *= sinv[i];
+                }
                 ST_double xi_i = mu * (xinv[i] - sinv[i]);
                 ST_double r_i = z[i] - w[i] + dxdz[i] - dsdw[i] - xi_i;
                 Xq[i] = q[i] * r_i;  /* qr for RHS */
-                fz[i] = xi_i;  /* Store xi for later use */
             }
-            ST_double *xi = fz;
 #if FN_TIMING
             fn_corr_loop2 += ctools_timer_seconds() - t_corr;
             t_corr = ctools_timer_seconds();
@@ -1841,18 +1776,9 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
             t_corr = ctools_timer_seconds();
 #endif
 
-            /* SIMD-optimized loop3: recompute corrected directions */
-            corrector_loop3(dx, ds, dz, dw, q, tmp, xi, z, w,
-                           dxdz, dsdw, xinv, sinv, mu, N);
+            direction_step(ipm, 1, mu, damping, &fp, &fd);
 #if FN_TIMING
             fn_corr_loop3 += ctools_timer_seconds() - t_corr;
-            t_corr = ctools_timer_seconds();
-#endif
-
-            /* Recompute step lengths (fused loop) */
-            compute_step_lengths_fused(&fp, &fd, x_p, s, z, w, dx, ds, dz, dw, damping, N);
-#if FN_TIMING
-            fn_corr_step += ctools_timer_seconds() - t_corr;
 #endif
 
             if (iter < 5 || iter % 50 == 0) {
@@ -1861,11 +1787,13 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
                 for (j = 0; j < K; j++) IPM_LOG("%.6f ", dy[j]);
                 IPM_LOG("]\n");
 
+#if IPM_DEBUG
                 /* Debug: find why fd = 0 */
                 ST_double min_fz = 1e20, min_fw = 1e20;
                 ST_int min_fz_idx = -1, min_fw_idx = -1;
                 for (i = 0; i < N; i++) {
-                    if (fz[i] < min_fz) { min_fz = fz[i]; min_fz_idx = i; }
+                    const ST_double xi = mu * (xinv[i] - sinv[i]);
+                    if (xi < min_fz) { min_fz = xi; min_fz_idx = i; }
                     if (fw[i] < min_fw) { min_fw = fw[i]; min_fw_idx = i; }
                 }
                 (void)min_fz_idx; (void)min_fw_idx;  /* Used in IPM_LOG when enabled */
@@ -1873,6 +1801,7 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
                         min_fz, min_fz_idx, z[min_fz_idx], dz[min_fz_idx]);
                 IPM_LOG("min fw=%.6e at i=%d (w=%.6e, dw=%.6e)\n",
                         min_fw, min_fw_idx, w[min_fw_idx], dw[min_fw_idx]);
+#endif
             }
             /* sinv is pre-allocated, no free needed */
         }
@@ -1908,7 +1837,7 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         }
 
         /* SIMD-optimized update: update all primal/dual variables and compute gap */
-        gap = update_variables(x_p, s, z, w, dx, ds, dz, dw, fp, fd, N);
+        gap = update_variables(x_p, s, z, w, dx, dz, dw, fp, fd, N);
 #if FN_TIMING
         fn_time_update += ctools_timer_seconds() - t_phase;
 #endif
@@ -1968,13 +1897,13 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
         return iter > 0 ? iter : 1;
     }
 
-crossover_from_beta:
     /* Compute residuals from IPM solution */
     blas_dgemv(0, N, K, 1.0, X, N, beta, 0.0, ipm->r_primal);
     for (i = 0; i < N; i++) {
         ipm->r_primal[i] = Y[i] - ipm->r_primal[i];
     }
 
+crossover_from_residuals:
     /*
      * Crossover: Convert IPM interior-point solution to exact LP vertex.
      *
@@ -1986,47 +1915,34 @@ crossover_from_beta:
      * objective does not increase; its basis is recorded in ipm->basis.
      */
     {
-        /* Compute IPM objective value: sum_i rho_tau(r_i) */
-        ST_double obj_ipm = 0.0;
-        for (i = 0; i < N; i++) {
-            ST_double ri = ipm->r_primal[i];
-            obj_ipm += (ri >= 0) ? tau * ri : (tau - 1.0) * ri;
-        }
-        /* Accept only if objective is no worse (within small tolerance) */
-        ST_double obj_tol = fabs(obj_ipm) * 1e-8 + 1e-10;
-
         /* Find K observations with smallest |residual| using partial selection */
-        ST_int *idx = (ST_int *)malloc((size_t)N * sizeof(ST_int));
-        ST_double *ar = (ST_double *)malloc((size_t)N * sizeof(ST_double));
+        const ST_int blocks = 1 + (N - 1) / BASIS_BLOCK;
+        ST_int *idx = (ST_int *)malloc(((size_t)N + blocks) * sizeof(ST_int));
+        ST_double *ar = ipm->fn_tmp;  /* free until a possible purification */
         ST_double *Ab = (ST_double *)malloc((size_t)K * (K + 1) * sizeof(ST_double));
         ST_double *beta_cross = (ST_double *)malloc((size_t)K * sizeof(ST_double));
 
         /* Without the crossover the coefficients could be another optimum and
          * e(nonunique) unknown, which must not pass for a result */
-        if (idx == NULL || ar == NULL || Ab == NULL || beta_cross == NULL) {
-            free(idx); free(ar); free(Ab); free(beta_cross);
+        if (idx == NULL || Ab == NULL || beta_cross == NULL) {
+            free(idx); free(Ab); free(beta_cross);
             ipm->no_memory = 1;
             ipm->converged = 0;
             ipm_debug_close();
             return -1;
         }
         {
+            /* Sum the objective in row order as we collect |residual|. */
+            ST_double obj_ipm = 0.0;
             for (i = 0; i < N; i++) {
+                const ST_double ri = ipm->r_primal[i];
+                obj_ipm += (ri >= 0) ? tau * ri : (tau - 1.0) * ri;
                 idx[i] = i;
-                ar[i] = fabs(ipm->r_primal[i]);
+                ar[i] = fabs(ri);
             }
+            const ST_double obj_tol = fabs(obj_ipm) * 1e-8 + 1e-10;
 
-            /* Partial sort: find K smallest */
-            for (ST_int k_sel = 0; k_sel < K; k_sel++) {
-                ST_int mi = k_sel;
-                for (i = k_sel + 1; i < N; i++) {
-                    if (ar[i] < ar[mi]) mi = i;
-                }
-                if (mi != k_sel) {
-                    ST_double td = ar[k_sel]; ar[k_sel] = ar[mi]; ar[mi] = td;
-                    ST_int ti = idx[k_sel]; idx[k_sel] = idx[mi]; idx[mi] = ti;
-                }
-            }
+            basis_select(ar, idx, N, K, blocks);
 
             int accepted = 0;
             if (cqreg_basis_solve(Y, X, N, K, idx, Ab, beta_cross) == 0) {
@@ -2055,14 +1971,20 @@ crossover_from_beta:
             }
 
             if (accepted) {
-                memcpy(beta, beta_cross, K * sizeof(ST_double));
+                /* Purification works on a copy. The residuals are still
+                 * current unless crossover changed a coefficient bit. */
+                if (memcmp(beta, beta_cross, (size_t)K * sizeof(*beta)) != 0) {
+                    memcpy(beta, beta_cross, (size_t)K * sizeof(*beta));
+                    blas_dgemv(0, N, K, 1.0, X, N, beta, 0.0, ipm->r_primal);
+                    for (i = 0; i < N; i++) ipm->r_primal[i] = Y[i] - ipm->r_primal[i];
+                }
                 if (ipm->basis != NULL) {
                     memcpy(ipm->basis, idx, (size_t)K * sizeof(ST_int));
                     ipm->basis_ok = 1;
                 }
             }
         }
-        free(idx); free(ar); free(Ab); free(beta_cross);
+        free(idx); free(Ab); free(beta_cross);
     }
 
     IPM_LOG("Final beta: [");
@@ -2070,17 +1992,12 @@ crossover_from_beta:
     IPM_LOG("]\n");
     ipm_debug_close();
 
-    /* Recompute residuals with final beta */
-    blas_dgemv(0, N, K, 1.0, X, N, beta, 0.0, ipm->r_primal);
+    /* Split the final residuals into positive and negative deviations. */
+    #pragma omp simd
     for (i = 0; i < N; i++) {
-        ipm->r_primal[i] = Y[i] - ipm->r_primal[i];  /* r = Y - X*beta */
-        if (ipm->r_primal[i] >= 0) {
-            ipm->u[i] = ipm->r_primal[i];
-            ipm->v[i] = 0.0;
-        } else {
-            ipm->u[i] = 0.0;
-            ipm->v[i] = -ipm->r_primal[i];
-        }
+        const ST_double ri = ipm->r_primal[i];
+        ipm->u[i] = ri >= 0.0 ? ri : 0.0;
+        ipm->v[i] = ri >= 0.0 ? 0.0 : -ri;
     }
     memcpy(ipm->beta, beta, K * sizeof(ST_double));
     ipm->time_crossover = ctools_timer_seconds() - rt_phase_start;

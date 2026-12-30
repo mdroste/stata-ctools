@@ -13,7 +13,8 @@
     cegen_store.c    storage types and the store phase
 
     Indices: rows are zero-based positions in the loaded sample (load order
-    is observation order); obs_map gives each row's one-based observation.
+    is observation order). obs_map gives each row's one-based observation
+    and may be omitted when the sample is the entire dataset.
     Columns of the loaded data are zero based: sources first, then the
     by-variables.
 
@@ -163,10 +164,11 @@ typedef struct
     cegen_type final_type;
 } cegen_report;
 
-/* The result of the compute phase: one value per loaded row */
+/* The compute result is either constant or has one entry per loaded row. */
 typedef struct
 {
     double *num;  /* numeric result (aligned), or NULL */
+    int scalar;   /* num[0] applies to every selected row */
     char **str;   /* string result: one pointer per row, or NULL */
     char *arena;  /* owned text the pointers refer to, or NULL (then they
                      refer to the loaded sources, which must be kept) */
@@ -206,6 +208,7 @@ typedef struct
 #define CEGEN_GROUPS_RUNS 0x01      /* the caller reads starts and order */
 #define CEGEN_GROUPS_KEY_ORDER 0x02 /* groups must ascend in key order */
 #define CEGEN_GROUPS_RANKS 0x04 /* allow rank and first for unordered string keys */
+#define CEGEN_GROUPS_MOMENTS 0x08 /* use runs if the stable scatter can run in parallel */
 
 /*
     Group the loaded rows by columns first_key .. first_key+nkeys-1 (exact
@@ -253,8 +256,11 @@ stata_retcode cegen_strings_run(const cegen_job *job, stata_data *data, cegen_re
                                 cegen_report *report);
 
 /* ---------------------------------------------------------------------------
-   Shared numeric helpers (cegen_stats.c)
+   Shared numeric helpers (cegen_xtile.c)
    --------------------------------------------------------------------------- */
+
+/* Copy nonmissing values in input order into a separate buffer. */
+size_t cegen_compact_parallel(const double *x, size_t n, double *work, int threads);
 
 /* Resolve ranks without modifying the input; zero requests serial fallback. */
 int cegen_select_parallel(const double *values, size_t n, const size_t *ranks, size_t nr,
@@ -306,12 +312,12 @@ void cegen_result_range(const double *values, size_t n, cegen_range *range);
 /*
     Write a numeric result to variable var (one-based plugin position): every
     observation 1..nobs_total gets its row's value rounded to the type, or
-    fill when it is not in obs_map. obs_map is strictly increasing. Counts
+    fill when it is not in obs_map. obs_map is strictly increasing, or
+    NULL for the full sample in observation order. Counts
     the missing values written into *nmissing.
 */
-stata_retcode cegen_store_numeric(const double *values, size_t n, const perm_idx_t *obs_map,
-                                  int var, size_t nobs_total, cegen_type type, double fill,
-                                  size_t *nmissing);
+stata_retcode cegen_store_numeric(const cegen_result *result, size_t n, const perm_idx_t *obs_map,
+                                  int var, size_t nobs_total, cegen_type type, size_t *nmissing);
 
 /* The same for a string result: "" outside the sample or for a NULL pointer */
 stata_retcode cegen_store_strings(char *const *values, size_t n, const perm_idx_t *obs_map,

@@ -42,7 +42,7 @@ with `stat` one of `mean` (the default), `median`, `p1` to `p99`, `sd`, `semean`
 | `_ccollapse_ngroups` | Groups |
 | `_ccollapse_threads` | Threads used |
 | `_ccollapse_method` | How the groups were found: 1 one group, 2 observations already in order, 3 whole-number keys in a small range, 4 hash table, 5 sort |
-| `_ccollapse_time_load`, `_time_sample`, `_time_group`, `_time_stats`, `_time_store`, `_time_total` | Seconds per step in the plugin. From 50,000 observations most requests read the data, apply weights and `if`, and find the groups in one pass, which counts as `load`; `sample` is then 0 |
+| `_ccollapse_time_load`, `_time_sample`, `_time_group`, `_time_stats`, `_time_store`, `_time_total` | Seconds per step in the plugin. Starting at 16,384 observations, grouped requests can apply sample restrictions and assign groups while reading the data. The plugin counts this work under `load` and reports 0 for `sample`. |
 
 ## Speed and failures
 
@@ -69,6 +69,20 @@ under the caller's version and leaves ctools timing and result scalars untouched
 - **`graphbar()`**, the undocumented option `graph bar` passes to `collapse`, is not available.
 
 ## Performance
+
+When a request uses only `first`, `last`, `firstnm` and `lastnm` without
+`by()`, `if`, weights or `cw`, `ccollapse` can read directly from the ends
+of the selected range. If a search finds only missing values in the first
+512 observations it checks, the command loads the columns for a full search.
+For grouped requests, each search can stop once it has a value for every group.
+
+To time sums, counts, percentages, extrema, standard deviations, standard
+errors and row selections, run `do benchmarks/ccollapse.do build 7 0 operations`
+from the repository root. Use `do benchmarks/ccollapse.do build 7 0 sd` to
+compare standard deviations across ordered and unordered groups, with
+weights, missing values and multiple source columns.
+The [benchmark script](../../benchmarks/ccollapse.do)
+reports whole-command times for 20,000 to 1,000,000 observations.
 
 The [README benchmark profile](../benchmarks/readme_profile/results.md) times four requests on its
 20-variable data, against `collapse`, `gcollapse` and `fcollapse`: means by a

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../ctools_runtime.h"
+#include "../ctools_select.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -236,28 +237,28 @@ static int compare_st_int(const void *a, const void *b)
 /*
  * Percentile by Stata's default definition (_pctile; summarize, detail):
  * with P = n*pct/100, x_(floor(P)+1) if P is not an integer, and the average
- * (x_(P) + x_(P+1))/2 if it is. Selection with O(n) expected work; reorders
- * values (the multiset is unchanged, so repeated calls are allowed).
+ * (x_(P) + x_(P+1))/2 if it is. The residual method has already copied
+ * the nonbasis rows into work. Kernel estimation needs the original order.
  */
-static ST_double cqreg_stata_pctile(ST_double *values, ST_int n, ST_double pct)
+static ST_double cqreg_stata_pctile(const ST_double *values, ST_double *work,
+                                    ST_int n, ST_double pct)
 {
     ST_double P = (ST_double)n * pct / 100.0;
     ST_double fl = floor(P);
 
     if (!(fl >= 0.0)) fl = 0.0;
-    if (fl >= (ST_double)n) return cqreg_select(values, n, n - 1);
-
-    ST_int i = (ST_int)fl;
-    if (P == fl && i >= 1) {
-        /* After selecting x_(i), x_(i+1) is the smallest value to its right */
-        ST_double lo = cqreg_select(values, n, i - 1);
-        ST_double hi = values[i];
-        for (ST_int j = i + 1; j < n; j++) {
-            if (values[j] < hi) hi = values[j];
-        }
-        return (lo + hi) / 2.0;
+    const size_t upper = fl >= n ? (size_t)n - 1 : (size_t)fl;
+    const int average = P == fl && fl >= 1 && fl < n;
+    const size_t ranks[2] = {upper - average, upper};
+    const size_t count = 1 + average;
+    ST_double selected[2];
+    if (values == work) {
+        ctools_multiselect_double(work, 0, n, ranks, count);
+        for (size_t j = 0; j < count; j++) selected[j] = work[ranks[j]];
+    } else {
+        cqreg_select_copy(values, n, 1, work, ranks, count, selected);
     }
-    return cqreg_select(values, n, i);
+    return average ? (selected[0] + selected[1]) / 2.0 : selected[0];
 }
 
 /* ============================================================================
@@ -432,8 +433,9 @@ ST_double cqreg_estimate_sparsity(cqreg_sparsity_state *sp,
         return sp->sparsity;
     }
 
-    ST_double x_lo = cqreg_stata_pctile(sp->sorted_resid, N_adj, 100.0 * q_lo);
-    ST_double x_hi = cqreg_stata_pctile(sp->sorted_resid, N_adj, 100.0 * q_hi);
+    ST_double *work = sp->sorted_resid;
+    ST_double x_lo = cqreg_stata_pctile(work, work, N_adj, 100.0 * q_lo);
+    ST_double x_hi = cqreg_stata_pctile(work, work, N_adj, 100.0 * q_hi);
 
     /* Difference quotient sparsity */
     ST_double dq = 2.0 * h_prob;
@@ -569,9 +571,8 @@ ST_double cqreg_estimate_kernel_sparsity(cqreg_sparsity_state *sp,
     ST_double sd = sqrt(sum / (ST_double)(N - 1));
 
     /* Interquartile range by Stata's percentile definition */
-    memcpy(sp->sorted_resid, residuals, (size_t)N * sizeof(ST_double));
-    ST_double p25 = cqreg_stata_pctile(sp->sorted_resid, N, 25.0);
-    ST_double p75 = cqreg_stata_pctile(sp->sorted_resid, N, 75.0);
+    ST_double p25 = cqreg_stata_pctile(residuals, sp->sorted_resid, N, 25.0);
+    ST_double p75 = cqreg_stata_pctile(residuals, sp->sorted_resid, N, 75.0);
     ST_double sr = (p75 - p25) / 1.34;
 
     ST_double kband = ((sd < sr) ? sd : sr) * sp->kfactor;

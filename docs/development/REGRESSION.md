@@ -102,20 +102,35 @@ IV, which uses them as given. The `_shifted` versions take regressors kept
 centered, with their shifts and a constant, instead of a stored matrix of the
 original values.
 
-Both return 920 when an allocation or the cluster sort fails and 498 for invalid
-settings. Unlike the cross products, they do not switch to another method.
+Both return 920 when an allocation fails and 498 for invalid settings. Unlike the cross products, they do not switch to another method.
 Return matrices to Stata only after success. Zero residual variance gives a
 valid covariance of zeros.
 
-The clustered meat sums each cluster's e'X in row order. It makes one pass over
-the rows per regressor when there are at most a quarter as many clusters as rows
-and the sums fit `CTOOLS_VCE_CLUSTER_SUMS`. Otherwise it works from the rows
-sorted by cluster. Both give the same result.
+The clustered meat sums each cluster's e'X in row order and adds the outer
+products in cluster order, so the result has the same bits by any of three
+routes and at any number of threads:
+
+- Rows grouped by cluster, with the clusters numbered along the rows: blocks of
+  clusters, whose sums the threads form a stretch of rows at a time.
+- Few clusters, or long runs of rows of one cluster: one pass over the rows per
+  regressor, the regressors in parallel, when the sums fit
+  `CTOOLS_VCE_CLUSTER_SUMS`.
+- Otherwise (many clusters, rows in no order): the rows are copied, with their
+  regressors, into buckets of consecutive clusters, and each bucket is summed on
+  its own. The copy is made in passes that hold at most half the memory of the
+  regressors, or 64 MB if that is more.
+
+Each element of the meat is one chain of additions over the clusters, so a
+thread adds a tile of elements side by side rather than splitting a chain.
+`benchmarks/benchmark_vce_clusters.c` times the three routes by the size and the
+row order of the clusters.
 
 `ctools_numeric_to_cluster_ids()` ranks compact integer codes by counting.
-For sparse or fractional keys it can borrow a numeric column and sort row
-indices using the same radix passes as `ctools_order_stable()`. The two paths
-share the numeric sorter's 32,768-row threshold. Invalid labels retain ID
+Values already in ascending order are numbered along the rows. Above 200,000
+rows, sparse or fractional keys are ranked by the parallel route of
+`ctools_intersect_cluster_ids_sorted()`, from their high and low bits. Otherwise
+it can borrow a numeric column and sort row indices using the same radix passes
+as `ctools_order_stable()`. The two paths share the numeric sorter's 32,768-row threshold. Invalid labels retain ID
 −1 on the fallback path. `chdfe, keepids` adds one to the retained ranks.
 
 One builder, `civ_omega_build()` in `civreghdfe_omega.c`, serves `civreghdfe`'s
@@ -156,9 +171,10 @@ sample that loses few rows is not numbered twice:
 
 1. **Load.** `hdfe_load_factors_ordered()` numbers each effect's values in order
    of first appearance and notes the rows alone in their level
-   (`HDFE_FactorOrder`). `civreghdfe`, which first drops incomplete rows, calls
-   `hdfe_remap_levels_ordered()` for each effect instead. For repeated
-   codes, a prefix can establish first appearances and show that
+   (`HDFE_FactorOrder`). `civreghdfe` uses this loader when all loaded rows
+   are valid. If any are incomplete, it compacts and remaps one effect at
+   a time with `hdfe_remap_levels_ordered()`, reusing one temporary column.
+   For repeated codes, a prefix can establish first appearances and show that
    every level seen so far occurs at least twice. A negative ID in the
    prefix table marks a level seen once. The second occurrence clears
    the sign. Workers check every remaining row against the completed
@@ -335,6 +351,16 @@ ranges for four kept effects at these sizes.
 When the IDs are too wide or scratch allocation fails, the ordinary
 parallel scatter moves one field from up to 8,192 input rows per task.
 
+When grouping by ranges, each field has a separate bit budget. The
+first kept effect has 17 bits. With two kept effects the second gets
+12 bits. With three or four, the next two get 10 bits each and the
+fourth gets 12. If all validated counts fit their respective fields,
+the range histogram reads only the eliminated effect. Otherwise it
+checks the IDs before packing. In the three-effect design from
+`benchmarks/hdfe_random.do` at 25 million rows, the 100,000 and 1,000
+level limits fit their respective fields. This saves a second read of
+about 200 MB of integers.
+
 In two-effect dense solves, a sparse row of the cross-tabulation contributes
 once per unordered pair of its cells. The larger column index determines
 both the destination triangle and which cell weight is multiplied by the
@@ -416,8 +442,8 @@ To compare input orders in `benchmarks/benchmark_hdfe_coef.c`, use
 `BENCH_SHUFFLE=1` shuffles whole observations and `BENCH_GROUP_FIRST=1`
 groups them by firm. Set `BENCH_FIRMS` to the observations per firm.
 With `-DHDFE_COEF_TRACE`, the profile separates bin and cell setup
-from the remaining setup work, and recovery of the eliminated effect
-from the pass that writes residuals.
+from the remaining setup work. When recovery and residuals share
+a pass, the recovery time includes both.
 
 With one million shuffled observations, three unweighted columns,
 tolerance `1e-8` and 12 threads on Apple silicon, median system setup
@@ -446,6 +472,25 @@ fit separately, as must the diagonal. This path requires three to five
 effects, at most 64 rows per eliminated level, and at most 4,096 levels
 in the unbinned kept effects combined.
 
+Each wave can use up to 128 chunks. The reduction waits for the last
+chunk, so splitting the work more finely limits the time that other
+workers spend waiting. The row count and the space for private sums
+still limit the total across both waves. In the 25 million row design
+in `benchmarks/hdfe_random.do`, this gives 256 chunks of about 98,000
+rows each. It adds about 6 MB of private sums for the 1,000-level effect
+and 3 MB of gather buffers. The bin allocation stays the same. The
+boundaries are independent of thread count. Changing the number of
+chunks can change rounding in sums over the unbinned effects.
+
+When observations arrive grouped by the eliminated effect, each change
+of level identifies the first row of the new level and any empty levels
+immediately before it. Workers can fill these offsets independently.
+The scan for active levels also records the largest group size. With
+more than 100,000 levels the solver builds the list in parallel. It
+compacts the list in order if any level has fewer than two observations
+or the sum of squared group sizes exceeds the exact integer range of a
+double.
+
 At 25 million rows, six columns of terms occupy about 1.2 GB. Reusing
 the bins halfway through the sweep cuts this to about 600 MB. When the
 grouped read jumps more than 4,096 rows in a majority of sampled steps,
@@ -467,6 +512,8 @@ of additions. For a single projection that needs two groups of chunks,
 the solver halves the block size from 8,192 to 4,096 levels when all
 blocks still fit the buffer. This gives 25 independent reductions for
 100,000 levels, up from 13. Reusable plans retain the default layout.
+With three effects and 4,096-level bins, the initial projection uses
+the same buffering for tiled reads and grouped input.
 
 For three effects on scattered rows with 4,096-level bins, each worker
 saves a 32-bit destination alongside each row's six direction values.
@@ -474,6 +521,9 @@ The low 12 bits hold the small effect's zero-based level and the high
 bits hold the bin. After computing the group mean, the worker reads
 those destinations instead of looking up both level arrays again.
 With at most 64 rows in the group, this takes 256 bytes per worker.
+For a grouped three-effect projection with two groups of chunks,
+the solver recovers the eliminated coefficients for a block of levels
+and immediately subtracts the fit from its contiguous span of rows.
 
 Once a column converges, the solver sets its search direction to zero.
 The sweep checks every entry before omitting a direction. If
@@ -483,15 +533,47 @@ can then read the packed directions from the output buffer and finish
 the entire sweep before the reduction overwrites them. With four or
 more live columns, the second group still needs the original directions.
 
+The same short-group sweep works with up to six columns in a single
+batch, including IV projections and the changing weights in PPML. Each
+group accumulates the weighted sum of its row directions. Multiplying
+by the reciprocal of the group weight gives the mean. The sweep sends
+each centered direction times its row weight to the bin and private sums.
+The split into two waves remains specific to unweighted projections.
+
+On the last step of a column, CG needs the step length but discards the
+updated residual. In either layout the solver can compute `p' S p` by
+summing the weighted squares of the centered row directions. Those
+columns need no bins. If one column is likely
+to continue, the solver bins only its values and takes its usual dot
+product. The same shortcut works when only one active column remains.
+
+The diagonal preconditioner gives a cheap prediction. If the step length
+were one, the decrease would be `r' M^-1 r`. The solver tries the shortcut
+when all active columns except at most one are below half the stopping
+threshold on that prediction. Columns that converged earlier have zero
+directions and take no part in the test.
+It checks each omitted column's actual decrease against half the updated
+threshold before changing the iterate. This margin allows for different
+summation orders. If the check fails, the ordinary sweep runs on the same
+directions. Both paths use the same convergence test and iteration limit.
+
 In the three-effect design in `benchmarks/hdfe_random.do` at 25 million
 rows and 12 threads on Apple silicon, all five regressors converge in
 six iterations. Only the outcome needs the seventh. The gather and
 accumulation take about 49 ms with 512-row windows and 70 ms when
 interleaved with group sums. Including the transpose, initial reduction
 and residuals, the work takes about 109 ms versus 138 ms with a separate
-restore and group-by-group reads. The first six sweeps take about
-139–145 ms in total. Skipping zero directions cuts the last sweep from
-28 ms to about 10 ms.
+restore and group-by-group reads. The first five sweeps took 131 ms
+with 128 chunks per wave and 132 ms with 64 in a paired profile.
+Binning only the outcome cuts the sixth sweep from 24 to 14 ms.
+The seventh takes 4 ms with no bins versus 9 ms with one column of bins.
+This saves about 15 ms of the 155 ms CG solve at tolerance `1e-8`.
+Pass `sorted` as the third argument to
+`benchmarks/hdfe_random.do` to group the same draw by the first effect.
+The optional fourth argument selects the estimator. With one million
+rows, `shuffled civreghdfe` projects six columns and `shuffled cppmlhdfe`
+fits a Poisson model with two regressors. Both use the same draws for
+the three to five effects as the default `creghdfe` benchmark.
 
 For pairwise degrees of freedom with two to ten effects and at least
 100,000 rows, `ctools_hdfe_redundant_intercepts()` probes nonnested
@@ -804,22 +886,71 @@ and uses the original pair sort if needed, preserving the accumulation at
 quantile boundaries. For the unweighted median the response transformation
 has already centered the data at the desired order statistic.
 
-`cqreg_fn.c` solves with one Frisch-Newton interior-point method. The two
-auxiliary quantiles of the sparsity estimate are solved side by side with at most
-100,000 observations or two threads. In larger problems they run one after the
-other, because inside a `parallel sections` region the loops of each solve would
-run on one thread.
+For the response median, median absolute deviation, unweighted sample
+quantile, kernel quartiles and residual cutoffs, `cqreg_select_copy` narrows
+the search from 16,384 values onward. A systematic sample of 1,024 values suggests
+an interval extending 48 sample ranks beyond each requested boundary.
+The solver counts all values below the interval and keeps all values in
+it, including ties. It selects the exact ranks within that interval if
+the counts cover them. Otherwise it selects from the full input. For the
+kernel bandwidth, an integer percentile position still requires the mean
+of the two adjacent order statistics. The residual density method selects
+in place from its copy of the nonbasis residuals.
 
-The `X'DX` functions keep the sequential grouping of operations and give each
-thread rows of the triangle.
+`cqreg_fn.c` uses the Frisch-Newton interior-point method. When both auxiliary
+quantiles for the sparsity estimate need full solves, two threads fit them
+side by side for up to 100,000 observations or with a two-thread limit. Larger
+problems with more threads run the fits in sequence so each can use the full
+team. With one thread all solves run in sequence.
+
+Preprocessing saves the full residual vector from the last successful
+sign check. Crossover can start from those residuals and only recomputes
+them if the accepted coefficients differ bit for bit from the starting
+coefficients. Both auxiliary fits use the final residuals from the
+main fit, in the solver's weighted units, to select their initial bands.
+Rows tied at a cutoff stay in the band. The sums outside it keep observation
+order. A fit starting from supplied coefficients needs only the diagonal of
+`X'X` for regularization. It skips the least-squares solve.
+
+Two threads can fit the bands together when N is at most 1,250,000
+(a nominal band of 100,000 rows) and N times K is at most 6,500,000,
+including the constant. In `benchmarks/cqreg.do` on Apple silicon,
+pairing the fits at 500,000 observations reduced the three-regressor
+median regression from 84 to 74 ms. With twelve regressors at one million
+observations the fits were faster in sequence, 194 versus 205 ms.
 
 On builds without the NEON kernels and Accelerate (Windows and Linux x86-64) an
 iteration runs as six fused passes over the rows (`fuse_*`). The solver is
 limited by memory bandwidth, so each pass covers everything between two
 whole-sample results for one cache-sized block of rows, and recomputes
 short-lived values from arrays it already reads. Rows are split into chunks that
-depend only on N and K, and the chunk sums are added in order. The restart, the
-QR retry and the NEON builds keep one loop per formula.
+depend only on N and K, and the chunk sums are added in order.
+
+NEON builds, the restart and the QR retry compute directions and step bounds
+in blocks of 2,048 observations. NEON checks each pair of directions before
+storing it. Only the two minimum step lengths are combined across blocks.
+The centering and duality-gap sums keep their original order. The divisions
+by the primal slacks run with the independent rows of the corrector
+right-hand side. The solver obtains `ds` by negating `dx` and reconstructs
+`xi` from the two reciprocals already used by the corrector. This saves
+two N-element vectors per solver. From 32,768 observations the corrector
+rows, direction blocks and groups of four columns of the `X'DX` triangle
+can run in parallel. One task alongside the triangle computes the entire
+predictor right-hand side with the same BLAS call as in the serial path.
+Scaling forms the predictor right-hand side in the same pass and runs
+in parallel from 65,536 observations.
+
+Crossover selects the K smallest absolute residuals. It caches the position
+of the first minimum in each block of 256 observations and rescans only the
+blocks affected by a swap. NEON finds the minimum value and then scans
+in row order for its first occurrence. This preserves the basis in a tie.
+
+In `benchmarks/cqreg.do` the three-regressor median regression took
+14 ms at 20,000 observations, 32 ms at 50,000 and 54 ms at 100,000 on
+Apple silicon. At 200,000 observations the two auxiliary fits use
+preprocessing and the command took 43.5 ms. At one million observations
+all three fits use preprocessing and the command took 108 ms. These are
+medians of eight calls after warm-up with other workloads running.
 
 A fit that does not converge is tried again with QR and then restarted from a
 point inside the feasible region with other steps (`cqreg_fn_solve` says why).

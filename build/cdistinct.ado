@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! C-accelerated distinct value counts
 *! original: distinct 1.4.3 (September 3, 2023) by Gary Longton and Nicholas J. Cox
 *! original: see help cdistinct for details
@@ -104,15 +104,19 @@ program define cdistinct, rclass byable(recall)
             exit 198
         }
     }
-    if `"`if'"' != "" & !_by() {
+    local select
+    if `"`if'`in'"' == "" & !_by() {
+        * Keep the numeric marker position on the wire. With skipif the
+        * plugin never reads it, so there is no need to fill the column.
+        tempvar touse
+        mata: (void) st_addvar("byte", st_local("touse"), 1)
+        local select skipif
+    }
+    else if `"`if'"' != "" & !_by() {
         tempvar touse
         _ctools_mark `touse' `macval(if)' `in'
     }
     else marksample touse, novarlist
-    * Keep the marker on the wire for older plugins. For an unrestricted
-    * sample the plugin need not read it again for every variable.
-    local select
-    if `"`if'`in'"' == "" & !_by() local select skipif
     _ctools_load
     capture program ctools_plugin, plugin using("`__ctools_plugin'")
     if _rc != 0 & _rc != 110 exit 601

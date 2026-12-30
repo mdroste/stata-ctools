@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! C-accelerated nearest neighbors and geodetic distances (ctools)
 *! original: geonear 2.0.3 (September 4, 2019) by Robert Picard
 *! original: geodist 1.1.0 (June 18, 2019) by Robert Picard

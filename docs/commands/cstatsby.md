@@ -37,7 +37,8 @@ to `command`; `statsby` does not allow `pweight`s.
 
 `statsby` runs `command` once for every group on the whole dataset, with an
 `if` or `in` range, so its time grows with the number of observations times
-the number of groups. `cstatsby` runs the groups in one of two ways.
+the number of groups. `cstatsby` finds the groups once and chooses how to
+compute the requested results.
 
 **In the plugin.** For these commands, without `basepop()`, every group is
 computed in one parallel pass over the data, without running `command`:
@@ -61,8 +62,23 @@ reproduced (a regressor collinear on the whole sample, a negative weight that
 work frame. With `regress` and `mean` the last group runs there too, so that
 `e()` holds its results as after `statsby`.
 
-**In a work frame.** For any other command (or form) the plugin finds the
-groups and lists their observations once. Each group's observations are then
+**Common calculations after Stata checks the command.** For `ci means` of
+one numeric variable, `cstatsby` uses the plugin's grouped counts, means and
+variances to compute standard errors and Student's t intervals. This covers
+`level()`, analytic and frequency weights. Poisson intervals and exposure
+variables use the work frame. For arithmetic on `summarize` results, such as
+`iqr=(r(p75)-r(p25))`, the plugin computes each input once per group and
+Stata evaluates the expression over the result rows.
+
+For `mean` with analytic weights and unweighted `correlate` with two
+variables, Mata can compute the usual results directly from each group's
+complete observations. Simple robust regressions use Stata's built-in
+regression routine for coefficients, standard errors and selected fit
+statistics. Exceptional groups and the final estimation use the original
+command.
+
+**In a work frame.** For other commands and expressions the plugin lists
+each group's observations once. The observations are then
 copied into a frame, with the variables' labels, formats, characteristics and
 `tsset` settings, and `command` runs there; the expressions are evaluated on
 the data in memory, as in `statsby`. The observations are in the order of the
@@ -131,5 +147,7 @@ work frame, so many very small groups are slower than fewer large ones.
 
 The [README benchmark profile](../benchmarks/readme_profile/results.md) times `regress` by 100
 groups (`statsby`) and by firm (`statsby_many`), `summarize` (`statsby_sum`) and
-`ci means` (`statsby_generic`, in the work frame) on its 20-variable data; see
+`ci means` (`statsby_generic`) on its 20-variable data. See
 [how it is run](../performance/README.md#run-from-stata).
+[Additional timings](../../benchmarks/cstatsby.do) cover weighted results,
+expressions, correlations, robust regressions and different group sizes.

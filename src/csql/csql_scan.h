@@ -8,7 +8,8 @@
  * one thread, and the C API has no way to report it. When only one DuckDB
  * thread reads a scan, the scan therefore decodes batches of chunks ahead
  * on csql's own worker threads (ctx->pool) and hands DuckDB one finished
- * chunk per call; when several do (aggregates, joins' build sides, ORDER BY),
+ * chunk per call. The in-memory scan decodes one half of its buffers while
+ * DuckDB consumes the other. When several readers run (aggregates, joins' build sides, ORDER BY),
  * each call decodes its own chunk. Rows come out in order either way.
  *
  * A scan decodes rows into csql_pre buffers in DuckDB's physical layout:
@@ -92,6 +93,7 @@ char *csql_arena_add(csql_arena *a, const char *p, size_t n);
 void csql_scan_init(duckdb_init_info info);
 void csql_scan_local_init(duckdb_init_info info);
 void csql_scan_function(duckdb_function_info info, duckdb_data_chunk output);
+void csql_scan_drain(csql_ctx *ctx);
 
 /* Physical bytes per value of a mapped type. */
 size_t csql_map_width(csql_map m);

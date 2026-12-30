@@ -76,7 +76,7 @@ typedef struct {
     ST_int verbose;           /* Verbosity level (0=none, 1=summary, 2=detailed) */
     ST_int skip_crossover;    /* Skip crossover + residuals (for auxiliary solves) */
     const ST_double *start_beta; /* Starting coefficients (K), or NULL for least squares */
-    ST_int start_is_solution; /* start_beta solves the problem: only the crossover runs */
+    ST_int start_is_solution; /* start_beta and r_primal hold a verified solution */
     ST_int no_preprocess;     /* nopreprocess(#), # > 0: every fit is solved on all rows */
 } cqreg_ipm_config;
 
@@ -105,14 +105,12 @@ typedef struct {
     ST_double *fn_z;          /* Dual slack z (N) */
     ST_double *fn_w;          /* Dual slack w (N) */
     ST_double *fn_dx;         /* Direction for x (N) */
-    ST_double *fn_ds;         /* Direction for s (N) */
     ST_double *fn_dy;         /* Direction for y (K) */
     ST_double *fn_dz;         /* Direction for z (N) */
     ST_double *fn_dw;         /* Direction for w (N) */
-    ST_double *fn_fx;         /* Bound for x (N) */
-    ST_double *fn_fs;         /* Bound for s (N) */
-    ST_double *fn_fz;         /* Bound for z (N) */
-    ST_double *fn_fw;         /* Bound for w (N) */
+    ST_double *fn_fx;         /* dx * dz for corrector (N) */
+    ST_double *fn_fs;         /* ds * dw for corrector (N) */
+    ST_double *fn_fw;         /* 1/x for corrector (N) */
     ST_double *fn_q;          /* Diagonal scaling (N) */
     ST_double *fn_r;          /* Residual (N) */
     ST_double *fn_tmp;        /* Temp array (N) */
@@ -179,7 +177,7 @@ typedef struct {
 
     /* Data pointers (views into stata_data or separate allocations) */
     /* Column-major layout: X[k*N + i] = obs i of var k */
-    ST_double *y;             /* Dependent variable (N) - points to data->vars[0] */
+    ST_double *y;             /* Centered and scaled response (N) */
     ST_double *X;             /* Regressors (N x K), constant is last column - contiguous copy */
     ST_double *x_shift;       /* Original origins of normalized design columns */
     int *x_exponent;          /* X_original = x_shift + 2^x_exponent X */
@@ -201,7 +199,6 @@ typedef struct {
     ST_double *beta;          /* Coefficient estimates (K) */
     ST_double *V;             /* Variance-covariance matrix (K x K) */
     ST_double *residuals;     /* Residuals y - X*beta (N) */
-    ST_double *fitted;        /* Fitted values X*beta (N) */
     ST_double *obs_density;   /* Per-observation density estimates f_i(0), or kernel
                                  weights K(r_i/kbwidth) for the kernel method (N) */
     ST_double sum_adev;       /* Sum of absolute deviations (objective value) */

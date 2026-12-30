@@ -4,9 +4,11 @@
 #include "ctools_config.h"
 #include "ctools_types.h"
 #include "ctools_alloc.h"
+#include "ctools_key_bitmap.h"
 #include "ctools_order.h"
 #include "ctools_parse.h"
 #include "ctools_runtime.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -132,9 +134,9 @@ static inline int cdistinct_insert(cdistinct_table *t, const stata_data *d, cons
 
 /* Each partition retains just one row per distinct tuple. Merge these into
  * the first partition by exact comparison, without numbering or sorting
- * the groups. High cardinality anywhere falls back to sorting all rows. */
+ * the groups. Higher cardinality asks for a larger shared table. */
 static ST_retcode cdistinct_hash_count(const stata_data *d, const int *keys, int nk, int missing,
-                                       size_t *total, size_t *distinct, int *sort, int team)
+                                       size_t *total, size_t *distinct, int *overflow, int team)
 {
     const size_t n = d->nobs;
     const double missval = SV_missval;
@@ -181,13 +183,64 @@ static ST_retcode cdistinct_hash_count(const stata_data *d, const int *keys, int
                 break;
             }
         }
-    *sort = full;
+    *overflow = full;
     *total = count;
     *distinct = tables[0].count;
     for (int part = 0; part < team; part++)
         free(tables[part].entries);
     free(tables);
     return failed ? 920 : 0;
+}
+
+/* High cardinality: publish one representative per tuple. All rows are
+ * immutable before the team starts, so a relaxed CAS suffices. The low
+ * hash bits select a slot, the high bits reject most collisions without
+ * touching a random row. Equal fingerprints still require an exact match. */
+static int cdistinct_shared_count(const stata_data *d, const int *keys, int nk, int missing,
+                                  size_t *total, size_t *distinct, int team)
+{
+    const size_t n = d->nobs;
+    const size_t limit = CTOOLS_WORKSPACE_BUDGET / sizeof(_Atomic uint64_t);
+    if (n > limit)
+        return 0;
+    size_t capacity = 1;
+    while (capacity < n + n / 2)
+        capacity *= 2;
+    if (capacity > limit)
+        return 0;
+    _Atomic uint64_t *table = ctools_safe_calloc2(capacity, sizeof(*table));
+    if (!table)
+        return 0;
+    const double missval = SV_missval;
+    size_t count = 0, groups = 0;
+    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1) reduction(+:count,groups)
+    for (size_t i = 0; i < n; i++)
+    {
+        uint64_t hash;
+        if (!cdistinct_row_hash(d, i, nk, missing, missval, &hash))
+            continue;
+        count++;
+        const uint64_t entry = (hash & UINT64_C(0xffffffff00000000)) | (i + 1);
+        size_t slot = hash & (capacity - 1);
+        for (;;)
+        {
+            uint64_t old = atomic_load_explicit(&table[slot], memory_order_relaxed);
+            if (!old && atomic_compare_exchange_strong_explicit(
+                            &table[slot], &old, entry, memory_order_relaxed, memory_order_relaxed))
+            {
+                groups++;
+                break;
+            }
+            if ((old >> 32) == (hash >> 32) &&
+                !ctools_compare_rows(d, (uint32_t)old - 1, keys, d, i, keys, nk))
+                break;
+            slot = (slot + 1) & (capacity - 1);
+        }
+    }
+    free(table);
+    *total = count;
+    *distinct = groups;
+    return 1;
 }
 
 /* A nonmissing tuple cannot equal a tuple containing a missing field.
@@ -220,11 +273,8 @@ static ST_retcode cdistinct_fast_count(stata_data *d, const int *keys, int nk, i
                                        size_t *total, size_t *distinct)
 {
     const size_t n = d->nobs;
-    int team = ctools_get_openmp_threads();
-    if (n < 2 * MIN_OBS_PER_THREAD)
-        team = 1;
-    else if ((size_t)team > n / MIN_OBS_PER_THREAD)
-        team = (int)(n / MIN_OBS_PER_THREAD);
+    const size_t useful = n / 8192;
+    const int team = useful < 2 ? 1 : ctools_workspace_threads(ctools_get_openmp_threads(), useful, 0);
 
     /* Reject disorder cheaply before committing to a full ordered scan. */
     size_t probe = n < 64 ? n : 64, i;
@@ -234,10 +284,18 @@ static ST_retcode cdistinct_fast_count(stata_data *d, const int *keys, int nk, i
     if (i >= probe && cdistinct_ordered(d, keys, nk, missing, NULL, total, distinct, team))
         return 0;
 
-    int sort = 0;
-    ST_retcode rc = cdistinct_hash_count(d, keys, nk, missing, total, distinct, &sort, team);
-    if (rc || !sort)
+    stata_retcode bitmap = ctools_key_bitmap(d, nk, team, CTOOLS_BITMAP_COUNT, NULL, distinct);
+    if (bitmap != STATA_ERR_UNSUPPORTED_TYPE)
+    {
+        *total = n;
+        return ctools_stata_rc(bitmap);
+    }
+    int overflow = 0;
+    ST_retcode rc = cdistinct_hash_count(d, keys, nk, missing, total, distinct, &overflow, team);
+    if (rc || !overflow)
         return rc;
+    if (cdistinct_shared_count(d, keys, nk, missing, total, distinct, team))
+        return 0;
     if (n > SIZE_MAX / sizeof(*d->sort_order))
         return 920;
     /* stata_data owns this buffer and releases it with aligned_free. */
@@ -296,7 +354,7 @@ ST_retcode cdistinct_main(const char *args)
     t_parse = ctools_timer_seconds();
     int selection = ctools_parse_bool_option(args, "skipif") ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_MARKER;
     rc = ctools_stata_rc(ctools_data_load(&fd, cols, nk, 1, SF_nobs(),
-                                          selection | CTOOLS_LOAD_NO_SORT_ORDER));
+                                          selection | CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_SMALL_TILES));
     if (rc)
         goto done;
     t_load = ctools_timer_seconds();

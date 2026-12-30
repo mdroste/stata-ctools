@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! ctools: the shared implementation of clogistic and cprobit
 * _ctools_binary <logit|probit> <caller version> <by marker|.> <arguments>
 *

@@ -27,6 +27,7 @@
 
 #include "ctools_alloc.h"
 #include "ctools_config.h"
+#include "ctools_convert.h"
 #include "ctools_order.h"
 #include "cegen_internal.h"
 
@@ -37,12 +38,10 @@
    rank()
    --------------------------------------------------------------------------- */
 
-/* Ranks of one group: positions first .. first+count-1 of order, ascending */
+/* Rank a slice of a group, starting at a tie boundary. */
 static void rank_group(const cegen_job *job, const double *x, const perm_idx_t *order,
-                       size_t first, size_t count, double *out, double miss)
+                       size_t first, size_t pos, size_t stop, double *out, double miss)
 {
-    const size_t stop = first + count;
-    size_t pos = first;
     while (pos < stop)
     {
         const size_t row = order ? order[pos] : pos;
@@ -208,47 +207,58 @@ static size_t mode_group(const cegen_job *job, const mode_view *v, size_t run_fi
    Groups sorted one by one (numeric source)
    --------------------------------------------------------------------------- */
 
-typedef struct
+/* Rank group-local offsets, preserving observation order within ties.
+ * Short runs use insertion sort. Larger runs skip every radix byte shared
+ * by all keys, which also makes integer and float sources inexpensive. */
+static perm_idx_t *order_offsets(const uint64_t *keys, perm_idx_t *rows, size_t count,
+                                 uint64_t varying)
 {
-    double value;
-    perm_idx_t row;
-} order_item;
-
-/* Ascending by value, the missing codes last; ties in observation order */
-static int order_item_cmp(const void *a, const void *b)
-{
-    const order_item *x = (const order_item *)a, *y = (const order_item *)b;
-    if (x->value < y->value)
-        return -1;
-    if (x->value > y->value)
-        return 1;
-    return (x->row > y->row) - (x->row < y->row);
-}
-
-static void order_items_sort(order_item *items, size_t count)
-{
-    if (count > 24)
+    if (count <= 24)
     {
-        qsort(items, count, sizeof(order_item), order_item_cmp);
-        return;
-    }
-    for (size_t i = 1; i < count; i++)
-    {
-        const order_item key = items[i];
-        size_t j = i;
-        while (j > 0 && order_item_cmp(&items[j - 1], &key) > 0)
+        for (size_t i = 1; i < count; i++)
         {
-            items[j] = items[j - 1];
-            j--;
+            size_t j = i;
+            while (j && keys[rows[j - 1]] > keys[i])
+            {
+                rows[j] = rows[j - 1];
+                j--;
+            }
+            rows[j] = (perm_idx_t)i;
         }
-        items[j] = key;
+        return rows;
     }
+
+    perm_idx_t *tmp = rows + count;
+    for (unsigned shift = 0; shift < 64; shift += 8)
+    {
+        if (!((varying >> shift) & 255))
+            continue;
+        uint32_t pos[256] = {0};
+        for (size_t i = 0; i < count; i++)
+            pos[(keys[i] >> shift) & 255]++;
+        uint32_t offset = 0;
+        for (size_t b = 0; b < 256; b++)
+        {
+            uint32_t freq = pos[b];
+            pos[b] = offset;
+            offset += freq;
+        }
+        for (size_t i = 0; i < count; i++)
+        {
+            const perm_idx_t row = rows[i];
+            tmp[pos[(keys[row] >> shift) & 255]++] = row;
+        }
+        perm_idx_t *swap = rows;
+        rows = tmp;
+        tmp = swap;
+    }
+    return rows;
 }
 
 typedef struct
 {
-    order_item *items;
-    perm_idx_t *rows; /* the group's rows in value order */
+    uint64_t *keys;
+    perm_idx_t *rows; /* two buffers of group-local offsets */
     size_t *runs;     /* mode(): starts of the runs of equal values */
     size_t cap;
 } order_scratch;
@@ -260,10 +270,10 @@ static int order_scratch_reserve(order_scratch *s, size_t count, int with_runs)
     size_t cap = s->cap ? s->cap : 256;
     while (cap < count)
         cap *= 2;
-    order_item *items = (order_item *)realloc(s->items, cap * sizeof(order_item));
-    if (items)
-        s->items = items;
-    perm_idx_t *rows = (perm_idx_t *)realloc(s->rows, cap * sizeof(perm_idx_t));
+    uint64_t *keys = realloc(s->keys, cap * sizeof(*keys));
+    if (keys)
+        s->keys = keys;
+    perm_idx_t *rows = realloc(s->rows, 2 * cap * sizeof(*rows));
     if (rows)
         s->rows = rows;
     size_t *runs = s->runs;
@@ -273,7 +283,7 @@ static int order_scratch_reserve(order_scratch *s, size_t count, int with_runs)
         if (runs)
             s->runs = runs;
     }
-    if (!items || !rows || (with_runs && !runs))
+    if (!keys || !rows || (with_runs && !runs))
         return 0;
     s->cap = cap;
     return 1;
@@ -321,35 +331,39 @@ static stata_retcode order_by_groups(const cegen_job *job, const stata_data *dat
                     failed = 1;
                     break;
                 }
+                uint64_t varying = 0;
                 for (size_t j = 0; j < count; j++)
                 {
-                    const perm_idx_t row = order ? order[first + j] : (perm_idx_t)(first + j);
-                    s.items[j].value = x[row];
-                    s.items[j].row = row;
+                    const size_t row = order ? order[first + j] : first + j;
+                    s.keys[j] = ctools_double_to_sortable(x[row]);
+                    s.rows[j] = (perm_idx_t)j;
+                    varying |= s.keys[j] ^ s.keys[0];
                 }
-                order_items_sort(s.items, count);
-                for (size_t j = 0; j < count; j++)
-                    s.rows[j] = s.items[j].row;
-                if (!is_mode)
-                {
-                    rank_group(job, x, s.rows, 0, count, out, miss);
-                    continue;
-                }
+                perm_idx_t *rows = order_offsets(s.keys, s.rows, count, varying);
                 size_t nruns = 0;
                 for (size_t j = 0; j < count; j++)
-                    if (j == 0 || s.items[j].value != s.items[j - 1].value)
+                {
+                    const size_t pos = first + rows[j];
+                    rows[j] = order ? order[pos] : (perm_idx_t)pos;
+                    if (is_mode && (!j || x[rows[j]] != x[rows[j - 1]]))
                         s.runs[nruns++] = j;
+                }
+                if (!is_mode)
+                {
+                    rank_group(job, x, rows, 0, 0, count, out, miss);
+                    continue;
+                }
                 s.runs[nruns] = count;
-                const mode_view view = {src, s.rows, s.runs, miss};
+                const mode_view view = {src, rows, s.runs, miss};
                 const size_t chosen = mode_group(job, &view, 0, nruns, &tally);
-                const double value = chosen != SIZE_MAX ? s.items[s.runs[chosen]].value : miss;
-                for (size_t j = 0; j < count; j++)
-                    out[s.rows[j]] = value;
+                const double value = chosen != SIZE_MAX ? x[rows[s.runs[chosen]]] : miss;
+                for (size_t j = first; j < first + count; j++)
+                    out[order ? order[j] : j] = value;
             }
         }
 #pragma omp critical(cegen_order_tally)
         mode_tally_merge(total, &tally);
-        free(s.items);
+        free(s.keys);
         free(s.rows);
         free(s.runs);
     }
@@ -418,13 +432,40 @@ static stata_retcode order_by_sort(const cegen_job *job, stata_data *data, cegen
     report->ngroups = groups.ngroups;
 
     int threads = cegen_threads_for(n);
-    if ((size_t)threads > groups.ngroups)
+    const int split_rank = groups.ngroups == 1 && job->fn == CEGEN_FN_RANK && threads > 1;
+    if (!split_rank && (size_t)threads > groups.ngroups)
         threads = (int)groups.ngroups;
     const size_t max_chunks = (size_t)threads * 8;
     cuts = (size_t *)malloc((max_chunks + 1) * sizeof(size_t));
     if (!cuts)
     {
         rc = STATA_ERR_MEMORY;
+        goto done;
+    }
+    if (split_rank)
+    {
+        /* Move each boundary past a tie. Binary search bounds the cost
+         * even if the entire column (or its missing tail) is constant. */
+        const double *x = src->data.dbl;
+        cuts[0] = 0;
+        cuts[max_chunks] = n;
+        for (size_t c = 1; c < max_chunks; c++)
+        {
+            size_t lo = n * c / max_chunks, hi = n;
+            const double v = x[order ? order[lo - 1] : lo - 1];
+            while (lo < hi)
+            {
+                const size_t mid = lo + (hi - lo) / 2;
+                if (x[order ? order[mid] : mid] == v)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            cuts[c] = lo;
+        }
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+        for (size_t c = 0; c < max_chunks; c++)
+            rank_group(job, x, order, 0, cuts[c], cuts[c + 1], result->num, miss);
         goto done;
     }
     const size_t nchunks = cegen_groups_chunks(&groups, max_chunks, cuts);
@@ -436,7 +477,7 @@ static stata_retcode order_by_sort(const cegen_job *job, stata_data *data, cegen
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1)
         for (size_t c = 0; c < nchunks; c++)
             for (size_t g = cuts[c]; g < cuts[c + 1]; g++)
-                rank_group(job, x, order, outer[g], outer[g + 1] - outer[g], out, miss);
+                rank_group(job, x, order, outer[g], outer[g], outer[g + 1], out, miss);
         goto done;
     }
 
@@ -459,6 +500,8 @@ static stata_retcode order_by_sort(const cegen_job *job, stata_data *data, cegen
     first_run[groups.ngroups] = nruns;
 
     const mode_view view = {src, order, runs, miss};
+    /* A single mode fills the whole column in observation order. */
+    const perm_idx_t *dest = groups.ngroups == 1 ? NULL : order;
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
         mode_tally tally = {0, 0, 0, 0, 0, 0};
@@ -485,14 +528,14 @@ static stata_retcode order_by_sort(const cegen_job *job, stata_data *data, cegen
                             tally.strlen_max = len;
                     }
                     for (size_t pos = outer[g]; pos < outer[g + 1]; pos++)
-                        result->str[order ? order[pos] : pos] = text;
+                        result->str[dest ? dest[pos] : pos] = text;
                 }
                 else
                 {
                     const double value =
                         chosen != SIZE_MAX ? src->data.dbl[mode_run_row(&view, chosen)] : miss;
                     for (size_t pos = outer[g]; pos < outer[g + 1]; pos++)
-                        result->num[order ? order[pos] : pos] = value;
+                        result->num[dest ? dest[pos] : pos] = value;
                 }
             }
         }

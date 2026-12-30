@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! original: Stata's qreg (qreg.ado 4.4.2, May 8, 2020)
 *! original: see help cqreg for details
 

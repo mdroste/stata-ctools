@@ -32,7 +32,7 @@ void cqreg_ipm_config_init(cqreg_ipm_config *config)
  * ============================================================================ */
 
 /*
- * Frisch-Newton workspace of cqreg_fn_solve: 17 N-sized and 2 K-sized arrays.
+ * Frisch-Newton workspace of cqreg_fn_solve: 15 N-sized and 2 K-sized arrays.
  * Returns 0, or -1 on overflow or allocation failure; the caller releases
  * whatever was allocated with cqreg_ipm_free().
  */
@@ -51,13 +51,11 @@ static int cqreg_ipm_alloc_fn_workspace(cqreg_ipm_state *ipm)
     ipm->fn_z = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_w = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_dx = (ST_double *)ctools_cacheline_alloc(n_size);
-    ipm->fn_ds = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_dy = (ST_double *)ctools_cacheline_alloc(k_size);
     ipm->fn_dz = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_dw = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_fx = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_fs = (ST_double *)ctools_cacheline_alloc(n_size);
-    ipm->fn_fz = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_fw = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_q = (ST_double *)ctools_cacheline_alloc(n_size);
     ipm->fn_r = (ST_double *)ctools_cacheline_alloc(n_size);
@@ -67,8 +65,8 @@ static int cqreg_ipm_alloc_fn_workspace(cqreg_ipm_state *ipm)
     ipm->fn_Xq = (ST_double *)ctools_cacheline_alloc(n_size);
 
     if (!ipm->fn_xp || !ipm->fn_s || !ipm->fn_yd || !ipm->fn_z || !ipm->fn_w ||
-        !ipm->fn_dx || !ipm->fn_ds || !ipm->fn_dy || !ipm->fn_dz || !ipm->fn_dw ||
-        !ipm->fn_fx || !ipm->fn_fs || !ipm->fn_fz || !ipm->fn_fw ||
+        !ipm->fn_dx || !ipm->fn_dy || !ipm->fn_dz || !ipm->fn_dw ||
+        !ipm->fn_fx || !ipm->fn_fs || !ipm->fn_fw ||
         !ipm->fn_q || !ipm->fn_r || !ipm->fn_tmp || !ipm->fn_sinv || !ipm->fn_Xq)
         return -1;
     return 0;
@@ -151,13 +149,11 @@ void cqreg_ipm_free(cqreg_ipm_state *ipm)
     ctools_aligned_free(ipm->fn_z);
     ctools_aligned_free(ipm->fn_w);
     ctools_aligned_free(ipm->fn_dx);
-    ctools_aligned_free(ipm->fn_ds);
     ctools_aligned_free(ipm->fn_dy);
     ctools_aligned_free(ipm->fn_dz);
     ctools_aligned_free(ipm->fn_dw);
     ctools_aligned_free(ipm->fn_fx);
     ctools_aligned_free(ipm->fn_fs);
-    ctools_aligned_free(ipm->fn_fz);
     ctools_aligned_free(ipm->fn_fw);
     ctools_aligned_free(ipm->fn_q);
     ctools_aligned_free(ipm->fn_r);
@@ -248,7 +244,7 @@ cqreg_state *cqreg_state_create(ST_int N, ST_int K)
     /*
      * Data arrays (y, X) are NOT allocated here.
      * They will be set up by ctools_data_load in cqreg_regress.c:
-     * - state->y points to data->vars[0].data.dbl (view, not owned)
+     * - state->y holds the centered, scaled response
      * - state->X is allocated contiguously and populated from data->vars[1..K-1]
      */
     state->data = NULL;
@@ -262,20 +258,16 @@ cqreg_state *cqreg_state_create(ST_int N, ST_int K)
     state->beta = (ST_double *)ctools_cacheline_alloc(K * sizeof(ST_double));
     state->V = (ST_double *)ctools_cacheline_alloc((size_t)K * K * sizeof(ST_double));
     state->residuals = (ST_double *)ctools_cacheline_alloc(N * sizeof(ST_double));
-    state->fitted = (ST_double *)ctools_cacheline_alloc(N * sizeof(ST_double));
     state->obs_density = (ST_double *)ctools_cacheline_alloc(N * sizeof(ST_double));
     state->x_shift = calloc((size_t)K, sizeof(*state->x_shift));
     state->x_exponent = calloc((size_t)K, sizeof(*state->x_exponent));
     if (state->beta == NULL || state->V == NULL || state->residuals == NULL ||
-        state->fitted == NULL || state->obs_density == NULL ||
+        state->obs_density == NULL ||
         state->x_shift == NULL || state->x_exponent == NULL) goto cleanup;
 
-    /* Initialize to zero */
+    /* The observation vectors are filled before use. */
     memset(state->beta, 0, K * sizeof(ST_double));
     memset(state->V, 0, (size_t)K * K * sizeof(ST_double));
-    memset(state->residuals, 0, N * sizeof(ST_double));
-    memset(state->fitted, 0, N * sizeof(ST_double));
-    memset(state->obs_density, 0, N * sizeof(ST_double));
 
     /* Initialize other fields */
     state->weights = NULL;
@@ -335,7 +327,6 @@ void cqreg_state_free(cqreg_state *state)
     ctools_aligned_free(state->beta);
     ctools_aligned_free(state->V);
     ctools_aligned_free(state->residuals);
-    ctools_aligned_free(state->fitted);
     ctools_aligned_free(state->obs_density);
 
     /* Free cluster IDs */

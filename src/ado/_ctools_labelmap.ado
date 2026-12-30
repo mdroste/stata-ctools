@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 * cencode (__ce) and cdecode (__cd) share the same byte-counted label map.
 * Only decode can use extended missing codes and truncate label text.
 * Hand back literal bytes by copying the local, or use the caller's tempfile

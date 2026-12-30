@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! _ctools_strlkey — numeric stand-ins for strL keys the plugin cannot read
 *!
 *! Usage:  _ctools_strlkey varlist, generate(namelist) [missing]

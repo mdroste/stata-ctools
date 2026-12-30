@@ -112,7 +112,7 @@ static ST_retcode store_scalar(const char *name, ST_double val)
  * - Returns data in stata_data structure
  *
  * After loading:
- * - state->y is an owned copy of the dependent variable
+ * - state->y is allocated for the centered, scaled response
  * - state->X is allocated as contiguous N*K array with X columns + constant
  * The caller frees the loaded columns once the cluster ids are copied too.
  * ============================================================================ */
@@ -160,9 +160,6 @@ static ST_int load_data_filtered(cqreg_state *state,
         ctools_error("cqreg", "Failed to allocate X matrix");
         return 920;
     }
-
-    /* Direct copy - data is already filtered, no indirection needed */
-    memcpy(state->y, filtered->data.vars[0].data.dbl, (size_t)N * sizeof(ST_double));
 
     /* Copy X columns in parallel - direct memcpy */
     #pragma omp parallel for if(K_x >= 2)
@@ -221,7 +218,6 @@ static ST_int load_clusters_from_data(cqreg_state *state,
  * Helper: Siddiqui (Fitted) Sparsity Estimation
  * ============================================================================ */
 
-/* qreg's r(498) messages when the density/sparsity step cannot be completed */
 /*
  * Location and power-of-two scale for the response. The shift is the median:
  * with the constant in every model, shifting y moves only the intercept and
@@ -237,25 +233,21 @@ static ST_int load_clusters_from_data(cqreg_state *state,
  * 2^400 and its squares remain finite. The caller has already rejected a
  * constant response.
  */
-static ST_retcode cqreg_response_transform(const ST_double *y, ST_int N,
-                                           ST_double *shift, int *exponent)
+static void cqreg_response_transform(const ST_double *y, ST_int N,
+                                     ST_double *dev, ST_double *work,
+                                     ST_double *shift, int *exponent)
 {
-    *shift = 0.0;
-    *exponent = 0;
-    ST_double *work = (ST_double *)malloc((size_t)N * sizeof(ST_double));
-    if (work == NULL) return 920;
-
-    memcpy(work, y, (size_t)N * sizeof(ST_double));
-    ST_double median = cqreg_select(work, N, (N - 1) / 2);
+    const size_t rank = (N - 1) / 2;
+    ST_double median, spread;
+    cqreg_select_copy(y, N, 1, work, &rank, 1, &median);
     ST_double max_abs = 0.0, mean_dev = 0.0;
     for (ST_int i = 0; i < N; i++) {
-        work[i] = fabs(y[i] - median);
-        mean_dev += work[i];
-        max_abs = fmax(max_abs, work[i]);
+        dev[i] = fabs(y[i] - median);
+        mean_dev += dev[i];
+        max_abs = fmax(max_abs, dev[i]);
     }
     mean_dev /= N;
-    ST_double spread = cqreg_select(work, N, (N - 1) / 2);
-    free(work);
+    cqreg_select_copy(dev, N, 1, work, &rank, 1, &spread);
     if (!(spread > 0.0) || !isfinite(spread)) spread = mean_dev;
     if (!(spread > 0.0) || !isfinite(spread)) spread = max_abs;
 
@@ -265,7 +257,6 @@ static ST_retcode cqreg_response_transform(const ST_double *y, ST_int N,
     *exponent = spread_exponent - 1;
     if (max_exponent - *exponent > 400) *exponent = max_exponent - 400;
     *shift = median;
-    return 0;
 }
 
 static void cqreg_vce_bandwidth_error(void)
@@ -305,12 +296,6 @@ static void cqreg_vce_iterations_error(void)
 #define CQREG_GLOB_SAMPLE 200000
 #define CQREG_GLOB_ROUNDS 5
 
-static int cqreg_glob_cmp(const void *a, const void *b)
-{
-    const ST_double x = *(const ST_double *)a, z = *(const ST_double *)b;
-    return (x > z) - (x < z);
-}
-
 /*
  * One auxiliary quantile fit at tau, solved on a band of rows (Portnoy and
  * Koenker 1997). start is a nearby solution (the main fit). Each round:
@@ -322,41 +307,43 @@ static int cqreg_glob_cmp(const void *a, const void *b)
  * pseudo-observation each, and the reduced problem is solved to an exact
  * basic solution.
  *
- * Returns the solver's code (> 0) with beta filled in, or 0 when the fit
+ * Returns the solver's code (> 0) with beta filled in and the verified
+ * full-sample residuals in work (N doubles), or 0 when the fit
  * should be made on all rows instead (small N, no gain, no verification
  * within CQREG_GLOB_ROUNDS, allocation failure or a solver failure).
  */
 static ST_int cqreg_aux_fit_globbed(const ST_double *y, const ST_double *X,
                                     ST_int N, ST_int K, ST_double tau,
-                                    const ST_double *start,
+                                    const ST_double *start, const ST_double *start_residuals,
                                     const cqreg_ipm_config *aux_config,
-                                    ST_double *beta, ST_int *iterations)
+                                    ST_double *beta, ST_double *work, ST_int *iterations)
 {
     if (N < CQREG_GLOB_MIN_N) return 0;
     ST_int result = 0, solver_rc = 0, have_side = 0, total_iterations = 0;
     ST_double delta = CQREG_GLOB_DELTA;
-    ST_double *r = (ST_double *)malloc((size_t)N * sizeof(ST_double));
     unsigned char *side = (unsigned char *)malloc((size_t)N);
     ST_double *cur = (ST_double *)malloc((size_t)K * sizeof(ST_double));
     const ST_int n_sample = N < CQREG_GLOB_SAMPLE ? N : CQREG_GLOB_SAMPLE;
     ST_double *sample = (ST_double *)malloc((size_t)n_sample * sizeof(ST_double));
     ST_double *Xs = NULL, *ys = NULL;
-    if (!r || !side || !cur || !sample) goto done;
+    if (!side || !cur || !sample) goto done;
     memcpy(cur, start, (size_t)K * sizeof(ST_double));
 
     for (int round = 0; round <= CQREG_GLOB_ROUNDS; round++) {
         ST_int i;
-        blas_dgemv(0, N, K, 1.0, X, N, cur, 0.0, r);
-        #pragma omp parallel for schedule(static)
-        for (i = 0; i < N; i++) r[i] = y[i] - r[i];
-
-        if (have_side) {
+        const ST_double *r = round == 0 ? start_residuals : NULL;
+        if (!r) {
+            blas_dgemv(0, N, K, 1.0, X, N, cur, 0.0, work);
             /* 1 = summed as above the fit, 2 = as below it */
             ST_int wrong = 0;
             #pragma omp parallel for schedule(static) reduction(+ : wrong)
-            for (i = 0; i < N; i++)
-                wrong += (side[i] == 1 && !(r[i] > 0.0)) || (side[i] == 2 && !(r[i] < 0.0));
-            if (wrong == 0) {
+            for (i = 0; i < N; i++) {
+                work[i] = y[i] - work[i];
+                if (have_side)
+                    wrong += (side[i] == 1 && !(work[i] > 0.0)) || (side[i] == 2 && !(work[i] < 0.0));
+            }
+            r = work;
+            if (have_side && wrong == 0) {
                 memcpy(beta, cur, (size_t)K * sizeof(ST_double));
                 if (iterations) *iterations = total_iterations;
                 result = solver_rc;
@@ -368,11 +355,17 @@ static ST_int cqreg_aux_fit_globbed(const ST_double *y, const ST_double *X,
 
         /* Cut values: the tau -/+ delta quantiles of a systematic sample */
         const ST_int stride = N / n_sample;
-        for (i = 0; i < n_sample; i++) sample[i] = r[(size_t)i * stride];
-        qsort(sample, (size_t)n_sample, sizeof(ST_double), cqreg_glob_cmp);
         const ST_double p_lo = tau - delta, p_hi = tau + delta;
-        const ST_double cut_lo = p_lo > 0.0 ? sample[(ST_int)(p_lo * (n_sample - 1))] : -DBL_MAX;
-        const ST_double cut_hi = p_hi < 1.0 ? sample[(ST_int)ceil(p_hi * (n_sample - 1))] : DBL_MAX;
+        /* Only the two boundary ranks are needed. An open end includes
+         * every row on that side, including any ties at the other cut. */
+        size_t ranks[2], nranks = 0;
+        if (p_lo > 0.0) ranks[nranks++] = (size_t)(p_lo * (n_sample - 1));
+        if (p_hi < 1.0) ranks[nranks++] = (size_t)ceil(p_hi * (n_sample - 1));
+        if (!nranks) break;
+        ST_double cuts[2];
+        cqreg_select_copy(r, n_sample, stride, sample, ranks, nranks, cuts);
+        const ST_double cut_lo = p_lo > 0.0 ? cuts[0] : -DBL_MAX;
+        const ST_double cut_hi = p_hi < 1.0 ? cuts[nranks - 1] : DBL_MAX;
 
         ST_int n_band = 0, n_up = 0, n_dn = 0;
         #pragma omp parallel for schedule(static) reduction(+ : n_band, n_up, n_dn)
@@ -401,9 +394,13 @@ static ST_int cqreg_aux_fit_globbed(const ST_double *y, const ST_double *X,
             ST_double sum_up = 0.0, sum_dn = 0.0;
             ST_int pos = 0;
             for (ST_int row = 0; row < N; row++) {
-                if (side[row] == 0) dest[pos++] = source[row];
-                else if (side[row] == 1) sum_up += source[row];
-                else sum_dn += source[row];
+                const ST_double value = source[row];
+                /* The pseudo-observation slot leaves room for a store
+                 * even after the last row in the band. */
+                dest[pos] = value;
+                pos += side[row] == 0;
+                sum_up += side[row] == 1 ? value : 0.0;
+                sum_dn += side[row] == 2 ? value : 0.0;
             }
             if (n_up > 0) dest[pos++] = sum_up;
             if (n_dn > 0) dest[pos++] = sum_dn;
@@ -423,7 +420,7 @@ static ST_int cqreg_aux_fit_globbed(const ST_double *y, const ST_double *X,
     }
 
 done:
-    free(r); free(side); free(cur); free(sample); free(Xs); free(ys);
+    free(side); free(cur); free(sample); free(Xs); free(ys);
     return result;
 }
 
@@ -438,7 +435,8 @@ done:
 static ST_int cqreg_main_fit_preprocessed(const ST_double *y, const ST_double *X,
                                           ST_int N, ST_int K, ST_double tau,
                                           const cqreg_ipm_config *main_config,
-                                          ST_double *beta, ST_int *iterations)
+                                          ST_double *beta, ST_double *residuals,
+                                          ST_int *iterations)
 {
     if (N < CQREG_GLOB_MIN_N) return 0;
     ST_double want = 3.0 * pow((ST_double)K * (ST_double)N, 2.0 / 3.0);
@@ -477,7 +475,8 @@ static ST_int cqreg_main_fit_preprocessed(const ST_double *y, const ST_double *X
 
     config = *main_config;
     config.verbose = 0;
-    result = cqreg_aux_fit_globbed(y, X, N, K, tau, start, &config, beta, &glob_iterations);
+    result = cqreg_aux_fit_globbed(y, X, N, K, tau, start, NULL, &config, beta,
+                                   residuals, &glob_iterations);
     if (result > 0 && iterations) *iterations = sub_iterations + glob_iterations;
 
 done:
@@ -521,19 +520,26 @@ static ST_retcode cqreg_auxiliary_fits(const ST_double *y, const ST_double *X,
      * all rows below. nopreprocess() leaves both to the full solves. */
     if (N >= CQREG_GLOB_MIN_N && main_ipm->beta != NULL && !main_ipm->config.no_preprocess) {
         double t_glob_start = ctools_timer_seconds();
-        ST_double *start = (ST_double *)malloc((size_t)K * sizeof(ST_double));
-        if (start != NULL) {
-            memcpy(start, main_ipm->beta, (size_t)K * sizeof(ST_double));
-            ST_int glob_lo = cqreg_aux_fit_globbed(y, X, N, K, q_lo, start, &aux_config, *beta_lo, NULL);
-            ST_int glob_hi = glob_lo > 0
-                ? cqreg_aux_fit_globbed(y, X, N, K, q_hi, start, &aux_config, *beta_hi, NULL) : 0;
-            free(start);
-            if (glob_lo > 0 && glob_hi > 0) {
-                SF_scal_save("_cqreg_time_sparsity_aux", ctools_timer_seconds() - t_glob_start);
-                *rc_lo = glob_lo;
-                *rc_hi = glob_hi;
-                return 0;
-            }
+        /* Both first bands use the main fit's final y - X beta, in the
+         * solver's weighted units. Later rounds use two distinct scratch
+         * vectors from the completed main solve. */
+        ST_int code[2] = {0, 0};
+        /* Pair nominal bands of up to 100,000 rows. For wide designs,
+         * leave the team available to parallelize each cross-product. */
+        const int pair = N <= 1250000 && (size_t)N * K <= 6500000 && ctools_get_max_threads() > 1;
+        #pragma omp parallel for num_threads(2) schedule(static) if(pair)
+        for (int j = 0; j < 2; j++) {
+            if (!pair && j == 1 && code[0] == 0) continue;
+            code[j] = cqreg_aux_fit_globbed(y, X, N, K, j ? q_hi : q_lo,
+                                            main_ipm->beta, main_ipm->r_primal, &aux_config,
+                                            j ? *beta_hi : *beta_lo,
+                                            j ? main_ipm->fn_tmp : main_ipm->fn_r, NULL);
+        }
+        if (code[0] > 0 && code[1] > 0) {
+            SF_scal_save("_cqreg_time_sparsity_aux", ctools_timer_seconds() - t_glob_start);
+            *rc_lo = code[0];
+            *rc_hi = code[1];
+            return 0;
         }
     }
 
@@ -554,8 +560,9 @@ static ST_retcode cqreg_auxiliary_fits(const ST_double *y, const ST_double *X,
     double t_aux_start = ctools_timer_seconds();
 
 #ifdef _OPENMP
-    if (N <= 100000 || ctools_get_max_threads() <= 2) {
-        #pragma omp parallel sections
+    const int threads = ctools_get_max_threads();
+    if (threads > 1 && (N <= 100000 || threads == 2)) {
+        #pragma omp parallel sections num_threads(2)
         {
             #pragma omp section
             { lo = cqreg_fn_solve(main_ipm, y, X, q_lo, *beta_lo); }
@@ -984,6 +991,8 @@ done:
  * An observed origin avoids summing a large level before subtracting it. */
 static ST_retcode cqreg_normalize_design(cqreg_state *s)
 {
+    int invalid = 0;
+    #pragma omp parallel for schedule(static) reduction(|:invalid) if(s->K > 2 && (size_t)s->N * (s->K - 1) > 200000)
     for (int j = 0; j < s->K - 1; j++) {
         double *x = s->X + (size_t)j * s->N;
         double origin = x[0], spread = 0;
@@ -995,7 +1004,10 @@ static ST_retcode cqreg_normalize_design(cqreg_state *s)
          * a factor level. These columns already have a safe origin. */
         if (indicator) origin = 0;
         for (int i = 0; i < s->N; i++) spread = fmax(spread, fabs(x[i] - origin));
-        if (!isfinite(spread)) return 498;
+        if (!isfinite(spread)) {
+            invalid = 1;
+            continue;
+        }
         int exponent = 0;
         if (spread > 0) frexp(spread, &exponent);
         s->x_shift[j] = origin;
@@ -1003,10 +1015,13 @@ static ST_retcode cqreg_normalize_design(cqreg_state *s)
         for (int i = 0; i < s->N; i++) {
             double delta = x[i] - origin;
             x[i] = scalbn(delta, -exponent);
-            if (delta != 0 && fabs(x[i]) < sqrt(DBL_MIN)) return 498;
+            if (delta != 0 && fabs(x[i]) < sqrt(DBL_MIN)) {
+                invalid = 1;
+                break;
+            }
         }
     }
-    return 0;
+    return invalid ? 498 : 0;
 }
 
 /* Apply b_original = T b + response_shift and V_original = T V T'.
@@ -1288,16 +1303,12 @@ ST_retcode cqreg_full_regression(const char *args)
     /* Record data load time (matches creghdfe - pure data transfer) */
     state->time_load = ctools_timer_seconds() - time_start;
 
-    /* Check for degenerate cases: constant y or constant x columns */
+    const ST_double *raw_y = filtered.data.vars[0].data.dbl;
     /* Constant y: all values of y are the same */
     {
-        ST_double y_min = state->y[0];
-        ST_double y_max = state->y[0];
-        for (ST_int i = 1; i < N; i++) {
-            if (state->y[i] < y_min) y_min = state->y[i];
-            if (state->y[i] > y_max) y_max = state->y[i];
-        }
-        if (y_max == y_min) {
+        ST_int i = 1;
+        while (i < N && raw_y[i] == raw_y[0]) i++;
+        if (i == N) {
             /* qreg fits the constant and then cannot estimate the density:
              * a kernel density posts missing values, r(504); the fitted and
              * residual densities stop with r(498) */
@@ -1323,17 +1334,14 @@ ST_retcode cqreg_full_regression(const char *args)
      * same centered, scaled response units. The scale is the spread of y,
      * not its magnitude: qreg's thresholds are absolute, so dividing by
      * max|y| would make them relative to one outlier or to the level.
-     * Convert every response-dimensional result back after the VCE. */
-    rc = cqreg_response_transform(state->y, N, &response_shift, &response_exponent);
-    if (rc) {
-        ctools_error_alloc("cqreg");
-        cqreg_state_free(state);
-        ctools_filtered_data_free(&filtered);
-        main_debug_close();
-        return rc;
-    }
+     * Convert every response-dimensional result back after the VCE.
+     * Read once from the loader for each pass. The destination can hold
+     * the absolute deviations until the scale has been determined. */
+    cqreg_response_transform(raw_y, N, state->y, state->residuals,
+                             &response_shift, &response_exponent);
+    #pragma omp parallel for schedule(static) if(N >= 65536)
     for (ST_int i = 0; i < N; i++)
-        state->y[i] = scalbn(state->y[i] - response_shift, -response_exponent);
+        state->y[i] = scalbn(raw_y[i] - response_shift, -response_exponent);
 
     /* Weights, copied before the loaded columns are released. The ado
      * passes only positive weights (marksample drops zero weights and
@@ -1586,6 +1594,9 @@ ST_retcode cqreg_full_regression(const char *args)
         for (ST_int i = 0; i < N; i++) max_weight = fmax(max_weight, state->weights[i]);
         frexp(max_weight, &weight_exponent);
         sum_w = 0.0;
+        /* The last column is the constant, so its weighted values are
+         * exactly the scaled weights needed by all the other columns. */
+        ST_double *scaled_w = Xs_owned + (size_t)(K - 1) * N;
         for (ST_int i = 0; i < N; i++) {
             double w = scalbn(state->weights[i], -weight_exponent);
             if (w < sqrt(DBL_MIN)) {
@@ -1593,6 +1604,7 @@ ST_retcode cqreg_full_regression(const char *args)
                 rc = 498;
                 goto cleanup;
             }
+            scaled_w[i] = w;
             Ys_owned[i] = w * state->y[i];
             sum_w += state->weights[i];
         }
@@ -1601,11 +1613,11 @@ ST_retcode cqreg_full_regression(const char *args)
             rc = 498;
             goto cleanup;
         }
-        #pragma omp parallel for if(K >= 2 && (size_t)N * (size_t)K > 200000)
-        for (ST_int k = 0; k < K; k++) {
+        #pragma omp parallel for if(K > 2 && (size_t)N * (K - 1) > 200000)
+        for (ST_int k = 0; k < K - 1; k++) {
             const ST_double *src = &state->X[(size_t)k * N];
             ST_double *dst = &Xs_owned[(size_t)k * N];
-            for (ST_int i = 0; i < N; i++) dst[i] = scalbn(state->weights[i], -weight_exponent) * src[i];
+            for (ST_int i = 0; i < N; i++) dst[i] = scaled_w[i] * src[i];
         }
         Ys = Ys_owned;
         Xs = Xs_owned;
@@ -1644,7 +1656,7 @@ ST_retcode cqreg_full_regression(const char *args)
         ST_double *pre_beta = (ST_double *)malloc((size_t)K * sizeof(ST_double));
         if (pre_beta != NULL && !nopreprocess &&
             cqreg_main_fit_preprocessed(Ys, Xs, N, K, quantile, &ipm_config, pre_beta,
-                                        &pre_iterations) > 0) {
+                                        state->ipm->r_primal, &pre_iterations) > 0) {
             const double pre_seconds = ctools_timer_seconds() - pre_start;
             cqreg_ipm_config saved_main = state->ipm->config;
             state->ipm->config.start_beta = pre_beta;

@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! Private helper for a data-dependent integer promotion.
 program define _creplace_probe
     version 14.1

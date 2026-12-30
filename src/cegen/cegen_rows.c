@@ -21,6 +21,7 @@
 
 #include "ctools_alloc.h"
 #include "ctools_config.h"
+#include "ctools_select.h"
 #include "cegen_internal.h"
 
 /* ---------------------------------------------------------------------------
@@ -95,9 +96,9 @@ static inline double value_set_times(const value_set *set, double x)
    One row
    --------------------------------------------------------------------------- */
 
-/* rowpctile()'s rule on the n sorted values: with t = n*p/100, the mean of
+/* rowpctile()'s rule on the n values: with t = n*p/100, the mean of
  * x[t] and x[t+1] when t is an integer (within 1e-8), else x[ceil(t)] */
-static double row_percentile(double *sorted, size_t n, double p, double miss)
+static double row_percentile(double *values, size_t n, double p, double miss, int sorted)
 {
     if (n == 0)
         return miss;
@@ -107,29 +108,42 @@ static double row_percentile(double *sorted, size_t n, double p, double miss)
         index += 1.0;
     if (index < 1.0 || index > (double)n)
         return miss;
-    const size_t i = (size_t)index; /* one based */
-    if (fabs(threshold - (index - 1.0)) < 1e-8)
-    {
-        if (i < 2)
-            return miss;
-        return (sorted[i - 2] + sorted[i - 1]) / 2.0;
-    }
-    return sorted[i - 1];
+    const size_t i = (size_t)index - 1;
+    const int pair = fabs(threshold - (index - 1.0)) < 1e-8;
+    if (pair && !i)
+        return miss;
+    const double upper = sorted ? values[i] : ctools_quickselect_double(values, n, i);
+    if (!pair)
+        return upper;
+    /* Selection leaves the preceding order statistic somewhere to the left. */
+    double lower = values[i - 1];
+    if (!sorted)
+        for (size_t j = 0; j + 1 < i; j++)
+            if (values[j] > lower)
+                lower = values[j];
+    return (lower + upper) / 2.0;
 }
 
-static inline void insertion_sort(double *a, size_t n)
+/* A fixed number of adjacent compare-exchanges avoids data-dependent
+ * insertion loops on short rows. Missing codes naturally sort last. */
+static inline double short_percentile(const double **x, size_t k, size_t row,
+                                      double p, double miss, size_t width)
 {
-    for (size_t i = 1; i < n; i++)
+    double v[8];
+    size_t n = 0;
+    for (size_t j = 0; j < width; j++)
     {
-        const double key = a[i];
-        size_t j = i;
-        while (j > 0 && a[j - 1] > key)
-        {
-            a[j] = a[j - 1];
-            j--;
-        }
-        a[j] = key;
+        v[j] = j < k ? x[j][row] : miss;
+        n += v[j] < miss;
     }
+    for (size_t pass = 0; pass < width; pass++)
+        for (size_t j = pass % 2; j + 1 < width; j += 2)
+        {
+            const double left = v[j], right = v[j + 1];
+            v[j] = left > right ? right : left;
+            v[j + 1] = left > right ? left : right;
+        }
+    return row_percentile(v, n, p, miss, 1);
 }
 
 typedef struct
@@ -149,6 +163,73 @@ static inline int cell_missing(const row_context *c, size_t col, size_t row)
         return !(c->num[col][row] < c->miss);
     const char *s = c->str[col][row];
     return !s || s[0] == '\0';
+}
+
+/* Work down each column within a block. Adjacent rows can advance together
+ * without changing the order of additions in any one observation. */
+static void row_moments(const row_context *c, size_t n, double *out, int threads)
+{
+    enum { block = 256 };
+    const double miss = c->miss;
+#pragma omp parallel for schedule(dynamic, 4) num_threads(threads) if (threads > 1)
+    for (size_t start = 0; start < n; start += block)
+    {
+        const size_t len = n - start < block ? n - start : block;
+        double sum[block] = {0}, count[block] = {0};
+        for (size_t j = 0; j < c->ncols; j++)
+        {
+            const double *x = c->num[j] + start;
+            for (size_t i = 0; i < len; i++)
+            {
+                sum[i] += x[i] < miss ? x[i] : 0.0;
+                count[i] += x[i] < miss;
+            }
+        }
+        for (size_t i = 0; i < len; i++)
+            sum[i] = count[i] ? sum[i] / count[i] : miss;
+        if (c->job->fn == CEGEN_FN_ROWMEAN)
+        {
+            memcpy(out + start, sum, len * sizeof(double));
+            continue;
+        }
+        double ss[block] = {0};
+        for (size_t j = 0; j < c->ncols; j++)
+        {
+            const double *x = c->num[j] + start;
+            for (size_t i = 0; i < len; i++)
+            {
+                const double d = x[i] < miss ? x[i] - sum[i] : 0.0;
+                ss[i] += d * d;
+            }
+        }
+        for (size_t i = 0; i < len; i++)
+            out[start + i] = count[i] < 2 ? miss : sqrt(ss[i] / (count[i] - 1));
+    }
+}
+
+/* For short lists, count equalities down a column at a time. Each block
+ * of counts stays hot while all variables contribute. The multiplicity
+ * preserves repeated entries in values(), including across variables. */
+static void rows_anycount(const row_context *c, size_t n, double *out, int threads)
+{
+    enum { block = 512 };
+#pragma omp parallel for schedule(dynamic, 8) num_threads(threads) if (threads > 1)
+    for (size_t start = 0; start < n; start += block)
+    {
+        const size_t len = n - start < block ? n - start : block;
+        double *counts = out + start;
+        memset(counts, 0, len * sizeof(*counts));
+        for (size_t j = 0; j < c->ncols; j++)
+        {
+            const double *x = c->num[j] + start;
+            for (size_t t = 0; t < c->values->n; t++)
+            {
+                const double v = c->values->value[t], times = c->values->times[t];
+                for (size_t i = 0; i < len; i++)
+                    counts[i] += x[i] == v ? times : 0.0;
+            }
+        }
+    }
 }
 
 static double row_value(const row_context *c, size_t row, double *buffer)
@@ -192,37 +273,6 @@ static double row_value(const row_context *c, size_t row, double *buffer)
                 g = cegen_type_round(g, CEGEN_T_FLOAT);
         }
         return g < miss ? g : miss;
-    }
-    case CEGEN_FN_ROWMEAN:
-    case CEGEN_FN_ROWSD:
-    {
-        double sum = 0.0;
-        size_t n = 0;
-        for (size_t j = 0; j < k; j++)
-        {
-            if (x[j][row] < miss)
-            {
-                sum += x[j][row];
-                n++;
-            }
-        }
-        if (!n)
-            return miss;
-        const double mean = sum / (double)n;
-        if (c->job->fn == CEGEN_FN_ROWMEAN)
-            return mean;
-        if (n < 2)
-            return miss;
-        double ss = 0.0;
-        for (size_t j = 0; j < k; j++)
-        {
-            if (x[j][row] < miss)
-            {
-                const double d = x[j][row] - mean;
-                ss += d * d;
-            }
-        }
-        return sqrt(ss / (double)(n - 1));
     }
     case CEGEN_FN_ROWMIN:
     {
@@ -270,17 +320,17 @@ static double row_value(const row_context *c, size_t row, double *buffer)
     case CEGEN_FN_ROWMEDIAN:
     case CEGEN_FN_ROWPCTILE:
     {
+        if (k <= 4)
+            return short_percentile(x, k, row, c->job->p, miss, 4);
+        if (k <= 8)
+            return short_percentile(x, k, row, c->job->p, miss, 8);
         size_t n = 0;
         for (size_t j = 0; j < k; j++)
         {
             buffer[n] = x[j][row];
             n += (x[j][row] < miss);
         }
-        if (n > 32)
-            qsort(buffer, n, sizeof(double), value_cmp);
-        else
-            insertion_sort(buffer, n);
-        return row_percentile(buffer, n, c->job->p, miss);
+        return row_percentile(buffer, n, c->job->p, miss, 0);
     }
     case CEGEN_FN_ANYCOUNT:
     {
@@ -520,9 +570,21 @@ stata_retcode cegen_rows_run(const cegen_job *job, stata_data *data, cegen_resul
     context.miss = SV_missval;
     context.stepwise = job->fn == CEGEN_FN_ROWTOTAL && job->type == CEGEN_T_FLOAT;
 
-    const int needs_buffer = job->fn == CEGEN_FN_ROWMEDIAN || job->fn == CEGEN_FN_ROWPCTILE;
+    const int needs_buffer = k > 8 && (job->fn == CEGEN_FN_ROWMEDIAN || job->fn == CEGEN_FN_ROWPCTILE);
     const int threads = rows_threads_for(n, k, job->fn);
     double *out = result->num;
+    if (job->fn == CEGEN_FN_ANYCOUNT && values.n <= 8)
+    {
+        rows_anycount(&context, n, out, threads);
+        report->ngroups = n;
+        goto done;
+    }
+    if (job->fn == CEGEN_FN_ROWMEAN || job->fn == CEGEN_FN_ROWSD)
+    {
+        row_moments(&context, n, out, threads);
+        report->ngroups = n;
+        goto done;
+    }
     int failed = 0;
 #pragma omp parallel num_threads(threads) if (threads > 1)
     {
@@ -532,7 +594,7 @@ stata_retcode cegen_rows_run(const cegen_job *job, stata_data *data, cegen_resul
 #pragma omp atomic write
             failed = 1;
         }
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 1024)
         for (size_t i = 0; i < n; i++)
         {
             if (needs_buffer && !buffer)

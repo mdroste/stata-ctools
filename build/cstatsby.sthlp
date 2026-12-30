@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.1 20261227}{...}
+{* *! version 1.7.2 20261230}{...}
 {viewerjumpto "Syntax" "cstatsby##syntax"}{...}
 {viewerjumpto "Description" "cstatsby##description"}{...}
 {viewerjumpto "Options" "cstatsby##options"}{...}
@@ -62,7 +62,7 @@ versions of {cmd:statsby}.
 {pstd}{cmd:statsby} runs {it:command} once for every group on the whole
 dataset, with an {cmd:if} or {cmd:in} range, so the time it takes grows with
 the number of observations times the number of groups. {cmd:cstatsby} runs
-the groups in one of two ways:
+the groups as follows:
 
 {phang2}o  {bf:In the plugin}, for the commands it computes itself, without
 {opt basepop()}:
@@ -78,7 +78,15 @@ names (at most 60), with {cmd:fweight}s, and {cmd:_b}, {cmd:_se}, {cmd:e(N)} and
 {cmd:e(df_r)}. Every group is computed in one parallel pass over the data,
 without running {it:command}.{p_end}
 
-{phang2}o  {bf:In a work frame}, for any other command: the plugin finds the
+{phang2}o  {bf:After Stata checks the command}, the plugin computes the
+inputs to ordinary {cmd:ci means} intervals for one variable and arithmetic
+on {cmd:summarize} results. Stata evaluates the expressions across groups.
+Mata computes common results of {cmd:mean} with analytic weights and
+unweighted {cmd:correlate} with two variables. Simple robust regressions
+use Stata's built-in regression routine. Exceptional groups and the final
+estimation run the original command.{p_end}
+
+{phang2}o  {bf:In a work frame}, for other commands: the plugin finds the
 groups, and each group's observations are copied into a frame where
 {it:command} runs, so a group costs what its own observations cost.{p_end}
 

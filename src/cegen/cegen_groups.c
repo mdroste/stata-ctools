@@ -38,14 +38,8 @@
 
 int cegen_threads_for(size_t n)
 {
-    int threads = 1;
-#ifdef _OPENMP
-    if (n >= MIN_OBS_PER_THREAD * 2)
-        threads = ctools_get_max_threads();
-#else
-    (void)n;
-#endif
-    return threads < 1 ? 1 : threads;
+    const size_t useful = n / 8192;
+    return useful < 2 ? 1 : ctools_workspace_threads(ctools_get_openmp_threads(), useful, 0);
 }
 
 int cegen_rows_sorted(const stata_data *data, const int *keys, size_t nkeys)
@@ -187,7 +181,7 @@ static int groups_runs_parallel(const cegen_groups *groups, size_t n, size_t ngr
     return 0;
 #else
     int threads = cegen_threads_for(n);
-    if (threads < 2 || n < 200000 || ngroups * (size_t)threads > n / 4)
+    if (threads < 2 || ngroups * (size_t)threads > n / 4)
         return 0;
     size_t *count = (size_t *)ctools_safe_calloc2((size_t)threads * ngroups, sizeof(size_t));
     if (!count)
@@ -318,7 +312,10 @@ stata_retcode cegen_groups_build(stata_data *data, size_t first_key, size_t nkey
         if (numeric)
         {
             rc = groups_number(data, first_key, nkeys, &groups->ids, &groups->ngroups);
-            if (rc == STATA_OK && (flags & CEGEN_GROUPS_RUNS))
+            const size_t team = (size_t)cegen_threads_for(n);
+            const int parallel_moments = (flags & CEGEN_GROUPS_MOMENTS) && team >= 4 &&
+                groups->ngroups >= team && groups->ngroups * team <= n / 4;
+            if (rc == STATA_OK && ((flags & CEGEN_GROUPS_RUNS) || parallel_moments))
                 rc = groups_runs_from_ids(n, groups);
             if (rc != STATA_ERR_UNSUPPORTED_TYPE)
             {

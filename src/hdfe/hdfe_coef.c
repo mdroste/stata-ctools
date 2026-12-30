@@ -2636,7 +2636,7 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
                 hc2_lap_ctx lap_ctx = {X->lap, nS, kb};
                 hdfe_coef_pcg_problem P = {nS,   kb,           hc2_apply,  W, NULL, NULL,
                                            minv, S->tolerance, S->maxiter, 0, 0, 0, NULL, NULL,
-                                           0,    NULL};
+                                           0,    NULL,         NULL};
                 if (M->merged && nS >= HC2_MERGED_DOT_LEVELS)
                     P.apply_dot = hc2_apply_dot;
                 hc2_wide_sweep cells = {X->T, M, kb, X->threads, X->cells, X->after};

@@ -5,13 +5,10 @@
     High-performance range statistics for Stata
 
     Performance optimizations:
-    - Parallel IPS4o sort (via ctools infrastructure)
-    - Binary search for O(log n) window finding
-    - Run-length optimization: same-key observations share results
-    - Single-pass statistics without data copying
-    - SIMD-accelerated window statistics
-    - Small group batching to reduce parallel overhead
-    - OpenMP parallelization across observations/runs
+    - Skip sorting ordered input and walk adjacent windows in key order
+    - Share results across repeated windows with identical exclusions
+    - Keep active order statistics in per-worker scratch
+    - Parallelize across groups or contiguous spans of a large group
 
     Author: ctools project
     License: MIT
@@ -39,11 +36,11 @@
 #include "ctools_runtime.h"
 #include "ctools_order.h"
 #include "ctools_select.h"
+#include "ctools_sort_weighted.h"
 
 #define CRANGESTAT_MODULE "crangestat"
 
 /* Thresholds for optimizations */
-#define CRANGESTAT_RUN_OPT_THRESHOLD 1000    /* Min group size for run optimization */
 #define CRANGESTAT_PARALLEL_THRESHOLD 10000  /* Min work for parallelization */
 #define CRANGESTAT_PARALLEL_GROUPS_MIN 8     /* Min groups for cross-group parallelism */
 #define CRANGESTAT_SMALL_GROUP_THRESHOLD 500 /* Max avg group size for cross-group parallelism */
@@ -52,6 +49,17 @@
 /* min/max use a sparse table only in by-groups whose windows average at
  * least this many rows; narrower windows are scanned */
 #define CRANGESTAT_SPARSE_MIN_WINDOW 64
+
+/* Keep a dispatch near the same row budget as a within-group chunk.
+ * With uneven group sizes the largest group bounds the batch, so a run
+ * of large groups remains available to other workers. At 25 rows per
+ * group this cuts 8,000 dispatches to 400 in benchmarks/crangestat.do
+ * (tiny, 200,000 observations). */
+#define CRS_CHUNK 512
+static inline size_t crs_group_batch(size_t largest)
+{
+    return largest && largest < CRS_CHUNK ? CRS_CHUNK / largest : 1;
+}
 
 /* A centered prefix can hide cancellation even if both endpoints have
  * small totals. Cauchy-Schwarz bounds the absolute sum of its terms from
@@ -176,6 +184,7 @@ typedef struct
 
    Range query: sum[a..b) = prefix[b] - prefix[a]
    With excludeself: subtract self contribution
+   Count-only sources on the unweighted path omit both sum arrays.
    =========================================================================== */
 
 typedef struct
@@ -191,43 +200,23 @@ typedef struct
 
 /* Query sum for range [win_start, win_end) within group starting at g_start */
 
-/* ===========================================================================
-   Sparse Table for O(1) Range Min/Max Queries
-
-   sparse_min[i][j] = min of range [i, i + 2^j)
-   sparse_max[i][j] = max of range [i, i + 2^j)
-
-   Query [l, r]: k = log2(r - l), answer = min(sparse[l][k], sparse[r - 2^k][k])
-   =========================================================================== */
+/* The two edge blocks of [l,r) use a suffix and a prefix. Levels
+ * summarize complete interior blocks, with stride fixed at allocation.
+ * A range contained in one block is scanned directly. */
+typedef struct
+{
+    double min, max;
+} crs_extrema;
 
 typedef struct
 {
-    double **sparse_min; /* sparse_min[i][j] = min of [i, i + 2^j) */
-    double **sparse_max; /* sparse_max[i][j] = max of [i, i + 2^j) */
-    int *log_table;      /* Precomputed log2 values */
-    size_t nobs;
-    int max_log;
+    crs_extrema *prefix, *suffix, *levels;
+    const double *data;
+    size_t stride;
+    double miss;
 } sparse_table;
 
-/* Build sparse table for range min/max queries */
-
-/* Query range min for [l, r) - l and r are group-relative.
- * Levels stop at max_log to bound memory, so a range longer than
- * 2^(max_log+1) is covered by several top-level blocks; shorter ranges use
- * the usual two overlapping blocks. */
-
-/* Query range max for [l, r) - l and r are group-relative (see query_range_min) */
-
-/* Free sparse table */
-
-/* Allocate sparse table buffers without filling data.
- * max_count is the maximum group size; actual groups may be smaller.
- * Returns 0 on success, -1 on allocation failure. */
-
-/* Rebuild sparse table data for a specific group using pre-allocated buffers.
- * st must have been allocated with alloc_sparse_table(st, max_count) where
- * max_count >= count. Pointer stride remains max_count (the allocation capacity).
- * Only count entries per level are meaningful; queries must use indices < count. */
+size_t crangestat_sparse_bytes(size_t count);
 
 /* ===========================================================================
    Statistics computation for a window
@@ -306,10 +295,68 @@ static inline void crangestat_var_window(const double *key, size_t g_start, size
 {
     if (low >= SV_missval) low = -DBL_MAX;
     if (high >= SV_missval) high = DBL_MAX;
-    *win_start = crangestat_lower_bound(key, g_start, g_end, low);
-    *win_end = crangestat_upper_bound(key, g_start, g_end, high);
-    if (*win_end < *win_start) *win_end = *win_start;
+    /* Advance both searches together, so unrelated windows can issue
+     * both key loads at each step. The remaining lengths stay equal. */
+    size_t a = g_start, b = g_start;
+    for (size_t n = g_end - g_start; n > 1; n -= n / 2)
+    {
+        size_t half = n / 2;
+        a += key[a + half - 1] < low ? half : 0;
+        b += key[b + half - 1] <= high ? half : 0;
+    }
+    if (g_start < g_end)
+    {
+        a += key[a] < low;
+        b += key[b] <= high;
+    }
+    *win_start = a;
+    *win_end = b < a ? a : b;
 }
+
+/* The previous insertion point is a hint in [start,end]. Check up to 64
+ * bytes of keys in either direction before searching the rest. This
+ * also handles arbitrary jumps, tied keys and endpoints that retreat. */
+static inline size_t crangestat_bound_near(const double *key, size_t start, size_t end,
+                                          size_t hint, double target, int upper)
+{
+    const size_t step = 64 / sizeof(double);
+    if (hint > start && (upper ? key[hint - 1] > target : key[hint - 1] >= target))
+    {
+        size_t stop = hint - start > step ? hint - step : start;
+        do
+        {
+            --hint;
+            if (hint == start || (upper ? key[hint - 1] <= target : key[hint - 1] < target))
+                return hint;
+        } while (hint > stop);
+        end = hint;
+    }
+    else
+    {
+        size_t stop = end - hint > step ? hint + step : end;
+        while (hint < stop)
+        {
+            if (upper ? key[hint] > target : key[hint] >= target)
+                return hint;
+            ++hint;
+        }
+        start = hint;
+    }
+    return upper ? crangestat_upper_bound(key, start, end, target)
+                 : crangestat_lower_bound(key, start, end, target);
+}
+
+/* Both hints must belong to the current group, including its end. */
+static inline void crangestat_window_near(const double *key, size_t start, size_t end,
+                                          double low, double high, size_t *lo, size_t *hi)
+{
+    *lo = low >= SV_missval || low == -DBL_MAX ? start
+          : crangestat_bound_near(key, start, end, *lo, low, 0);
+    *hi = high >= SV_missval ? end : crangestat_bound_near(key, start, end, *hi, high, 1);
+    if (*hi < *lo)
+        *hi = *lo;
+}
+
 double crangestat_compute_percentile(double *work, size_t n, double pctl);
 /* Whether the windows of the rows [start, end) of a by-group (those with a
  * key, sorted by it) average at least CRANGESTAT_SPARSE_MIN_WINDOW rows,
@@ -332,7 +379,9 @@ int crangestat_alloc_sparse_table(sparse_table *st, size_t max_count);
 void crangestat_rebuild_sparse_table(sparse_table *st, const double *data, size_t start,
                                      size_t count, double miss);
 int crangestat_stat_needs_work_array(stat_type type);
-int crangestat_stat_uses_prefix_sums(stat_type type);
+/* Combine flags across all requests for one source. */
+enum { CRS_COUNTS = 1, CRS_MOMENTS = 2 };
+int crangestat_prefix_kind(stat_type type);
 int crangestat_stat_uses_sparse_table(stat_type type);
 double crangestat_stable_window_variance(const double *data, size_t start, size_t end, size_t self,
                                          int exclude_self);
@@ -346,9 +395,26 @@ void crangestat_simd_sum_minmax(const double *data, size_t start, size_t end, do
                                 double *out_sum2, double *out_min, double *out_max, size_t *out_n);
 double crangestat_compute_window_stat_simple(stat_type type, const double *data, size_t win_start,
                                              size_t win_end, size_t self_idx, int exclude_self);
-double crangestat_compute_window_stat_complex(stat_type type, const double *data, size_t win_start,
-                                              size_t win_end, size_t self_idx, int exclude_self,
-                                              double *work);
+
+typedef ctools_wpair crs_pair;
+
+/* One worker's order statistics. The caller supplies either values[capacity]
+ * or pairs[2 * capacity] (including the merge buffer). Only weighted
+ * queries need the capacity field. Windows use zero-based sorted rows. */
+typedef struct
+{
+    double *values;
+    crs_pair *pairs;
+    size_t capacity;
+    const double *source;
+    size_t lo, hi, row, n;
+    int sorted;
+    double total;
+    int negative;
+} crs_order;
+
+double crangestat_order_stat(stat_type type, const double *x, size_t lo, size_t hi,
+                             size_t row, int exclude_self, crs_order *order);
 
 /* ===========================================================================
    excludeby() classes and weights (crangestat_general.c)
@@ -383,9 +449,8 @@ typedef struct
     int threads;
 } crangestat_general_job;
 
-/* Dense class ids of the rows by the values of columns keys (zero based):
- * rows equal as by() compares them share an id. Uses and restores
- * data->sort_order. Returns 0 or 920. */
+/* Class IDs in [0, nclasses) for zero-based key columns, possibly
+ * with gaps. Rows share an ID exactly when equal under by(). */
 int crangestat_class_ids(stata_data *data, const int *keys, size_t nkeys, uint32_t *cid,
                          size_t *nclasses);
 /* Returns 0, 920 (memory) or 1 (Break) */

@@ -229,6 +229,7 @@ static void stata_bind_free(void *p)
 {
     stata_bind *b = p;
     if (!b) return;
+    csql_scan_drain(b->def.ctx);
     free(b->map);
     free(b->strl);
     free(b->width);
@@ -258,11 +259,14 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
         const int32_t *ob = rows ? rows + pre->r0 : NULL;
         uint64_t *valid = pre->valid[c];
 #define CSQL_OBS(i) (ob ? (ST_int)ob[i] : obs + (ST_int)(i))
+        /* Observation numbers and strings (including "") are never NULL. */
+        if (b->map[j] == CSQL_MAP_BIGINT || b->map[j] == CSQL_MAP_VARCHAR) {
+            memset(valid, 0xFF, (n / 64) * sizeof(uint64_t));
+            if (n % 64) valid[n / 64] = (UINT64_C(1) << (n % 64)) - 1;
+        }
         if (b->map[j] == CSQL_MAP_BIGINT) {
             int64_t *out = pre->data[c];
             for (size_t i = 0; i < n; i++) out[i] = (int64_t)CSQL_OBS(i);
-            memset(valid, 0xFF, (n / 64) * sizeof(uint64_t));
-            for (size_t i = n / 64 * 64; i < n; i++) csql_valid_set(valid, i);
             continue;
         }
         if (b->map[j] == CSQL_MAP_VARCHAR) {
@@ -282,7 +286,21 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
                     pre->copy[c] = 1;
                 }
                 csql_str_set(&out[i], p, (uint32_t)len);
-                csql_valid_set(valid, i);
+            }
+            continue;
+        }
+        if (b->map[j] == CSQL_MAP_DOUBLE) {
+            /* The SPI already returns doubles. Fill the destination directly
+             * and accumulate each validity word without branching on NULL. */
+            double *out = pre->data[c];
+            for (size_t start = 0; start < n; start += 64) {
+                uint64_t bits = 0;
+                size_t end = start + 64 < n ? start + 64 : n;
+                for (size_t i = start; i < end; i++) {
+                    if (SF_vdata(var, CSQL_OBS(i), out + i)) return 459;
+                    bits |= (uint64_t)!csql_is_missing(out[i]) << (i - start);
+                }
+                valid[start / 64] = bits;
             }
             continue;
         }

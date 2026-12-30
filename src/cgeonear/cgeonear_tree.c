@@ -63,23 +63,21 @@ static void select_rank(cgeo_point *a, size_t n, size_t k, int dim)
 
 static void bounding_box(const cgeo_point *a, size_t n, double *b)
 {
-    for (int k = 0; k < 3; k++)
-    {
-        b[k] = a[0].c[k];
-        b[k + 3] = a[0].c[k];
-    }
+    double lo[3], hi[3];
+    memcpy(lo, a[0].c, sizeof(lo));
+    memcpy(hi, a[0].c, sizeof(hi));
     for (size_t i = 1; i < n; i++)
         for (int k = 0; k < 3; k++)
         {
             double v = a[i].c[k];
-            if (v < b[k])
-                b[k] = v;
-            if (v > b[k + 3])
-                b[k + 3] = v;
+            lo[k] = v < lo[k] ? v : lo[k];
+            hi[k] = v > hi[k] ? v : hi[k];
         }
+    memcpy(b, lo, sizeof(lo));
+    memcpy(b + 3, hi, sizeof(hi));
 }
 
-static void build_node(cgeo_tree *t, size_t node, size_t lo, size_t hi, int depth)
+static void build_node(cgeo_tree *t, size_t node, size_t lo, size_t hi, int depth, int tasks)
 {
     double *b = t->box + 6 * node;
     bounding_box(t->pts + lo, hi - lo, b);
@@ -95,17 +93,20 @@ static void build_node(cgeo_tree *t, size_t node, size_t lo, size_t hi, int dept
         }
     size_t mid = lo + (hi - lo) / 2;
     select_rank(t->pts + lo, hi - lo, mid - lo, dim);
-    if (hi - lo > 65536)
+    /* Give the two balanced subtrees equal shares of the remaining tasks.
+     * Only the top levels spawn work, with one subtree per worker at least. */
+    if (tasks > 1)
     {
-#pragma omp task default(shared) firstprivate(node, lo, mid, depth)
-        build_node(t, 2 * node + 1, lo, mid, depth + 1);
-        build_node(t, 2 * node + 2, mid, hi, depth + 1);
+        int half = (tasks + 1) / 2;
+#pragma omp task firstprivate(t, node, lo, mid, depth, half)
+        build_node(t, 2 * node + 1, lo, mid, depth + 1, half);
+        build_node(t, 2 * node + 2, mid, hi, depth + 1, half);
 #pragma omp taskwait
     }
     else
     {
-        build_node(t, 2 * node + 1, lo, mid, depth + 1);
-        build_node(t, 2 * node + 2, mid, hi, depth + 1);
+        build_node(t, 2 * node + 1, lo, mid, depth + 1, 1);
+        build_node(t, 2 * node + 2, mid, hi, depth + 1, 1);
     }
 }
 
@@ -128,12 +129,12 @@ int cgeo_tree_build(cgeo_tree *t, cgeo_point *pts, size_t n, int threads)
     t->n = n;
     t->nnodes = nnodes;
     t->depth = depth;
-    if (threads < 1)
+    if (threads < 1 || n <= 20000)
         threads = 1;
-#pragma omp parallel num_threads(threads) if (n > 65536 && threads > 1)
+#pragma omp parallel num_threads(threads) if (threads > 1)
     {
 #pragma omp single
-        build_node(t, 0, 0, n, 0);
+        build_node(t, 0, 0, n, 0, threads);
     }
     return 0;
 }

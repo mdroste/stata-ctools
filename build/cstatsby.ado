@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! C-accelerated statsby: collect a command's results for each group (ctools)
 *! original: Stata's statsby (statsby.ado 3.7.2, April 9, 2024)
 *! original: see help cstatsby for details
@@ -16,11 +16,11 @@
 *             nearly collinear regressor, a perfect fit) run in Stata as in
 *             the generic route, and so does the last group of regress, which
 *             leaves e() as statsby leaves it.
-*   generic   any other command: the plugin finds the groups and lists their
-*             observations once; each group's observations are copied into a
-*             work frame where the command runs, so a group costs what its
-*             own observations cost, where statsby runs the command on the
-*             whole dataset with an if or in range for every group.
+*   generic   Stata validates the command and names the results. Plain ci
+*             means with direct results needs just one row for this step.
+*             The plugin computes grouped summaries for ci means and simple
+*             arithmetic on summarize results. Otherwise it lists each
+*             group's observations once for Mata or a Stata work frame.
 *
 * statsby itself runs with compat(statsby), before Stata 16 (no frames), for
 * trace, noisily, subsets outside the fast route, no by() variables, a strL
@@ -274,7 +274,10 @@ program define _cstatsby_impl, rclass
 
     _cstatsby_fastcmd `"`cmdname'"' `"`cmdargs'"' `"`cmdopts'"' `"`rest'"' ///
         `"`wtype'"' `"`wexp'"' `"`level'"' `"`by'"'
-    if "`basepop'" != "" local fkind none
+    if "`basepop'" != "" {
+        local fkind none
+        local fci
+    }
     if !`redirect' & "`subsets'" != "" & "`fkind'" == "none" local redirect 1
     if `redirect' {
         c_local __cstatsby_redirect 1
@@ -335,29 +338,37 @@ program define _cstatsby_impl, rclass
     * ---------------------------------------------------------------------
     * The fast route: the plugin computes every group
     * ---------------------------------------------------------------------
-    local fast 0
+    local fast = "`fkind'" != "none"
     local fakepost 0
     tempname b
-    if "`fkind'" != "none" {
-        local fast 1
-        local deflist 0
-        if `"`exp_list'"' == "" {
-            local deflist 1
-            if inlist("`fkind'", "regress", "mean") local fexp _b
-            else if "`fkind'" == "count" local fexp N=(r(N))
-            else if strpos("`fopts'", "meanonly") {
-                local fexp N=(r(N)) sum_w=(r(sum_w)) sum=(r(sum)) mean=(r(mean)) min=(r(min)) max=(r(max))
-            }
-            else if strpos("`fopts'", "detail") {
-                local fexp N=(r(N)) sum_w=(r(sum_w)) mean=(r(mean)) Var=(r(Var)) sd=(r(sd))
-                local fexp `fexp' skewness=(r(skewness)) kurtosis=(r(kurtosis)) sum=(r(sum)) min=(r(min))
-                local fexp `fexp' max=(r(max)) p1=(r(p1)) p5=(r(p5)) p10=(r(p10)) p25=(r(p25))
-                local fexp `fexp' p50=(r(p50)) p75=(r(p75)) p90=(r(p90)) p95=(r(p95)) p99=(r(p99))
-            }
-            else {
-                local fexp N=(r(N)) sum_w=(r(sum_w)) mean=(r(mean)) Var=(r(Var)) sd=(r(sd)) min=(r(min)) max=(r(max)) sum=(r(sum))
-            }
-            _prefix_explist `fexp', stub(_stat_)
+    * Scalars in the order Stata returns them. Use the same list for
+    * default columns, named requests and arithmetic on r() results.
+    local have
+    if "`fkind'" == "count" local have N
+    if "`fkind'" == "summarize" {
+        if strpos("`fopts'", "meanonly") local have N sum_w sum mean min max
+        else if strpos("`fopts'", "detail") {
+            local have N sum_w mean Var sd skewness kurtosis sum min max p1 p5 p10 p25 p50 p75 p90 p95 p99
+        }
+        else local have N sum_w mean Var sd min max sum
+    }
+    local deflist = `"`exp_list'"' == ""
+    local fixed = `deflist' & "`have'" != ""
+    if `fixed' {
+        * These names need no prefix parsing or equation expansion.
+        local f_names `have'
+        local f_k_eexp 0
+        local K 0
+        foreach nm of local have {
+            local ++K
+            local fx`K' r(`nm')
+            local f_express `f_express' (r(`nm'))
+            local cstatsby_items `cstatsby_items' r:`nm'
+        }
+    }
+    else if `fast' {
+        if `deflist' {
+            _prefix_explist _b, stub(_stat_)
             local f_eqlist   `"`s(eqlist)'"'
             local f_idlist   `"`s(idlist)'"'
             local f_explist  `"`s(explist)'"'
@@ -384,7 +395,7 @@ program define _cstatsby_impl, rclass
         local fakepost 1
         c_local __cstatsby_fake 1
     }
-    if `fast' {
+    if `fast' & !`fixed' {
         _prefix_expand `b' `f_explist', stub(_stat_) eexp(`f_eexplist') ///
             colna(`f_idlist') coleq(`f_eqlist')
         local K = `s(k_exp)' + `s(k_eexp)'
@@ -399,7 +410,7 @@ program define _cstatsby_impl, rclass
         local regs `fregs'
         local nocons = strpos("`fopts'", "nocons") > 0
         forval i = 1/`K' {
-            _cstatsby_item `fkind' `"`fx`i''"' `"`regs'"' `nocons' `"`fopts'"'
+            _cstatsby_item `fkind' `"`fx`i''"' `"`regs'"' `nocons' "`have'"
             if "`item'" == "" {
                 local fast 0
                 continue, break
@@ -425,10 +436,10 @@ program define _cstatsby_impl, rclass
         if inlist("`fkind'", "regress", "mean") local popts `popts' lastrow
         if `timing' local popts `popts' verbose
         _ctools_strw `by' `fvars' `wv' `marker'
-        quietly _ctools_clock __t2
+        if `timing' quietly _ctools_clock __t2
         plugin call ctools_plugin `by' `fvars' `wv' `marker', ///
             "cstatsby `threadopt' plan nby=`nby' nvar=`nvar' kind=`fkind' wtype=`wvopt' nitems=`K' ilen=`ilen' `popts'"
-        quietly _ctools_clock __t3
+        if `timing' quietly _ctools_clock __t3
         if "$CTOOLS_cstatsby_fault" == "plan" error 1
         if scalar(__cstatsby_ok) != 1 local fast 0
         if `deflist' & "`fkind'" == "summarize" & scalar(__cstatsby_nfull) == 0 local fast 0
@@ -453,12 +464,6 @@ program define _cstatsby_impl, rclass
     if `fast' {
         local route fast
         c_local __cstatsby_route fast
-        if `deflist' {
-            local eqlist   `"`f_eqlist'"'
-            local idlist   `"`f_idlist'"'
-            local explist  `"`f_explist'"'
-            local eexplist `"`f_eexplist'"'
-        }
         local k_eexp `f_k_eexp'
         local names `"`f_names'"'
         local express `"`f_express'"'
@@ -501,7 +506,25 @@ program define _cstatsby_impl, rclass
         local ifable ifable
         if `"`cmdin'"' == "" {
             local commandin `"`command1' `baseif' in 1/l`comma'`command2'"'
-            capture `noisily' `commandin'
+            * Plain ci means always returns the same six scalars, even
+            * with no usable observations. For names and direct r() items
+            * validate on one row. No estimate from this call is posted.
+            local checked 0
+            if "`fci'" != "" & `"`cmdif'`wgt'`total'"' == "" & _N {
+                _cstatsby_known summarize `"`explist'"' `"`eexplist'"' "" 0
+                if `known' {
+                    tempname probe
+                    frame put `fvars' in 1/1, into(`probe')
+                    c_local __cstatsby_frames `probe'
+                    capture frame `probe': `commandin'
+                    local rc = _rc
+                    frame drop `probe'
+                    c_local __cstatsby_frames
+                    if `rc' == 1 error 1
+                    local checked = !`rc'
+                }
+            }
+            if !`checked' capture `noisily' `commandin'
             if c(rc) {
                 if `:length local est_hold' {
                     quietly estimates restore `est_hold'
@@ -642,7 +665,7 @@ program define _cstatsby_impl, rclass
         local dotevery = real(substr(`"`dots'"', 6, strlen(`"`dots'"') - 6))
     }
     local showdots = "`star'" == "_dots"
-    quietly _ctools_clock __t4
+    if `timing' quietly _ctools_clock __t4
 
     * ---------------------------------------------------------------------
     * The total row: the command on the whole dataset. statsby posts it
@@ -697,18 +720,80 @@ program define _cstatsby_impl, rclass
     * ---------------------------------------------------------------------
     * The groups
     * ---------------------------------------------------------------------
+    local batch 0
     if "`route'" == "generic" {
         local popts
         if "`missing'" != "" local popts missing
         if "`total'" != "" local popts `popts' total
         if "`marker'" != "" local popts `popts' marker
         if `timing' local popts `popts' verbose
-        _ctools_strw `by' `marker'
+        * The first call has established the syntax and result list. For
+        * expressions of summary statistics, collect their inputs as doubles
+        * and evaluate each expression once over the result rows. ci means
+        * also runs on the last group to leave its legacy S_# globals.
+        if "`fci'" != "" | "`fkind'" == "summarize" {
+            if "`fci'" != "" local have N mean se lb ub level
+            local pattern : subinstr local have " " "|", all
+            local batch 1
+            local inputs
+            if "`fci'" != "" local inputs N mean Var
+            forvalues i = 1/`K' {
+                local calc`i' `"`exp`i''"'
+                if !ustrregexm(`"`macval(calc`i')'"', "^(r[(](`pattern')[)]|sqrt[(]|abs[(]|ln[(]|[0-9. ()+*/^-])+$") {
+                    local batch 0
+                    continue, break
+                }
+                if "`fci'" == "" {
+                    foreach v of local have {
+                        if strpos("`calc`i''", "r(`v')") local inputs : list inputs | v
+                    }
+                }
+            }
+            if "`inputs'" == "" local batch 0
+        }
+        local planvars
+        local plan nvar=0 kind=none wtype=none nitems=`K'
+        if `batch' {
+            local cstatsby_items
+            local batchvars
+            foreach v of local inputs {
+                tempvar col_`v'
+                local batchvars `batchvars' `col_`v''
+                local cstatsby_items `cstatsby_items' r:`v'
+            }
+            local terms `inputs'
+            if "`fci'" != "" {
+                tempvar col_se margin
+                local col_lb (`col_mean'-`margin')
+                local col_ub (`col_mean'+`margin')
+                local col_level `fci'
+                local terms `have'
+                local popts `popts' lastrow
+            }
+            forvalues i = 1/`K' {
+                foreach v of local terms {
+                    local calc`i' : subinstr local calc`i' "r(`v')" "(`col_`v'')", all
+                }
+            }
+            local planvars `fvars' `fwvar'
+            local wt none
+            if "`fwvar'" != "" local wt `wtype'
+            local nitems : word count `inputs'
+            local ilen : length local cstatsby_items
+            local plan nvar=1 kind=summarize wtype=`wt' nitems=`nitems' ilen=`ilen' `fopts'
+        }
+        _ctools_strw `by' `planvars' `marker'
         local sortvars0 : sortedby
-        quietly _ctools_clock __t2
-        plugin call ctools_plugin `by' `marker', ///
-            "cstatsby `threadopt' plan nby=`nby' nvar=0 kind=none wtype=none nitems=`K' `popts'"
-        quietly _ctools_clock __t3
+        if `timing' quietly _ctools_clock __t2
+        plugin call ctools_plugin `by' `planvars' `marker', ///
+            "cstatsby `threadopt' plan nby=`nby' `plan' `popts'"
+        if `batch' & scalar(__cstatsby_ok) != 1 {
+            local batch 0
+            _ctools_strw `by' `marker'
+            plugin call ctools_plugin `by' `marker', ///
+                "cstatsby `threadopt' plan nby=`nby' nvar=0 kind=none wtype=none nitems=`K' `popts'"
+        }
+        if `timing' quietly _ctools_clock __t3
         if "$CTOOLS_cstatsby_fault" == "plan" error 1
     }
     local nrows = scalar(__cstatsby_nrows)
@@ -771,8 +856,28 @@ program define _cstatsby_impl, rclass
         }
         mata: (void) st_addvar(tokens(st_local("restypes")), tokens(st_local("names")), 1)
         mata: (void) st_addvar("double", st_local("statvar"), 1)
-        _ctools_strw `by' `names' `statvar'
-        plugin call ctools_plugin `by' `names' `statvar', "cstatsby `threadopt' store"
+        local storevars `names'
+        if `batch' {
+            local storevars `batchvars'
+            mata: (void) st_addvar("double", tokens(st_local("batchvars")), 1)
+        }
+        _ctools_strw `by' `storevars' `statvar'
+        plugin call ctools_plugin `by' `storevars' `statvar', "cstatsby `threadopt' store"
+        if `batch' {
+            if "`fci'" != "" {
+                quietly generate double `col_se' = sqrt(`col_Var'/`col_N')
+                * ci runs under version 6, where invt() is two-tailed, and
+                * keeps the critical value in a local, as %18.0g text. Do the
+                * same so that the limits agree with ci to the last bit.
+                quietly version 6: generate double `margin' = ///
+                    real(string(invt(`col_N'-1,`fci'/100),"%18.0g"))*`col_se'
+            }
+            forvalues i = 1/`K' {
+                local name : word `i' of `names'
+                quietly replace `name' = `calc`i''
+            }
+            drop `batchvars' `col_se' `margin'
+        }
     }
     local ct_store = scalar(__cstatsby_time_store)
     if `total_done' {
@@ -783,7 +888,7 @@ program define _cstatsby_impl, rclass
             mata: _cstatsby_byrow1("`rframe'", tokens(st_local("by")))
         }
     }
-    quietly _ctools_clock __t5
+    if `timing' quietly _ctools_clock __t5
     if "$CTOOLS_cstatsby_fault" == "store" error 1
 
     * regress: the whole sample, when it is the last row regress succeeds
@@ -804,7 +909,7 @@ program define _cstatsby_impl, rclass
             tempname s`i'
             local scal `scal' `s`i''
         }
-        local progressive = "`route'" == "generic" & `showdots'
+        local progressive = "`route'" == "generic" & !`batch' & `showdots'
         mata: _cstatsby_cmd = st_local("command1") + " " + st_local("command2")
         if `"`command2'"' != "" {
             mata: _cstatsby_cmd = st_local("command1") + ", " + st_local("command2")
@@ -831,25 +936,64 @@ program define _cstatsby_impl, rclass
         * Only copy columns the group command reads. The prefix has already
         * applied if/in, and expressions are evaluated in the main frame.
         * Keep the complete frame for user programs and unrestricted syntax.
-        * At 1M rows of benchmarks/profiles.do, statsby_generic (ci means)
-        * takes 106 ms with one column vs 456 ms with all 20.
-        if "`route'" == "fast" & inlist("`fkind'", "mean", "regress") {
+        local needed
+        if "`route'" == "fast" | `batch' {
             local needed `fvars' `fwvar'
-            local uvars : list uvars & needed
         }
-        else if "`route'" == "generic" & inlist("`cmdname'", "ci", "correlate", ///
-            "summarize", "regress", "mean", "logit", "probit") & ///
-            `"`wgt'`rest'"' == "" & ustrregexm(`"`cmdargs'"', "^[A-Za-z0-9_ ]+$") {
-            local needed `cmdargs'
-            local ok 1
-            if "`cmdname'" == "ci" {
-                gettoken sub needed : needed
-                local ok = "`sub'" == "means"
+        else if `"`rest'"' == "" {
+            _cstatsby_inputs "`cmdname'" `"`cmdargs'"' `"`cmdopts'"' `"`wexp'"'
+        }
+        if "`needed'" != "" {
+            local needed `needed' `worksort'
+            local unknown : list needed - uvars
+            if "`unknown'" == "" local uvars : list uvars & needed
+        }
+        * Use the generic command's own first call and result names. Only
+        * the indicated scalar results can be read directly from a group
+        * matrix, or from the built-in regression before regress posts its
+        * additional estimates. The final fit always uses the full command.
+        local matrixvars
+        local slots
+        local regcmd
+        if "`route'" == "generic" & `"`basepop'`rest'"' == "" & `nstata' > 1 {
+            if "`cmdname'" == "mean" & "`wtype'" == "aweight" & "`fvars'" != "" {
+                local matrixvars `fvars' `fwvar'
+                local p : word count `fvars'
+                forvalues i = 1/`K' {
+                    _cstatsby_item mean `"`exp`i''"' "`fvars'" 0 ""
+                    if "`item'" == "" {
+                        local matrixvars
+                        continue, break
+                    }
+                    if "`item'" == "e:N" local j = 2*`p' + 1
+                    else if "`item'" == "e:df_r" local j = 2*`p' + 2
+                    else {
+                        gettoken which index : item, parse(":")
+                        local j = 1 + real(substr("`index'", 2, .)) + ("`which'" == "se")*`p'
+                    }
+                    local slots `slots' `j'
+                }
             }
-            if `ok' & "`needed'" != "" & ustrregexm(`"`cmdopts'"', "^ *(level[(][0-9.]+[)])? *$") {
-                local needed `needed' `worksort'
-                local unknown : list needed - uvars
-                if "`unknown'" == "" local uvars : list uvars & needed
+            else if "`cmdname'" == "correlate" & `"`wgt'`cmdopts'"' == "" & "`unknown'" == "" & ///
+                `: word count `cmdargs'' == 2 & ustrregexm(`"`cmdargs'"', "^[A-Za-z0-9_ ]+$") {
+                local matrixvars `cmdargs'
+                forvalues i = 1/`K' {
+                    if !inlist(`"`exp`i''"', "r(rho)", "r(N)") {
+                        local matrixvars
+                        continue, break
+                    }
+                    local slots `slots' `=cond("`exp`i''"=="r(rho)", 1, 2)'
+                }
+            }
+            else if "`cmdname'" == "regress" & "`needed'" != "" & ///
+                inlist(strtrim(`"`cmdopts'"'), "vce(robust)", "robust") {
+                local regcmd `"`version' _regress `cmdargs' `wgt', robust noheader notable"'
+                forvalues i = 1/`K' {
+                    if !ustrregexm(`"`exp`i''"', "^(_(b|se)\[[A-Za-z0-9_]+\]|e[(](N|df_m|df_r|r2|rss|rmse)[)])$") {
+                        local regcmd
+                        continue, break
+                    }
+                }
             }
         }
         frame put `uvars' in 1/1, into(`work')
@@ -869,19 +1013,18 @@ program define _cstatsby_impl, rclass
         frame drop `work'
         frame drop `rowsf'
         c_local __cstatsby_frames `rframe'
-        local loopgroups `nstata'
         if `guard' < 0 {
             di as error "cstatsby: {bf:`cmdname'} changed the observations or variables of a group;"
             di as error "  run it with option {bf:compat(statsby)}"
             exit 459
         }
     }
-    quietly _ctools_clock __t6
+    if `timing' quietly _ctools_clock __t6
     if "$CTOOLS_cstatsby_fault" == "groups" error 1
 
     * dots: one per group (or subset) in posting order
     local first = cond("`total'" != "" & "`subsets'" == "", 2, 1)
-    if `showdots' & ("`route'" == "fast" | `nstata' == 0) {
+    if `showdots' & ("`route'" == "fast" | `batch' | `nstata' == 0) {
         mata: _cstatsby_dots("`rframe'", st_local("statvar"), `first', `dotevery')
     }
     local count = `nrows' - `first' + 1
@@ -1030,6 +1173,40 @@ program define _cstatsby_impl, rclass
     }
 end
 
+* The complete set of variables read by a restricted command. Keep the
+* original frame for abbreviations, expressions and unrecognized options.
+program define _cstatsby_inputs
+    args cmd vars opts wexp
+    if !inlist("`cmd'", "ci", "correlate", "summarize", "regress", "mean", ///
+        "logit", "probit", "qreg", "poisson") exit
+    if "`cmd'" == "ci" {
+        gettoken sub vars : vars
+        if "`sub'" != "means" exit
+    }
+    local id "[A-Za-z_][A-Za-z0-9_]*"
+    local term "([ic][.])?`id'"
+    if !ustrregexm(`"`vars'"', "^ *`term'(( +|##?)`term')* *$") exit
+    local vars : subinstr local vars "#" " ", all
+    local vars : subinstr local vars "i." "", all
+    local vars : subinstr local vars "c." "", all
+    if `"`wexp'"' != "" {
+        if !ustrregexm(`"`wexp'"', "^ *= *(`id') *$") exit
+        local vars `vars' `=ustrregexs(1)'
+    }
+    if `"`opts'"' != "" {
+        local 0 `", `opts'"'
+        capture syntax [, Level(cilevel) Robust VCE(string) CLuster(name) ///
+            noCONStant Detail MEANonly Quantile(real 0.5)]
+        if _rc exit
+        if "`vce'" != "" & "`vce'" != "robust" {
+            if !ustrregexm("`vce'", "^cluster +(`id')$") exit
+            local vars `vars' `=ustrregexs(1)'
+        }
+        local vars `vars' `cluster'
+    }
+    c_local needed `vars'
+end
+
 * statsby's message for an option it does not know: option ... not allowed
 program define _cstatsby_badopt
     syntax [, NOTANOPTION]
@@ -1043,12 +1220,18 @@ end
 program define _cstatsby_fastcmd
     args cmdname cmdargs cmdopts rest wtype wexp level by
     c_local fkind none
+    c_local fci
     c_local fvars
     c_local fregs
     c_local fwvar
     c_local fopts
     if `"`rest'"' != "" exit
-    if !inlist("`cmdname'", "count", "summarize", "regress", "mean") exit
+    if !inlist("`cmdname'", "count", "summarize", "regress", "mean", "ci") exit
+    if "`cmdname'" == "ci" {
+        gettoken sub cmdargs : cmdargs
+        if "`sub'" != "means" | !inlist("`wtype'", "", "aweight", "fweight") exit
+        if `: word count `cmdargs'' != 1 exit
+    }
     local wvar
     if "`wtype'" != "" {
         if !inlist("`wtype'", "aweight", "fweight", "iweight") exit
@@ -1081,6 +1264,15 @@ program define _cstatsby_fastcmd
     local shared : list vars & by
     if "`shared'" != "" exit
     if "`wvar'" != "" & `: list wvar in vars' exit
+    if "`cmdname'" == "ci" {
+        local 0 `", `cmdopts'"'
+        capture syntax [, Level(cilevel) SEParator(integer 5)]
+        if _rc exit
+        c_local fci `level'
+        c_local fvars `vars'
+        c_local fwvar `wvar'
+        exit
+    }
     if "`cmdname'" == "summarize" {
         if "`level'" != "" exit
         local 0 `", `cmdopts'"'
@@ -1096,15 +1288,16 @@ program define _cstatsby_fastcmd
         exit
     }
     if "`cmdname'" == "mean" {
-        * mean: frequency weights at most, no options but level()
-        if !inlist("`wtype'", "", "fweight") exit
+        * Frequency weights run in the plugin. With analytic weights
+        * keep the real first call and use the generic loop's group matrix.
+        if !inlist("`wtype'", "", "fweight", "aweight") exit
         local 0 `", `cmdopts'"'
         capture syntax [, Level(cilevel)]
         if _rc exit
         if `: word count `vars'' > 60 exit
         local dups : list dups vars
         if "`dups'" != "" exit
-        c_local fkind mean
+        if "`wtype'" != "aweight" c_local fkind mean
         c_local fvars `vars'
         c_local fregs `vars'
         c_local fwvar `wvar'
@@ -1156,7 +1349,7 @@ end
 * The plugin's item for one expression of the result dataset, in the
 * caller's local item (empty: not one the plugin computes)
 program define _cstatsby_item
-    args kind e regs nocons opts
+    args kind e regs nocons have
     c_local item
     if "`kind'" == "mean" {
         if ustrregexm(`"`e'"', "^_(b|se)\[([A-Za-z_][A-Za-z0-9_]*)\]$") {
@@ -1189,14 +1382,6 @@ program define _cstatsby_item
     }
     if !ustrregexm(`"`e'"', "^r\(([A-Za-z_][A-Za-z0-9_]*)\)$") exit
     local nm = ustrregexs(1)
-    if "`kind'" == "count" local have N
-    else if strpos("`opts'", "meanonly") local have N sum_w sum mean min max
-    else {
-        local have N sum_w mean Var sd min max sum
-        if strpos("`opts'", "detail") {
-            local have `have' skewness kurtosis p1 p5 p10 p25 p50 p75 p90 p95 p99
-        }
-    }
     if `: list nm in have' c_local item r:`nm'
     else c_local item miss
 end
@@ -1259,6 +1444,7 @@ program define _cstatsby_resort
 end
 
 capture mata: mata drop _cstatsby_loop()
+capture mata: mata drop _cstatsby_matrix()
 capture mata: mata drop _cstatsby_frame()
 capture mata: mata drop _cstatsby_byrow1()
 capture mata: mata drop _cstatsby_subscript()
@@ -1384,6 +1570,49 @@ void _cstatsby_dots(string scalar rframe, string scalar statvar, real scalar fir
     displayflush()
 }
 
+/* Plain correlate of two columns, or mean with an analytic weight last.
+   Return an empty row for the command itself to handle. Both commands
+   drop incomplete rows listwise. With analytic weights N counts rows and
+   the sampling variance is sum(w*d^2) / sum(w) / (N - 1). */
+real rowvector _cstatsby_matrix(real matrix data, real scalar corr)
+{
+    real matrix X, C
+    real colvector w, d
+    real rowvector b, se, skip
+    real scalar p, j, n, total
+    skip = J(1, 0, .)
+    X = select(data, rowmissing(data) :== 0)
+    if (rows(X) < 2) return(skip)
+    if (corr) {
+        C = quadcorrelation(X)
+        if (missing(C)) return(skip)
+        return((C[1, 2], rows(X)))
+    }
+    p = cols(X) - 1
+    w = X[., p + 1]
+    if (min(w) < 0) return(skip)
+    if (min(w) == 0) {
+        X = select(X, w :> 0)
+        if (rows(X) < 2) return(skip)
+        w = X[., p + 1]
+    }
+    n = rows(X)
+    total = quadsum(w)
+    if (total <= 0 | total >= .) return(skip)
+    b = mean(X[., 1..p], w)
+    se = J(1, p, .)
+    for (j = 1; j <= p; j++) {
+        d = X[., j] :- b[j]
+        se[j] = sqrt(quadcross(d, w, d) / total / (n - 1))
+        /* When the sampling variance is below the resolution of the
+           squared mean, small differences in centering can matter.
+           Let mean handle that column and constants in its own order. */
+        if (se[j] <= sqrt(epsilon(1))*abs(b[j])) return(skip)
+    }
+    if (missing(b) | missing(se)) return(skip)
+    return((b, se, n, n - 1))
+}
+
 /* Runs cmd on each listed group in the work frame and evaluates the
    expressions in the main frame, as statsby's PostGroups does: a group
    whose command fails gets missing values, an expression that fails a
@@ -1405,7 +1634,9 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
     real matrix R, X
     string matrix SX
     string rowvector types
-    real rowvector numm, strm, numw, strw, retyped
+    real rowvector numm, strm, numw, strw, retyped, inputs, slots, values
+    real scalar corr, last, calls
+    string scalar regcmd
     real scalar k, i, n, rc, rce, K, kw, bad, nw, moved, extra
     string scalar idvar
 
@@ -1431,9 +1662,33 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
     }
     R = J(nstata, K, .)
     B = J(nstata, 1, 0)
+    regcmd = st_local("regcmd")
+    calls = 0
+    last = 0
+    if (st_local("matrixvars") != "") {
+        inputs = st_varindex(tokens(st_local("matrixvars")))
+        slots = strtoreal(tokens(st_local("slots")))
+        corr = st_local("cmdname") == "correlate"
+        /* A failing mean can leave the previous estimates in e(). Run
+           the last regular group and any exceptional groups after it. */
+        last = nstata
+        while (!corr & last > 1) {
+            obs = P[|S[last] \ S[last + 1] - 1|]
+            if (cols(_cstatsby_matrix(st_data(obs, inputs), corr))) break
+            last--
+        }
+    }
     for (k = 1; k <= nstata; k++) {
         obs = P[|S[k] \ S[k + 1] - 1|]
         n = rows(obs)
+        if (k < last) {
+            values = _cstatsby_matrix(st_data(obs, inputs), corr)
+            if (cols(values)) {
+                R[k, .] = values[slots]
+                if (progressive) _cstatsby_dot(k, 0, dots)
+                continue
+            }
+        }
         if (cols(numm)) X = st_data(obs, numm)
         if (cols(strm)) SX = st_sdata(obs, strm)
         _cstatsby_frame(workf)
@@ -1456,7 +1711,14 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
                 exit(rc)
             }
         }
-        rc = _stata(cmd, 1)
+        calls++
+        if (k < nstata & regcmd != "") {
+            rc = _stata(regcmd, 1)
+            /* Let regress itself decide whether an exceptional group
+               succeeds. A user break must propagate immediately. */
+            if (rc > 1) rc = _stata(cmd, 1)
+        }
+        else rc = _stata(cmd, 1)
         if (rc == 1) {
             _cstatsby_frame(mainf)
             exit(1)
@@ -1511,6 +1773,7 @@ real scalar _cstatsby_loop(string scalar mainf, string scalar workf, string scal
             displayflush()
         }
     }
+    st_local("loopgroups", strofreal(calls))
     _cstatsby_frame(resf)
     if (K) st_store(O, resvars, R)
     st_store(O, statvar, B)

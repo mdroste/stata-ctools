@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.7.1 20261227}{...}
+{* *! version 1.7.2 20261230}{...}
 {viewerjumpto "Syntax" "cdistinct##syntax"}{...}
 {viewerjumpto "Description" "cdistinct##description"}{...}
 {viewerjumpto "Options" "cdistinct##options"}{...}

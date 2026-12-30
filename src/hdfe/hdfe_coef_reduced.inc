@@ -1020,7 +1020,7 @@ static ST_retcode hcr_solve(hcm_reduced *R, const hdfe_coef_rows *D, const HDFE_
     {
         hc2_lap_ctx lap_ctx = {R->lap, nL, kb};
         hdfe_coef_pcg_problem P = {nL,         kb, hcr_apply, R, NULL, NULL, R->minv, S->tolerance,
-                                   S->maxiter, 0,  0,         0, NULL, NULL, 0};
+                                   S->maxiter, 0,  0,         0, NULL, NULL, 0, NULL, NULL};
         ST_int used = 0;
         int resume = R->lap != NULL;
         *solve = 430;

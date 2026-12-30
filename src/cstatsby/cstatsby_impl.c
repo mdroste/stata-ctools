@@ -13,8 +13,8 @@
  * marked observation (total, and the empty subset). The results of a
  * sample come from cstatsby_stats.c, the unweighted summarize percentiles
  * from ccollapse's selection (cc_compute_quantiles, which agrees with
- * summarize, detail) and the weighted ones from summarize's definition
- * below. Samples are independent: workers take rows of the result dataset.
+ * summarize, detail) and the weighted ones from csummarize. Samples are
+ * independent: workers take rows of the result dataset.
  *
  * The first call statsby makes, the command on the whole sample, decides
  * the result variables' names and the command's validity; the ado leaves it
@@ -41,6 +41,7 @@
 #include "cstatsby_impl.h"
 #include "cstatsby_internal.h"
 #include "ccollapse/ccollapse_internal.h"
+#include "csummarize/csummarize_internal.h"
 #include "ctools_alloc.h"
 #include "ctools_arena.h"
 #include "ctools_cancel.h"
@@ -292,54 +293,95 @@ static stata_retcode csb_gather_strings(const stata_variable *src, const size_t 
 }
 
 /* ===========================================================================
-   Weighted percentiles, as summarize, detail defines them
+   Group scheduling and weighted percentiles
    =========================================================================== */
 
-typedef struct
+/* Keep enough batches to occupy the team even with few groups. For many
+ * small groups amortize the dispatch over consecutive result rows. */
+static int csb_batch(size_t groups, int threads)
 {
-    double x, w;
-} csb_pair;
-
-static int csb_pair_cmp(const void *a, const void *b)
-{
-    const csb_pair *p = a, *q = b;
-    return (p->x > q->x) - (p->x < q->x);
+    size_t batch = groups / (4 * (size_t)threads);
+    return batch < 1 ? 1 : batch > 16 ? 16 : (int)batch;
 }
 
-/*
-    With the n pairs in ascending order of x, W the total weight and W_i the
-    running total, percentile p is, for P = W p / 100, the first x_i whose
-    W_i exceeds P, or (x_i + x_{i+1}) / 2 when W_i equals P. The order of
-    equal values does not matter: where W_i = P falls inside a run of equal
-    values, the mean is that value.
-*/
-static void csb_weighted_pct(csb_pair *a, size_t n, const int *pct, int npct, double *value)
+/* Reuse csummarize's weighted cutoffs, including its rule at a boundary.
+ * Gather just the current group's nonmissing rows. A fixed view per group
+ * keeps the weight sums independent of team size. The taskgroup keeps the
+ * view and its scratch alive until every selected bucket is finished. */
+static stata_retcode csb_weighted_pct(const csb_job *job, const cc_groups *gs,
+                                     const perm_idx_t *rows, const int *pct, int npct,
+                                     double *values, int threads)
 {
-    qsort(a, n, sizeof(*a), csb_pair_cmp);
-    double W = 0.0;
-    for (size_t i = 0; i < n; i++)
-        W += a[i].w;
-
-    /* The requested cutoffs are sorted. Keep the current pair at equality
-     * so the next cutoff includes the same prefix, even if it rounds to P.
-     * An invalid negative total can occur during the whole-sample checks. */
-    size_t i = 0;
-    double cumulative = a[0].w;
-    for (int k = 0; k < npct; k++)
+    const size_t G = gs->ngroups;
+    const double miss = SV_missval;
+    const int batch = csb_batch(G, threads);
+    int failure = 0;
+    #pragma omp parallel num_threads(threads) if (threads > 1 && gs->nobs >= CS_ORDER_PARALLEL) \
+                         reduction(|:failure)
     {
-        const double P = W * (double)pct[k] / 100.0;
-        if (W < 0.0)
+        double *buf = NULL;
+        size_t cap = 0;
+        #pragma omp for schedule(dynamic, batch)
+        for (size_t g = 0; g < G; g++)
         {
-            i = 0;
-            cumulative = a[0].w;
+            size_t lo = gs->starts[g], hi = gs->starts[g + 1];
+            if (hi - lo > cap)
+            {
+                double *grown = realloc(buf, 2 * (hi - lo) * sizeof(double));
+                if (!grown)
+                {
+                    failure = 1;
+                    continue;
+                }
+                buf = grown;
+                cap = hi - lo;
+            }
+            double *x = buf, *w = buf + cap;
+            dd_real sum = {0, 0};
+            int m = 0;
+            for (size_t q = lo; q < hi; q++)
+            {
+                size_t i = rows ? rows[q] : q;
+                if (job->y[i] < miss)
+                {
+                    x[m] = job->y[i];
+                    w[m++] = job->w[i];
+                    sum = dd_add_d(sum, job->w[i]);
+                }
+            }
+            cs_order_result result;
+            if (m)
+            {
+                /* cs_order_spawn supports four tasks per worker. Keep at
+                 * most four chunks even on one worker, so the boundaries
+                 * and order of the weight sums never vary with threads. */
+                int chunks = m < CS_ORDER_PARALLEL ? 1 : 4;
+                size_t width = ((size_t)m + chunks - 1) / chunks;
+                int kept[4] = {(int)width, (int)width, (int)width, (int)width};
+                kept[chunks - 1] = m - (int)(width * (chunks - 1));
+                const cs_view view = {x, w, width, kept, chunks, m, sum.hi + sum.lo};
+                int error = 0;
+                if (m >= CS_ORDER_PARALLEL)
+                {
+                    #pragma omp taskgroup
+                    {
+                        cs_order_spawn(&view, &result, threads, &error);
+                    }
+                }
+                else
+                    error = cs_order_serial(&view, &result);
+                if (error)
+                {
+                    failure = 1;
+                    continue;
+                }
+            }
+            for (int k = 0; k < npct; k++)
+                values[(size_t)k * G + g] = m ? result.pct[csb_pct_slot(pct[k])] : miss;
         }
-        while (i + 1 < n && !(cumulative >= P))
-            cumulative += a[++i].w;
-        if (cumulative == P && i + 1 < n)
-            value[k] = (a[i].x + a[i + 1].x) / 2.0;
-        else
-            value[k] = a[i].x;
+        free(buf);
     }
+    return failure ? STATA_ERR_MEMORY : STATA_OK;
 }
 
 /* ===========================================================================
@@ -467,7 +509,8 @@ static ST_retcode csb_plan(const char *args)
         columns[v] = (int)v + 1;
     status = ctools_data_load(&loaded, columns, nload, 0, 0,
                               (config.marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) |
-                                  CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES);
+                                  CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES |
+                                  CTOOLS_LOAD_SMALL_TILES);
     if (status != STATA_OK)
         goto failed;
     seconds[0] = ctools_timer_seconds() - started;
@@ -501,6 +544,8 @@ static ST_retcode csb_plan(const char *args)
         const double missval = SV_missval;
         int negative = 0, fractional = 0;
         double *y = config.kind == CSB_KIND_SUMMARIZE ? vars[config.nby].data.dbl : NULL;
+        #pragma omp parallel for num_threads(threads) if (threads > 1 && n >= 20000) \
+                             reduction(|:negative,fractional)
         for (size_t i = 0; i < n; i++)
         {
             double v = wcol[i];
@@ -799,8 +844,13 @@ static ST_retcode csb_plan(const char *args)
                 free(res);
                 goto failed;
             }
+            job.complete = !weighted && vars[config.nby].missing_state == CTOOLS_MISSING_NONE;
             for (size_t j = 0; j < job.K; j++)
-                xcols[j] = vars[config.nby + 1 + j].data.dbl;
+            {
+                const stata_variable *x = &vars[config.nby + 1 + j];
+                xcols[j] = x->data.dbl;
+                job.complete &= x->missing_state == CTOOLS_MISSING_NONE;
+            }
             job.x = xcols;
         }
         /* Compute each requested percentile once, in ascending order.
@@ -821,8 +871,25 @@ static ST_retcode csb_plan(const char *args)
 
         /* The whole sample: statsby's first call (regress), and the total
          * rows */
-        int need_whole = config.kind == CSB_KIND_REGRESS || config.kind == CSB_KIND_MEAN ||
-                         config.subsets || config.total;
+        int need_whole = config.kind == CSB_KIND_REGRESS || config.subsets || config.total;
+        /* Without an output row for the whole sample, mean only needs
+         * proof of two complete observations. Its validated positive
+         * frequency weights are at least one. */
+        if (!need_whole && config.kind == CSB_KIND_MEAN)
+        {
+            int usable = 0;
+            for (size_t i = 0; i < n && usable < 2; i++)
+            {
+                if (wcol && !(wcol[i] > 0 && wcol[i] < SV_missval))
+                    continue;
+                size_t j = 0;
+                while (j < job.K && job.x[j][i] < SV_missval)
+                    j++;
+                usable += j == job.K;
+            }
+            if (usable < 2)
+                ok = 0.0;
+        }
         double *whole = malloc((config.nitems ? config.nitems : 1) * sizeof(double));
         csb_scratch s0;
         if (!whole || csb_scratch_init(&s0, &job))
@@ -833,7 +900,7 @@ static ST_retcode csb_plan(const char *args)
             goto failed;
         }
         int whole_status = need_whole ? csb_eval(&job, NULL, n, &s0, whole, threads) : CSB_STATA;
-        if ((config.kind == CSB_KIND_REGRESS || config.kind == CSB_KIND_MEAN) &&
+        if (need_whole && (config.kind == CSB_KIND_REGRESS || config.kind == CSB_KIND_MEAN) &&
             whole_status != CSB_DONE)
             ok = 0.0;
         if (config.kind == CSB_KIND_SUMMARIZE)
@@ -842,8 +909,11 @@ static ST_retcode csb_plan(const char *args)
             if (!weighted && vars[config.nby].missing_state == CTOOLS_MISSING_NONE)
                 nfull = (double)n;
             else
+            {
+                #pragma omp parallel for num_threads(threads) if (threads > 1 && n >= 20000) reduction(+:nfull)
                 for (size_t i = 0; i < n; i++)
                     nfull += job.y[i] < SV_missval;
+            }
         }
 
         /* Large groups first, each with every thread; then the others, a
@@ -879,17 +949,16 @@ static ST_retcode csb_plan(const char *args)
         int team = threads;
         if ((size_t)team > nrows)
             team = nrows ? (int)nrows : 1;
-        #pragma omp parallel num_threads(team) if (team > 1 && n >= 20000 && !failure)
+        const int batch = csb_batch(nrows, team);
+        const int ready = !failure;
+        #pragma omp parallel num_threads(team) if (team > 1 && n >= 20000 && ready) reduction(|:failure)
         {
             csb_scratch s;
             double *row = malloc((config.nitems ? config.nitems : 1) * sizeof(double));
-            int mine = row && !failure && !csb_scratch_init(&s, &job);
+            int mine = row && ready && !csb_scratch_init(&s, &job);
             if (!mine)
-            {
-                #pragma omp atomic write
                 failure = 1;
-            }
-            #pragma omp for schedule(dynamic, 16)
+            #pragma omp for schedule(dynamic, batch)
             for (size_t r = 0; r < nrows; r++)
             {
                 if (!mine || done[r])
@@ -900,8 +969,8 @@ static ST_retcode csb_plan(const char *args)
                 int st = csb_eval(&job, p->rows + lo, hi - lo, &s, row, 1);
                 if (st < 0)
                 {
-                    #pragma omp atomic write
                     failure = 1;
+                    continue;
                 }
                 for (size_t t = 0; t < config.nitems; t++)
                     res[t][r] = row[t];
@@ -921,7 +990,7 @@ static ST_retcode csb_plan(const char *args)
         }
 
         /* The percentiles of summarize, detail */
-        if (npct)
+        if (npct && ok)
         {
             pctvals = calloc(nparts + 1, sizeof(*pctvals));
             if (!pctvals)
@@ -996,49 +1065,7 @@ static ST_retcode csb_plan(const char *args)
                     status = cc_compute_quantiles(&cj);
                 }
                 else
-                {
-                    /* each group's nonmissing values with their weights */
-                    size_t biggest = 0;
-                    for (size_t g = 0; g < G; g++)
-                        if (gs->starts[g + 1] - gs->starts[g] > biggest)
-                            biggest = gs->starts[g + 1] - gs->starts[g];
-                    int fail = 0;
-                    const double *y = job.y;
-                    #pragma omp parallel num_threads(threads) if (threads > 1 && G > 1)
-                    {
-                        csb_pair *pairs = malloc((biggest ? biggest : 1) * sizeof(*pairs));
-                        if (!pairs)
-                        {
-                            #pragma omp atomic write
-                            fail = 1;
-                        }
-                        #pragma omp for schedule(dynamic, 16)
-                        for (size_t g = 0; g < G; g++)
-                        {
-                            if (!pairs)
-                                continue;
-                            size_t m = 0;
-                            for (size_t q = gs->starts[g]; q < gs->starts[g + 1]; q++)
-                            {
-                                size_t i = rows ? rows[q] : q;
-                                if (y[i] < SV_missval)
-                                {
-                                    pairs[m].x = y[i];
-                                    pairs[m].w = wcol[i];
-                                    m++;
-                                }
-                            }
-                            double value[CSB_NPCT];
-                            if (m)
-                                csb_weighted_pct(pairs, m, pct, npct, value);
-                            for (int k = 0; k < npct; k++)
-                                pctvals[t][(size_t)k * G + g] = m ? value[k] : SV_missval;
-                        }
-                        free(pairs);
-                    }
-                    if (fail)
-                        status = STATA_ERR_MEMORY;
-                }
+                    status = csb_weighted_pct(&job, gs, rows, pct, npct, pctvals[t], threads);
             }
             if (status != STATA_OK)
             {
@@ -1207,33 +1234,32 @@ static ST_retcode csb_rows(void)
         ctools_error(CSB_MODULE, "the dataset does not match the plan");
         return 198;
     }
-    double *c0 = malloc((L ? L : 1) * sizeof(double));
-    double *c1 = malloc((L ? L : 1) * sizeof(double));
-    double *c2 = malloc((L ? L : 1) * sizeof(double));
-    perm_idx_t *map = malloc((L ? L : 1) * sizeof(perm_idx_t));
-    if (!c0 || !c1 || !c2 || !map)
+    /* The work list fills the frame in order. Use the dense store and
+     * avoid building and checking an identity observation map. */
+    double *buf = ctools_safe_cacheline_alloc2(N, 3 * sizeof(double));
+    if (!buf)
     {
-        free(c0);
-        free(c1);
-        free(c2);
-        free(map);
         ctools_error_alloc(CSB_MODULE);
         return 920;
     }
-    for (size_t i = 0; i < L; i++)
+    stata_variable vars[3] = {0};
+    stata_data view = {.nobs = N, .nvars = 3, .vars = vars};
+    for (size_t j = 0; j < 3; j++)
     {
-        c0[i] = i < csb_state.nsobs ? (double)csb_state.sobs[i] : SV_missval;
-        c1[i] = i <= csb_state.nstata ? csb_state.sstart[i] : SV_missval;
-        c2[i] = i < csb_state.nstata ? csb_state.srow[i] : SV_missval;
-        map[i] = (perm_idx_t)(i + 1);
+        vars[j].type = STATA_TYPE_DOUBLE;
+        vars[j].nobs = N;
+        vars[j].data.dbl = buf + j * N;
     }
-    const double *cols[3] = {c0, c1, c2};
-    const int idx[3] = {1, 2, 3};
-    stata_retcode status = ctools_store_filtered_cols(cols, NULL, NULL, idx, 3, L, map, N, NULL);
-    free(c0);
-    free(c1);
-    free(c2);
-    free(map);
+    const double miss = SV_missval;
+    #pragma omp parallel for schedule(static) if (N >= 20000)
+    for (size_t i = 0; i < N; i++)
+    {
+        buf[i] = i < csb_state.nsobs ? (double)csb_state.sobs[i] : miss;
+        buf[N + i] = i <= csb_state.nstata ? csb_state.sstart[i] : miss;
+        buf[2 * N + i] = i < csb_state.nstata ? csb_state.srow[i] : miss;
+    }
+    stata_retcode status = ctools_data_store(&view, 1);
+    free(buf);
     if (status != STATA_OK)
     {
         if (status != STATA_ERR_CANCELLED)

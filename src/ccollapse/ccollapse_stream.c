@@ -52,9 +52,17 @@ enum
     CC_ST_CHUNK = 4096, /* rows a thread takes at a time, fewer on small data */
     CC_ST_TILE = 512,   /* rows read variable by variable */
     CC_ST_SAMPLE = 512,
-    CC_ST_PARTS = 256
+    CC_ST_PARTS = 256,
+    CC_ST_MIN_CHUNKS = 32,
+    CC_ST_DIRECT_CELLS = 65536 /* cells small enough for a shared occupancy map */
 };
-#define CC_ST_MIN_ROWS ((size_t)50000)
+/* With enough tiles for 32 chunks, streaming at 20,000 observations saves
+ * about 0.3 ms for means and 1 ms for short string keys (benchmarks/ccollapse.do).
+ * Keep the higher cutoff for serial weighted requests: at 40,000 rows,
+ * streaming weighted means on one thread took 2.5 ms versus 1.9 ms. */
+#define CC_ST_MIN_ROWS ((size_t)CC_ST_MIN_CHUNKS * CC_ST_TILE)
+#define CC_ST_WEIGHTED_ROWS ((size_t)50000)
+#define CC_ST_SHARE_ROWS ((size_t)CC_ST_MIN_CHUNKS * CC_ST_CHUNK)
 
 /* Return a block of a pass over n rows: a large one on the release helper
  * after the call; starting that thread costs more than freeing a small one */
@@ -70,7 +78,7 @@ static inline void cc_release(void *p, size_t n)
 static inline size_t cc_chunk_rows(size_t n)
 {
     size_t rows = CC_ST_CHUNK;
-    while (rows > CC_ST_TILE && n / rows < 32)
+    while (rows > CC_ST_TILE && n / rows < CC_ST_MIN_CHUNKS)
         rows /= 2;
     return rows;
 }
@@ -92,11 +100,10 @@ static inline int64_t cc_digit(const cc_box *box, size_t k, double v, double mis
     {
         if (!(v >= box->base[k] && v <= box->top[k]))
             return -1;
-        double d = v - box->base[k];
-        int64_t c = (int64_t)d;
-        if ((double)c != d || (v == 0.0 && signbit(v)))
+        /* Subtracting the base can round a fractional key to an integer. */
+        if (v != trunc(v) || (v == 0.0 && signbit(v)))
             return -1;
-        return c;
+        return (int64_t)(v - box->base[k]);
     }
     uint64_t bits;
     memcpy(&bits, &v, sizeof(bits));
@@ -123,7 +130,22 @@ static void cc_cell_keys(const cc_box *box, size_t cell, double *key)
     }
 }
 
-/* Guess the box from evenly spaced rows; 0 when the keys are not whole
+static inline uint64_t cc_word_mix(uint64_t x)
+{
+    x ^= x >> 32;
+    x *= UINT64_C(0xd6e8feb86659fd93);
+    x ^= x >> 32;
+    return x;
+}
+
+/* Sample once per interval, in observation order. Vary the offset so
+ * periodic keys cannot systematically line up with a fixed stride. */
+static inline ST_int cc_sample_obs(ST_int first, size_t stride, size_t j)
+{
+    return first + (ST_int)(j * stride + cc_word_mix(j) % stride);
+}
+
+/* Guess the box from sampled rows; 0 when the keys are not whole
  * numbers in a small box. *in_order: the sampled rows are in key order. */
 static int cc_guess_box(size_t nby, ST_int first, size_t n, cc_box *box, int *in_order)
 {
@@ -134,7 +156,7 @@ static int cc_guess_box(size_t nby, ST_int first, size_t n, cc_box *box, int *in
     const size_t stride = n / CC_ST_SAMPLE;
     for (size_t j = 0; j < CC_ST_SAMPLE; j++)
     {
-        const ST_int obs = first + (ST_int)(j * stride + stride / 2);
+        const ST_int obs = cc_sample_obs(first, stride, j);
         int cmp = 0;
         for (size_t k = 0; k < nby; k++)
         {
@@ -208,14 +230,6 @@ typedef struct
     uint32_t *slot_of; /* [CC_DICT_MAX] */
     atomic_uint count;
 } cc_dict;
-
-static inline uint64_t cc_word_mix(uint64_t x)
-{
-    x ^= x >> 32;
-    x *= UINT64_C(0xd6e8feb86659fd93);
-    x ^= x >> 32;
-    return x;
-}
 
 static inline uint64_t cc_words_hash(const uint64_t *key, size_t nw)
 {
@@ -548,7 +562,7 @@ static int cc_dict_sample(cc_dict *d, ST_int first, size_t n, size_t *distinct, 
     if (!w)
         return 0;
     for (size_t j = 0; j < CC_ST_SAMPLE; j++)
-        obs[j] = (uint32_t)(first + (ST_int)(j * stride + stride / 2));
+        obs[j] = (uint32_t)cc_sample_obs(first, stride, j);
     for (size_t k = 0; k < d->nby; k++)
         if (cc_read_words(d, k, obs, CC_ST_SAMPLE, w) < 1)
         {
@@ -591,14 +605,11 @@ static void cc_words_string(const uint64_t *w, size_t width, char *to)
    Sources whose values are read last
    ===========================================================================
 
-   first, last, firstnm and lastnm take one observation's value for a group.
-   Such a source is not read with the rows: once each group's rows are known,
-   the few values wanted are read from Stata. String sources, which allow no
-   other statistic, are always done this way. */
+   Read string sources and, for few groups, numbers used only for first and
+   last directly from Stata once each group's rows are known. Numeric firstnm
+   and lastnm can require the whole column, so load it with the other rows. */
 
-/* 1 when source s can wait: only these statistics, and with nonmissing = 0
- * only first and last, which need one read for a group */
-static int cc_source_waits(const cc_stream_spec *spec, size_t s, int nonmissing)
+static int cc_source_waits(const cc_stream_spec *spec, size_t s)
 {
     int waits = 0;
     for (size_t t = 0; t < spec->ntargets; t++)
@@ -606,24 +617,11 @@ static int cc_source_waits(const cc_stream_spec *spec, size_t s, int nonmissing)
         if ((size_t)spec->targets[t].source != s)
             continue;
         const cc_stat stat = spec->targets[t].stat;
-        if (stat != CC_STAT_FIRST && stat != CC_STAT_LAST &&
-            !(nonmissing && (stat == CC_STAT_FIRSTNM || stat == CC_STAT_LASTNM)))
+        if (stat != CC_STAT_FIRST && stat != CC_STAT_LAST)
             return 0;
         waits = 1;
     }
     return waits;
-}
-
-/* One value of a waiting source: *x for a number, text (2048 bytes) for a
- * string. 1 when it is a value (firstnm, lastnm), 0 when missing or empty,
- * -1 when the read failed. */
-static inline int cc_read_value(ST_int var, int width, ST_int obs, double *x, char *text)
-{
-    if (!width)
-        return (_stata_)->vdata(var, obs, x) ? -1 : *x < SV_missval;
-    if ((_stata_)->sdata(var, obs, text) || strlen(text) > (size_t)width)
-        return -1;
-    return text[0] != '\0';
 }
 
 /* A column of the result: numbers, or strings of up to width bytes in one
@@ -646,6 +644,28 @@ static int cc_make_column(stata_variable *var, size_t groups, int width)
     if (!arena || !var->data.str)
         return 0;
     arena->used = bytes;
+    return 1;
+}
+
+/* The collapsed dataset, with the by() columns before the targets. */
+static int cc_make_output(const cc_stream_spec *spec, const int *key_widths, size_t groups,
+                          stata_data *out)
+{
+    const size_t nby = spec->nby;
+    out->vars = ctools_safe_cacheline_alloc2(nby + spec->ntargets, sizeof(*out->vars));
+    if (!out->vars)
+        return 0;
+    out->nvars = nby + spec->ntargets;
+    out->nobs = groups;
+    memset(out->vars, 0, out->nvars * sizeof(*out->vars));
+    for (size_t v = 0; v < out->nvars; v++)
+    {
+        const int width = v < nby ? (key_widths ? key_widths[v] : 0)
+                          : spec->widths ? spec->widths[nby + (size_t)spec->targets[v - nby].source]
+                                         : 0;
+        if (!cc_make_column(&out->vars[v], groups, width))
+            return 0;
+    }
     return 1;
 }
 
@@ -697,7 +717,7 @@ typedef struct
     uint16_t *row;                 /* [n] the row within its chunk, when a source waits */
     double *w;                     /* [n] or NULL */
     uint16_t *off;                 /* [nchunks][np + 1] rows of the chunk before each part */
-    unsigned char *seen;           /* light passes over a box: [cells] 1 where a row fell */
+    unsigned char *seen;           /* small boxes: [cells] 1 where a row fell */
     int light;                     /* one part, rows left in their order */
     atomic_int stop;               /* CC_WHY_* */
     atomic_int negative, fractional;
@@ -834,6 +854,17 @@ static int cc_tile_rows(const cc_pass *ps, ST_int at, size_t len, uint32_t *o, d
     return (int)kept;
 }
 
+/* Once a mark is visible the readers share its cache line without writing. */
+static inline void cc_mark_cells(unsigned char *seen, const uint32_t *code, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+    {
+        unsigned char *mark = seen + code[i];
+        if (!__atomic_load_n(mark, __ATOMIC_RELAXED))
+            __atomic_store_n(mark, 1, __ATOMIC_RELAXED);
+    }
+}
+
 /*
     A chunk of a light pass: no parts. Each tile reads every variable of its
     rows while they are in the core's first cache, as the shared loader does,
@@ -874,7 +905,9 @@ static int cc_read_light(cc_pass *ps, size_t c, uint64_t *words, ce_scratch *scr
                 }
             }
             size_t keep = 0;
-            for (size_t i = 0; i < kept; i++)
+            while (keep < kept && !drop[keep])
+                keep++;
+            for (size_t i = keep; i < kept; i++)
             {
                 o[keep] = o[i];
                 if (ps->w)
@@ -890,14 +923,7 @@ static int cc_read_light(cc_pass *ps, size_t c, uint64_t *words, ce_scratch *scr
         if (bad)
             return bad;
         if (ps->seen)
-            for (size_t i = 0; i < kept; i++)
-            {
-                /* once every cell is marked nobody writes, and the threads
-                 * share the table's lines */
-                unsigned char *mark = ps->seen + code[i];
-                if (!__atomic_load_n(mark, __ATOMIC_RELAXED))
-                    __atomic_store_n(mark, 1, __ATOMIC_RELAXED);
-            }
+            cc_mark_cells(ps->seen, code, kept);
         if (ps->row)
             for (size_t i = 0; i < kept; i++)
                 ps->row[m + i] = (uint16_t)(o[i] - (uint32_t)(ps->first + (ST_int)start));
@@ -963,7 +989,9 @@ static int cc_read_chunk(cc_pass *ps, size_t c, uint32_t *cell, uint16_t *dst, u
                 }
             }
             size_t keep = 0;
-            for (size_t i = 0; i < kept; i++)
+            while (keep < kept && !drop[keep])
+                keep++;
+            for (size_t i = keep; i < kept; i++)
             {
                 o[keep] = o[i];
                 if (ps->weight_var)
@@ -979,6 +1007,10 @@ static int cc_read_chunk(cc_pass *ps, size_t c, uint32_t *cell, uint16_t *dst, u
                                ps->mode == CC_KEYS_HASHED ? words + m * ps->dict->nwords : words);
         if (bad)
             return bad;
+        if (stage && !spec->cw)
+            for (size_t i = 0; i < kept; i++)
+                if (read_fn((ST_int)nby + 1, (ST_int)o[i], stage + m + i))
+                    return CC_WHY_READ;
         m += kept;
     }
     if (negative)
@@ -986,28 +1018,36 @@ static int cc_read_chunk(cc_pass *ps, size_t c, uint32_t *cell, uint16_t *dst, u
     if (fractional)
         atomic_store_explicit(&ps->fractional, 1, memory_order_relaxed);
 
-    /* 2. each row's place: the parts in order, rows in order within a part */
+    /* Record the within-part position while counting. Once the starts are
+     * known, adding them needs no second chain of updates to the same
+     * counter, even when many consecutive rows fall in the same part. */
     uint16_t *off = ps->off + c * (np + 1);
     uint16_t cursor[CC_ST_PARTS];
     memset(cursor, 0, np * sizeof(*cursor));
     for (size_t i = 0; i < m; i++)
-        cursor[cell[i] >> shift]++;
+        dst[i] = cursor[cell[i] >> shift]++;
+    if (ps->seen)
+        cc_mark_cells(ps->seen, cell, m);
     uint16_t at = 0;
     for (size_t p = 0; p < np; p++)
     {
         uint16_t count = cursor[p];
-        cursor[p] = off[p] = at;
+        off[p] = at;
         at = (uint16_t)(at + count);
     }
     off[np] = at;
     uint32_t *code = ps->code + start;
     const uint32_t mask = ((uint32_t)1 << shift) - 1;
-    for (size_t i = 0; i < m; i++)
-    {
-        uint16_t to = cursor[cell[i] >> shift]++;
-        dst[i] = to;
-        code[to] = cell[i] & mask;
-    }
+    if (!shift)
+        for (size_t i = 0; i < m; i++)
+            dst[i] = (uint16_t)(dst[i] + off[cell[i]]);
+    else
+        for (size_t i = 0; i < m; i++)
+        {
+            const uint16_t to = (uint16_t)(dst[i] + off[cell[i] >> shift]);
+            dst[i] = to;
+            code[to] = cell[i] & mask;
+        }
     if (ps->row)
         for (size_t i = 0; i < m; i++)
             ps->row[start + dst[i]] = (uint16_t)(obs[i] - (uint32_t)(ps->first + (ST_int)start));
@@ -1023,7 +1063,7 @@ static int cc_read_chunk(cc_pass *ps, size_t c, uint32_t *cell, uint16_t *dst, u
         }
 
     /* 3. the sources, straight into place */
-    if (spec->cw)
+    if (stage)
     {
         for (size_t s = 0; s < nsources; s++)
         {
@@ -1114,85 +1154,144 @@ static int cc_number_part(const cc_pass *ps, size_t p, uint32_t **table, size_t 
     return 1;
 }
 
-/* The targets of a source that waits, in the groups of part p */
-static stata_retcode cc_part_waiting(const cc_pass *ps, size_t p, size_t s, size_t groups, size_t at,
-                                     const uint32_t *to, stata_data *out)
+/* Search from the requested end. Keep the first candidate, even when
+ * missing, so an all-missing group retains the right extended missing code.
+ * Return 1 when done, 0 to keep searching or -1 on a read error. */
+static inline int cc_take_value(stata_variable *result, size_t place, ST_int var, ST_int obs,
+                                int nonmissing, int seen)
+{
+    if (result->type == STATA_TYPE_DOUBLE)
+    {
+        double x;
+        if ((_stata_)->vdata(var, obs, &x))
+            return -1;
+        const int good = x < SV_missval;
+        if (!seen || good)
+            result->data.dbl[place] = x;
+        return good || !nonmissing;
+    }
+    char text[2048];
+    if ((_stata_)->sdata(var, obs, text))
+        return -1;
+    const size_t len = strlen(text);
+    if (len > result->str_maxlen)
+        return -1;
+    if (!seen || len)
+        memcpy(cc_slot(result, place), text, len + 1);
+    return len || !nonmissing;
+}
+
+/* Search the rows in each direction only until every occupied group
+ * has a result. A numeric source may already be in memory. */
+static stata_retcode cc_part_rows(const cc_pass *ps, size_t p, size_t s, size_t groups,
+                                  size_t occupied, size_t at, const uint32_t *to, stata_data *out)
 {
     const cc_stream_spec *spec = ps->spec;
-    const size_t np = ps->np, nby = spec->nby;
+    const size_t nby = spec->nby;
     const ST_int var = (ST_int)(nby + s) + 1;
-    const int width = spec->widths ? spec->widths[nby + s] : 0;
-    uint32_t *first = malloc(3 * groups * sizeof(*first));
-    if (!first)
-        return STATA_ERR_MEMORY;
-    uint32_t *last = first + groups, *found = last + groups;
-    char text[2048];
-    double x = 0;
-    int failed = 0;
-    memset(first, 0, groups * sizeof(*first));
-    for (size_t c = 0; c < ps->nchunks; c++)
+    const double *x = ps->val[s];
+    const double missval = SV_missval;
+    unsigned char *state = NULL;
+    for (size_t t = 0; t < spec->ntargets; t++)
     {
-        const size_t base = c * ps->chunk;
-        const uint32_t obs = (uint32_t)(ps->first + (ST_int)base);
-        const uint16_t *off = ps->off + c * (np + 1);
-        for (size_t i = base + off[p], hi = base + off[p + 1]; i < hi; i++)
-        {
-            const uint32_t g = ps->code[i], o = obs + ps->row[i];
-            first[g] = first[g] ? first[g] : o;
-            last[g] = o;
-        }
-    }
-    for (size_t t = 0; t < spec->ntargets && !failed; t++)
-    {
-        if ((size_t)spec->targets[t].source != s)
-            continue;
         const cc_stat stat = spec->targets[t].stat;
-        const uint32_t *rows = stat == CC_STAT_FIRST ? first : last;
-        if (stat == CC_STAT_FIRSTNM || stat == CC_STAT_LASTNM)
-        {
-            /* the group's rows from its first (last) on, until one has a
-             * value; without one, its first (last) row */
-            const int forward = stat == CC_STAT_FIRSTNM;
-            memset(found, 0, groups * sizeof(*found));
-            for (size_t k = 0; k < ps->nchunks && !failed; k++)
-            {
-                const size_t c = forward ? k : ps->nchunks - 1 - k, base = c * ps->chunk;
-                const uint32_t obs = (uint32_t)(ps->first + (ST_int)base);
-                const uint16_t *off = ps->off + c * (np + 1);
-                const size_t lo = base + off[p], hi = base + off[p + 1];
-                for (size_t q = lo; q < hi; q++)
-                {
-                    const size_t i = forward ? q : hi - 1 - (q - lo);
-                    const uint32_t g = ps->code[i];
-                    if (found[g])
-                        continue;
-                    const uint32_t o = obs + ps->row[i];
-                    int value = cc_read_value(var, width, (ST_int)o, &x, text);
-                    failed |= value < 0;
-                    if (value > 0)
-                        found[g] = o;
-                }
-            }
-            for (size_t g = 0; g < groups; g++)
-                if (!found[g])
-                    found[g] = forward ? first[g] : last[g];
-            rows = found;
-        }
+        if ((size_t)spec->targets[t].source != s || !cc_stat_is_row(stat))
+            continue;
+        if (!state && !(state = malloc(groups)))
+            return STATA_ERR_MEMORY;
+        const int forward = stat == CC_STAT_FIRST || stat == CC_STAT_FIRSTNM;
+        const int nonmissing = stat == CC_STAT_FIRSTNM || stat == CC_STAT_LASTNM;
         stata_variable *result = &out->vars[nby + t];
-        for (size_t g = 0; g < groups && !failed; g++)
+        /* 0 unseen, 1 missing so far, 2 complete. Empty cells do not count. */
+        memset(state, 0, groups);
+        size_t remaining = occupied;
+        for (size_t k = 0; k < ps->nchunks && remaining; k++)
         {
-            const size_t place = to ? to[g] : at + g;
-            if (place == CC_NONE)
-                continue;
-            failed |= cc_read_value(var, width, (ST_int)rows[g], &x, text) < 0;
-            if (width)
-                memcpy(cc_slot(result, place), text, strlen(text) + 1);
-            else
-                result->data.dbl[place] = x;
+            const size_t c = forward ? k : ps->nchunks - 1 - k, base = c * ps->chunk;
+            const ST_int obs = ps->first + (ST_int)base;
+            const uint16_t *off = ps->off + c * (ps->np + 1);
+            const size_t lo = base + off[p], hi = base + off[p + 1];
+            for (size_t q = 0; q < hi - lo; q++)
+            {
+                const size_t i = forward ? lo + q : hi - 1 - q;
+                const uint32_t g = ps->code[i];
+                int done;
+                if (x)
+                {
+                    /* Replace a candidate only with a higher state. */
+                    done = !nonmissing || x[i] < missval;
+                    if (state[g] >= 1 + done)
+                        continue;
+                    result->data.dbl[to ? to[g] : at + g] = x[i];
+                }
+                else
+                {
+                    if (state[g] == 2)
+                        continue;
+                    const size_t place = to ? to[g] : at + g;
+                    done = cc_take_value(result, place, var, obs + ps->row[i], nonmissing, state[g]);
+                    if (done < 0)
+                    {
+                        free(state);
+                        return STATA_ERR_STATA_READ;
+                    }
+                }
+                state[g] = (unsigned char)(1 + done);
+                if (done && !--remaining)
+                    break;
+            }
         }
     }
-    free(first);
-    return failed ? STATA_ERR_STATA_READ : STATA_OK;
+    free(state);
+    return STATA_OK;
+}
+
+/* Without grouping or sample selection the two ends are known already. */
+static stata_retcode cc_pooled_ends(const cc_stream_spec *spec, ST_int first, size_t n,
+                                    cc_stream_result *res)
+{
+    if (spec->marker || spec->cond || spec->cw || spec->wtype != CC_W_NONE)
+        return STATA_OK;
+    for (size_t t = 0; t < spec->ntargets; t++)
+        if (!cc_stat_is_row(spec->targets[t].stat))
+            return STATA_OK;
+
+    const double started = ctools_timer_seconds();
+    stata_data *out = &res->out;
+    if (!cc_make_output(spec, NULL, 1, out))
+    {
+        stata_data_free(out);
+        return STATA_ERR_MEMORY;
+    }
+    for (size_t t = 0; t < spec->ntargets; t++)
+    {
+        const cc_target *target = &spec->targets[t];
+        if (ctools_cancel_requested())
+        {
+            stata_data_free(out);
+            return STATA_ERR_CANCELLED;
+        }
+        const int forward = target->stat == CC_STAT_FIRST || target->stat == CC_STAT_FIRSTNM;
+        const int nonmissing = target->stat == CC_STAT_FIRSTNM || target->stat == CC_STAT_LASTNM;
+        /* Probe just one tile from this end. If it is entirely missing,
+         * let the parallel loader handle the potentially long search. */
+        int done = 0;
+        for (size_t i = 0; !done && i < CC_ST_TILE && i < n; i++)
+        {
+            const ST_int obs = first + (ST_int)(forward ? i : n - 1 - i);
+            done = cc_take_value(&out->vars[t], 0, target->source + 1, obs, nonmissing, i != 0);
+        }
+        if (done <= 0)
+        {
+            stata_data_free(out);
+            return done < 0 ? STATA_ERR_STATA_READ : STATA_OK;
+        }
+    }
+    res->done = 1;
+    res->ngroups = 1;
+    res->nobs = n;
+    res->load = ctools_timer_seconds() - started;
+    return STATA_OK;
 }
 
 /* One attempt with the given treatment of the keys. *why says what stopped
@@ -1203,7 +1302,11 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
 {
     const double started = ctools_timer_seconds();
     const size_t nby = spec->nby, nsources = spec->nsources, ntargets = spec->ntargets;
-    const int team = spec->threads;
+    /* In benchmarks/ccollapse.do (sd), six readers on a short numeric
+     * pass saved 0.05-0.1 ms at 20-40K rows compared with twelve. The
+     * string-key request in the default suite took 20% longer with six. */
+    const int short_box = light && mode == CC_KEYS_BOX && n < 65536;
+    const int team = short_box && spec->threads > 6 ? 6 : spec->threads;
     cc_pass ps;
     memset(&ps, 0, sizeof(ps));
     cc_dict dict;
@@ -1217,8 +1320,8 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
          * registers. Otherwise parts enough for the threads to share out
          * evenly, more of them where many groups would outgrow a core's
          * cache. */
-        const size_t most = box->cells > 65536 || box->cells <= CC_ST_PARTS ? CC_ST_PARTS
-                                                                            : CC_ST_PARTS / 4;
+        const size_t most = box->cells > CC_ST_DIRECT_CELLS || box->cells <= CC_ST_PARTS
+                                ? CC_ST_PARTS : CC_ST_PARTS / 4;
         while (((box->cells - 1) >> ps.shift) + 1 > most)
             ps.shift++;
         ps.np = ((box->cells - 1) >> ps.shift) + 1;
@@ -1245,16 +1348,19 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
     stata_retcode rc = STATA_OK;
     size_t *offset = calloc(np + 1, sizeof(*offset)), *partrows = calloc(np, sizeof(*partrows));
     uint32_t **cellno = calloc(np, sizeof(*cellno)), *order = NULL, *refs = NULL;
-    size_t cells = 0;          /* light: the accumulators of the one part */
-    uint32_t *occupied = NULL; /* light, box: the cells that have rows */
+    size_t slots = 0;          /* accumulators per part when the codes index them directly */
+    uint32_t *occupied = NULL; /* occupied cells in key order */
     double **values = calloc(ntargets, sizeof(*values));
     int ok = 1;
-    ps.code = malloc(n * sizeof(*ps.code));
+    /* A one-cell part has group code zero throughout. Only statistics
+     * that index groups need to touch those pages. */
+    ps.code = !light && !ps.shift ? calloc(n, sizeof(*ps.code)) : malloc(n * sizeof(*ps.code));
     ps.off = malloc(nchunks * (np + 1) * sizeof(*ps.off));
     ps.val = calloc(nsources, sizeof(*ps.val));
     if (ps.weight_var)
         ok = (ps.w = malloc(n * sizeof(*ps.w))) != NULL;
-    if (light && mode == CC_KEYS_BOX)
+    if (mode == CC_KEYS_BOX &&
+        (light || (ps.shift && n >= CC_ST_SHARE_ROWS && box->cells <= CC_ST_DIRECT_CELLS)))
         ok = ok && (ps.seen = calloc(box->cells, 1)) != NULL;
     if (mode == CC_KEYS_DICTIONARY)
     {
@@ -1272,7 +1378,7 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
     for (size_t s = 0; ok && s < nsources; s++)
     {
         const int string = spec->widths && spec->widths[nby + s] > 0;
-        if (string || (few && !spec->cw && cc_source_waits(spec, s, 0)))
+        if (string || (few && !spec->cw && cc_source_waits(spec, s)))
         {
             if (!ps.row)
                 ok = (ps.row = malloc(n * sizeof(*ps.row))) != NULL;
@@ -1286,19 +1392,22 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
         goto done;
     }
 
-    /* A: read, code, place */
+    /* A: read, code, place. With a single numeric source, read it while
+     * the key's tile is still in cache and scatter from the chunk buffer. */
+    const int stage_values = !light && (spec->cw || (nsources == 1 && ps.val[0] && ps.seen));
     #pragma omp parallel num_threads(team) if (team > 1)
     {
-        uint32_t *cell = malloc(ps.chunk * sizeof(*cell));
-        uint16_t *dst = malloc(ps.chunk * sizeof(*dst));
-        uint32_t *obs = malloc(ps.chunk * sizeof(*obs));
-        double *wbuf = malloc(ps.chunk * sizeof(*wbuf));
-        double *stage = spec->cw ? malloc(ps.chunk * nsources * sizeof(*stage)) : NULL;
+        uint32_t *cell = light ? NULL : malloc(ps.chunk * sizeof(*cell));
+        uint16_t *dst = light ? NULL : malloc(ps.chunk * sizeof(*dst));
+        uint32_t *obs = light ? NULL : malloc(ps.chunk * sizeof(*obs));
+        double *wbuf = light ? NULL : malloc(ps.chunk * sizeof(*wbuf));
+        double *stage = stage_values ? malloc(ps.chunk * nsources * sizeof(*stage)) : NULL;
         const size_t kept = mode == CC_KEYS_HASHED ? ps.chunk : CC_ST_TILE;
         uint64_t *words = mode == CC_KEYS_BOX ? NULL : malloc(kept * dict.nwords * sizeof(*words));
         ce_scratch scr;
         memset(&scr, 0, sizeof(scr));
-        if (!cell || !dst || !obs || !wbuf || (spec->cw && !stage) || (mode != CC_KEYS_BOX && !words) ||
+        if ((!light && (!cell || !dst || !obs || !wbuf)) || (stage_values && !stage) ||
+            (mode != CC_KEYS_BOX && !words) ||
             (spec->cond && ctools_condition_scratch(spec->cond, &scr)))
             atomic_store(&ps.stop, CC_WHY_MEMORY);
         #pragma omp for schedule(dynamic, 1)
@@ -1343,24 +1452,49 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
     /* B: the groups of each part. In a box they are its occupied cells in
      * order; otherwise their order comes from the keys below. */
     int failed = 0;
-    if (light)
+    if (light || ps.seen)
     {
-        cells = mode == CC_KEYS_BOX ? ps.box.cells : atomic_load(&dict.count);
-        cellno[0] = malloc((cells ? cells : 1) * sizeof(**cellno));
+        /* Map slots directly to output rows, leaving holes at CC_NONE.
+         * Avoid scanning and renumbering the rows of every part. For
+         * sd on 1M rows and 5,000 firms this cuts the grouping step
+         * from 0.20 to 0.01 ms (benchmarks/ccollapse.do, sd). */
+        const size_t cells = mode == CC_KEYS_BOX ? ps.box.cells : atomic_load(&dict.count);
+        slots = light ? cells : (size_t)1 << ps.shift;
         occupied = malloc((cells ? cells : 1) * sizeof(*occupied));
-        failed = !cellno[0] || !occupied;
+        failed = !occupied;
         for (size_t c = 0; c < nchunks; c++)
-            partrows[0] += ps.off[2 * c + 1];
-        for (size_t k = 0; k < cells && !failed; k++)
         {
-            const int used = mode != CC_KEYS_BOX || ps.seen[k];
-            cellno[0][k] = used ? (uint32_t)offset[1] : CC_NONE;
-            if (used)
-                occupied[offset[1]++] = (uint32_t)k;
+            const uint16_t *off = ps.off + c * (np + 1);
+            for (size_t p = 0; p < np; p++)
+                partrows[p] += off[p + 1] - off[p];
+        }
+        size_t count = 0;
+        for (size_t p = 0; p < np && !failed; p++)
+        {
+            if (!partrows[p])
+                continue;
+            const size_t start = p * slots;
+            cellno[p] = malloc(slots * sizeof(**cellno));
+            if (!cellno[p])
+            {
+                failed = 1;
+                break;
+            }
+            for (size_t g = 0; g < slots; g++)
+            {
+                const size_t k = start + g;
+                const int used = mode != CC_KEYS_BOX || (k < cells && ps.seen[k]);
+                cellno[p][g] = used ? (uint32_t)count : CC_NONE;
+                if (used)
+                {
+                    occupied[count++] = (uint32_t)k;
+                    offset[p + 1]++;
+                }
+            }
         }
     }
     else
-    #pragma omp parallel num_threads(team) if (team > 1)
+    #pragma omp parallel num_threads(team) if (team > 1 && ps.shift)
     {
         const size_t width = (size_t)1 << ps.shift;
         size_t room = mode == CC_KEYS_HASHED ? 0 : width;
@@ -1389,14 +1523,20 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
             for (size_t c = 0; c < nchunks; c++)
             {
                 const uint16_t *off = ps.off + c * (np + 1);
-                const uint32_t *code = ps.code + c * ps.chunk;
-                for (size_t i = off[p], hi = off[p + 1]; i < hi; i++)
-                    rank[code[i]] = 1;
+                if (width > 1)
+                {
+                    const uint32_t *code = ps.code + c * ps.chunk;
+                    for (size_t i = off[p], hi = off[p + 1]; i < hi; i++)
+                        rank[code[i]] = 1;
+                }
                 rows += (size_t)(off[p + 1] - off[p]);
             }
             partrows[p] = rows;
             if (!rows)
                 continue;
+            /* A nonempty one-cell part is already one group. */
+            if (width == 1)
+                rank[0] = 1;
             size_t groups = 0;
             for (size_t k = 0; k < width; k++)
                 groups += rank[k];
@@ -1493,27 +1633,10 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
 
     /* The collapsed dataset */
     stata_data *out = &res->out;
-    out->vars = ctools_safe_cacheline_alloc2(nby + ntargets, sizeof(*out->vars));
-    if (!out->vars)
+    if (!cc_make_output(spec, mode == CC_KEYS_BOX ? NULL : dict.width, ngroups, out))
     {
         rc = STATA_ERR_MEMORY;
         goto done;
-    }
-    out->nvars = nby + ntargets;
-    out->nobs = ngroups;
-    memset(out->vars, 0, out->nvars * sizeof(*out->vars));
-    for (size_t v = 0; v < out->nvars; v++)
-    {
-        stata_variable *var = &out->vars[v];
-        const int width = v < nby ? (mode != CC_KEYS_BOX ? dict.width[v] : 0)
-                          : spec->widths ? spec->widths[nby + (size_t)spec->targets[v - nby].source]
-                                         : 0;
-        ok = cc_make_column(var, ngroups, width);
-        if (!ok)
-        {
-            rc = STATA_ERR_MEMORY;
-            goto done;
-        }
     }
     if (mode != CC_KEYS_BOX)
     {
@@ -1544,24 +1667,24 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
     cc_parts_view view = {ps.off, nchunks, np, ps.chunk, ps.code, ps.val, ps.w};
     int status = STATA_OK;
     const size_t items = np * nsources;
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(team) if (team > 1)
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(team) if (team > 1 && items > 1)
     for (size_t item = 0; item < items; item++)
     {
         const size_t p = item / nsources, s = item % nsources;
         if (!cellno[p])
             continue;
         size_t groups = offset[p + 1] - offset[p];
-        const uint32_t *to = mode == CC_KEYS_BOX && !light ? NULL : cellno[p];
+        const uint32_t *to = mode == CC_KEYS_BOX && !ps.seen ? NULL : cellno[p];
         if (s == 0 && mode == CC_KEYS_BOX)
             for (size_t g = 0; g < groups; g++)
             {
                 double key[CC_ST_MAX_KEYS];
-                cc_cell_keys(&ps.box, light ? occupied[g] : cellno[p][g], key);
+                cc_cell_keys(&ps.box, ps.seen ? occupied[offset[p] + g] : cellno[p][g], key);
                 for (size_t k = 0; k < nby; k++)
                     out->vars[k].data.dbl[offset[p] + g] = key[k];
             }
-        if (light)
-            groups = cells;
+        if (slots)
+            groups = slots;
         int seen;
         #pragma omp atomic read
         seen = status;
@@ -1569,8 +1692,10 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
             continue;
         stata_retcode part_rc =
             ctools_cancel_requested() ? STATA_ERR_CANCELLED
-            : !ps.val[s]              ? cc_part_waiting(&ps, p, s, groups, offset[p], to, out)
-                         : cc_part_source(spec, &view, p, s, groups, offset[p], to, values);
+                                      : cc_part_rows(&ps, p, s, groups, offset[p + 1] - offset[p],
+                                                     offset[p], to, out);
+        if (part_rc == STATA_OK && ps.val[s])
+            part_rc = cc_part_source(spec, &view, p, s, groups, offset[p], to, values);
         if (part_rc == STATA_OK && ps.val[s])
             part_rc = cc_part_quantiles(spec, &view, p, s, groups, offset[p], to, partrows[p], values);
         if (part_rc != STATA_OK)
@@ -1584,6 +1709,7 @@ static stata_retcode cc_run_pass(const cc_stream_spec *spec, ST_int first, size_
         goto done;
     cc_finish_percent(spec, values, ngroups);
     res->stats = ctools_timer_seconds() - t2;
+    res->threads = team;
     res->done = 1;
 
 done:
@@ -1620,14 +1746,14 @@ stata_retcode cc_stream(const cc_stream_spec *spec, cc_stream_result *res)
     memset(res, 0, sizeof(*res));
     stata_data_init(&res->out);
     const size_t nby = spec->nby, nsources = spec->nsources;
-    if (nby < 1 || nby > CC_ST_MAX_KEYS)
+    if (nby > CC_ST_MAX_KEYS)
         return STATA_OK;
     const ST_int first = SF_in1(), last = SF_in2();
     if (first < 1 || last < first || last > SF_nobs())
         return STATA_OK;
     const size_t n = (size_t)(last - first) + 1;
-    size_t least = CC_ST_MIN_ROWS;
-    if (n < least || n < 4 * CC_ST_SAMPLE)
+    const int small_weighted = spec->wtype != CC_W_NONE && n < CC_ST_WEIGHTED_ROWS;
+    if (n < CC_ST_MIN_ROWS || (small_weighted && spec->threads == 1))
         return STATA_OK;
     int string_key = 0;
     for (size_t v = 1; v <= nby + nsources; v++)
@@ -1641,6 +1767,9 @@ stata_retcode cc_stream(const cc_stream_spec *spec, cc_stream_result *res)
                 return STATA_OK;
         }
 
+    if (!nby)
+        return cc_pooled_ends(spec, first, n, res);
+
     cc_box box;
     cc_dict plan;
     size_t distinct = 0;
@@ -1650,33 +1779,49 @@ stata_retcode cc_stream(const cc_stream_spec *spec, cc_stream_result *res)
     const int worded = cc_dict_plan(nby, spec->widths, &plan);
     if (!boxed && (!worded || !cc_dict_sample(&plan, first, n, &distinct, &in_order)))
         return STATA_OK;
-    /* Many rows with numbers in key order: the general path compares
-     * neighbours and sums whole groups on every thread, and nothing here is
-     * faster. Its loader shares out rows from 200,000 on; string keys and
-     * sources would have to be loaded there. */
+    /* With eight 4,096-row chunks the shared loader can tile short numeric
+     * loads. It verifies the sampled order and permits whole-group sums.
+     * At 40K ordered rows this saves about 0.2 ms for five statistics
+     * (benchmarks/ccollapse.do, sd). */
     int string_source = 0;
     for (size_t v = nby + 1; v <= nby + nsources; v++)
         string_source |= SF_var_is_string((ST_int)v) != 0;
-    if (in_order && !string_key && !string_source && n >= 200000)
-        return STATA_OK;
+    if (in_order && !string_key && !string_source && n >= 8 * CC_ST_CHUNK)
+    {
+        /* Short ordered percentile requests still benefit from assigning
+         * groups to parts (13% at 40K in benchmarks/ccollapse.do). */
+        int quantiles = 0;
+        for (size_t t = 0; n < 200000 && t < spec->ntargets; t++)
+            quantiles |= cc_stat_is_quantile(spec->targets[t].stat);
+        if (!quantiles)
+            return STATA_OK;
+    }
     /* percent with weights: for rows in order the general path divides by one
      * running total of the rows, whose last digits differ from the sum over
-     * the groups */
-    for (size_t t = 0; t < spec->ntargets && in_order && spec->wtype != CC_W_NONE; t++)
+     * the groups. For smaller samples use the same denominator on one
+     * thread and many, including when filtering leaves the keys ordered. */
+    for (size_t t = 0; t < spec->ntargets && (in_order || small_weighted) &&
+                       spec->wtype != CC_W_NONE; t++)
         if (spec->targets[t].stat == CC_STAT_PERCENT)
             return STATA_OK;
-    /* One thread for each source, over rows left in their order (a light
-     * pass), beats sorting the rows into parts whatever the statistics and the
-     * number of threads: sums take 0.4 ms for a million values, each pass over
-     * a source as much again. Percentiles and groups beyond a core's cache are
-     * shared out by parts. */
+    /* At 32 full chunks, share the work of three or more full scans.
+     * With a single numeric source we can also share the two passes for
+     * sd and semean across a larger team. At 1M rows and 5,000 firms,
+     * partitioning for sd saved 10% with eight workers but cost over 20%
+     * with four (benchmarks/ccollapse.do, sd). */
+    const int share = spec->threads >= 4 && n >= CC_ST_SHARE_ROWS;
+    const int threshold = share ? 3 : CC_PASSES_PERCENTILE;
     int light = 1;
     for (size_t s = 0; s < nsources && light; s++)
-        light = cc_source_passes(spec, s) < CC_PASSES_PERCENTILE;
+        light = cc_source_passes(spec, s) < threshold;
     if (boxed)
     {
-        stata_retcode rc = cc_run_pass(spec, first, n, CC_KEYS_BOX, light && box.cells <= 65536, &box,
-                                       NULL, res, &why);
+        int direct = light && box.cells <= CC_ST_DIRECT_CELLS;
+        if (direct && share && spec->threads >= 8 && nsources == 1)
+            for (size_t t = 0; t < spec->ntargets; t++)
+                if (spec->targets[t].stat == CC_STAT_SD || spec->targets[t].stat == CC_STAT_SEMEAN)
+                    direct = 0;
+        stata_retcode rc = cc_run_pass(spec, first, n, CC_KEYS_BOX, direct, &box, NULL, res, &why);
         /* a key outside the box: an outlier the sample missed */
         if (rc != STATA_OK || res->done || !worded)
             return rc;

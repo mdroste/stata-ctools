@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! Evaluate a qualifier after the caller has registered the plugin.
 program define _ctools_mark_loaded
     version 14.1

@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! The wild bootstrap table after the coefficient table of an HDFE estimator.
 *
 * _ctools_wild_table

@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! Stata's mark for an if condition, evaluated by the plugin on all threads.
 * _ctools_mark newvar if exp [in range]
 * newvar gets 1 for the observations in the sample and 0 for the others, as

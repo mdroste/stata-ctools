@@ -515,7 +515,11 @@ static ST_retcode report_save(const cegen_job *job, const cegen_report *report,
     /* The range and kind of a numeric result, for promotion and autotype */
     cegen_range range = {0, 1, 1, 0.0, 0.0};
     if (job->stats && result->num)
-        cegen_result_range(result->num, n, &range);
+    {
+        cegen_result_range(result->num, result->scalar && n ? 1 : n, &range);
+        if (result->scalar && range.nonmissing)
+            range.nonmissing = n;
+    }
     rc = save_count("cegen_nonmissing", range.nonmissing);
     rc = rc ? rc : save_count("cegen_isint", (size_t)range.all_integer);
     rc = rc ? rc : save_count("cegen_isfloat", (size_t)range.all_float);
@@ -630,7 +634,13 @@ static ST_retcode cegen_compute(const char *args)
         }
         for (size_t j = 0; j < nload; j++)
             indices[j] = (int)j + 1;
-        status = ctools_data_load(&fd, indices, nload, 0, 0, flags);
+        /* A full column is its own observation map. Labeled groups still
+         * need explicit observation numbers for their representatives. */
+        if (skipif && !job.label && SF_in1() == 1 && SF_in2() == SF_nobs() &&
+            SF_nobs() >= 2 * MIN_OBS_PER_THREAD)
+            status = ctools_data_load_batch(&fd, indices, nload, NULL, 1, (size_t)SF_nobs());
+        else
+            status = ctools_data_load(&fd, indices, nload, 0, 0, flags | CTOOLS_LOAD_SMALL_TILES);
         free(indices);
     }
     else
@@ -726,8 +736,8 @@ static ST_retcode cegen_store(const char *args)
         status = cegen_store_strings(pending.result.str, pending.n, pending.fd.obs_map, 1,
                                      nobs_total, &nmissing);
     else
-        status = cegen_store_numeric(pending.result.num, pending.n, pending.fd.obs_map, 1,
-                                     nobs_total, type, pending.result.fill, &nmissing);
+        status = cegen_store_numeric(&pending.result, pending.n, pending.fd.obs_map, 1,
+                                     nobs_total, type, &nmissing);
     pending_release();
     if (status != STATA_OK)
     {

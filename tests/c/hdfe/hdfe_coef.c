@@ -6,6 +6,7 @@
  * approximate Cholesky factor in the block preconditioner (2048 in the
  * plugin), so that the small designs below exercise it */
 #define HCM_BLOCK_MIN_LEVELS 4
+#include <float.h>
 #include "../support/newcommands_mock.h"
 void ctools_msg(const char *m, const char *f, ...)
 {
@@ -1500,10 +1501,115 @@ static void dense_level_masks(void)
     }
 }
 
+/* Range packing allocates different widths to the kept effects. Check
+ * each field at its limit and one past it, with known upper bounds. */
+static void packed_limits(void)
+{
+    enum { N = 65536, groups = 4096, nc = 4, parts = 32, shift = 7 };
+    int *levels = malloc(N * sizeof(int)), *ids[4], limits[4];
+    int ptr[groups + 1], cnt[nc * parts], starts[parts + 1];
+    hdfe_coef_fields F = {0};
+    F.want_order = 1;
+    F.validated_nlev = limits;
+    F.order = malloc(N * sizeof(int));
+    assert(levels && F.order);
+    for (int i = 0; i < N; i++)
+        levels[i] = 1 + i % groups;
+    for (int j = 0; j < 4; j++)
+    {
+        F.isrc[j] = ids[j] = malloc(N * sizeof(int));
+        F.idst[j] = malloc(N * sizeof(int));
+        assert(ids[j] && F.idst[j]);
+    }
+    for (int nf = 2; nf <= 4; nf++)
+    {
+        F.nint = nf;
+        for (int wide = -1; wide < nf; ++wide)
+        {
+            memset(ptr, 0, sizeof(ptr));
+            memset(cnt, 0, sizeof(cnt));
+            for (int j = 0; j < nf; j++)
+            {
+                const int cap = j == 0 ? 131072 : (nf == 2 || j == 3 ? 4096 : 1024);
+                limits[j] = cap - 1 + (wide == j);
+                for (int i = 0; i < N; i++)
+                    ids[j][i] = i == N - 1 ? limits[j] : 1 + i % (cap - 1);
+            }
+            const int packed = hcc_pack_ranges(N, levels, groups, &F, ptr, nc, shift, parts,
+                                               parts, cnt, starts);
+            assert(packed == (wide < 0));
+            if (packed)
+                for (int i = 0; i < N; i++)
+                {
+                    const int at = (i % groups) * (N / groups) + i / groups;
+                    assert(F.order[at] == i);
+                    for (int j = 0; j < nf; j++)
+                        assert(F.idst[j][at] == ids[j][i]);
+                }
+        }
+    }
+    for (int j = 0; j < 4; j++)
+    {
+        free(ids[j]);
+        free(F.idst[j]);
+    }
+    free(F.order);
+    free(levels);
+}
+
+/* Missing levels at both ends and between sorted runs, including a
+ * transition on the boundary between two parallel loop blocks. */
+static void sorted_gaps(void)
+{
+    enum { N = 131077 };
+    int *levels = malloc(N * sizeof(*levels)), *ptr, *dest, sorted;
+    assert(levels);
+    for (int i = 0; i < N; i++)
+        levels[i] = i < 16384 ? 3 : (i < N - 1 ? 7 : 8);
+    const int expected[] = {0, 0, 0, 16384, 16384, 16384, 16384, N - 1, N, N, N};
+    assert(!hdfe_coef_group_rows(N, levels, 10, NULL, 0, &ptr, &dest, &sorted, NULL));
+    assert(sorted && !dest && !memcmp(ptr, expected, sizeof(expected)));
+    free(ptr);
+    free(levels);
+}
+
+/* Exercise the parallel active-list scan on offsets alone, then put a
+ * gap and a singleton in the middle and check the compacted list. */
+static void active_scans(void)
+{
+    enum { groups = 1 << 18, mid = groups / 2 };
+    hcm_system M = {0};
+    M.D.nB = groups;
+    M.D.N = 3 * groups;
+    M.nk = 2;
+    M.m = 7;
+    M.rowptr = malloc((groups + 1) * sizeof(*M.rowptr));
+    M.act = malloc(groups * sizeof(*M.act));
+    assert(M.rowptr && M.act);
+    for (int f = 0; f <= groups; ++f)
+        M.rowptr[f] = 3 * f;
+    for (int gap = 0; gap <= 1; gap++)
+    {
+        if (gap)
+        {
+            M.rowptr[mid + 1] = M.rowptr[mid];
+            M.rowptr[mid + 2] = M.rowptr[mid] + 1;
+        }
+        assert(!hcm_system_sweeps(&M));
+        assert(M.nact == groups - 2 * gap && M.nnz_act == M.D.N - gap);
+        assert(M.maxrows == (gap ? 8 : 3) && M.rows2 == 9 * groups + gap * (64 - 27));
+        for (int a = 0; a < M.nact; a++)
+            assert(M.act[a] == a + (a >= mid ? 2 * gap : 0));
+        free(M.ch_act);
+    }
+    free(M.act);
+    free(M.rowptr);
+}
+
 /* Force two groups of chunks on a small design. Compare both the initial
  * gather and a sweep against all chunks at once, including singletons, a
  * partial six-row tile and partial runs at the ends of bins. */
-static void binned_waves(int whole)
+static void binned_waves(int whole, int sorted)
 {
     enum { K = 6, N = 199997 };
     const int levels[] = {whole ? 98000 : 120000, whole ? 90000 : 100000, whole ? 4096 : 97};
@@ -1511,14 +1617,18 @@ static void binned_waves(int whole)
     HDFE_State S;
     hcm_context C;
     design_make(&d, N, 3, levels, 0, 0);
-    if (whole)
+    if (sorted)
+        for (int i = 0; i < N; i++)
+            d.lv[0][i] = (int)((long long)i * levels[0] / N);
+    else if (whole)
         for (int i = 0; i < N; i++)
             d.lv[0][i] = i % levels[0];
     state_open(&S, &d, K, 1e-9, 10000);
     assert(!hcm_setup(&C, &S, NULL, K, HDFE_COEF_PCG));
     hcm_system *M = &C.M;
     assert(C.KB == K && !C.W.step && M->ench > 1 && M->nbig == 1 && M->big[0] == 0);
-    assert(M->nblk[0] <= HCM_STREAM_BINS && M->maxrows <= 64 && hcm_rhs_scattered(M));
+    assert(M->nblk[0] <= HCM_STREAM_BINS && M->maxrows <= 64);
+    assert(M->D.sorted == sorted && hcm_rhs_scattered(M) == !sorted);
     const size_t nx = (size_t)N * K * sizeof(double);
     const size_t na = (size_t)M->D.nB * K * sizeof(double);
     const size_t ng = (size_t)M->m * K * sizeof(double);
@@ -1547,8 +1657,8 @@ static void binned_waves(int whole)
     assert(!hcm_sweep_open(&W, &split, K, bufs, left > right ? left : right));
     assert(!hcm_diag(&split, &W, C.beta));
     assert(!memcmp(split.minv, M->minv, (size_t)M->m * sizeof(double)));
-    assert(hcm_rhs(&W, x, K, C.a0, C.g, f2, scale2, C.part) == whole);
-    if (whole)
+    assert(hcm_rhs(&W, x, K, C.a0, C.g, f2, scale2, C.part) == (whole && !sorted));
+    if (whole && !sorted)
     {
         /* Restore the shuffled columns a block at a time during residual
          * computation, including the incomplete six-row tile. */
@@ -1572,6 +1682,13 @@ static void binned_waves(int whole)
     }
     assert(!memcmp(x, copy, nx) && !memcmp(a, C.a0, na) && !memcmp(g, C.g, ng));
     assert(!memcmp(f, f2, sizeof(f)) && !memcmp(scale, scale2, sizeof(scale)));
+    if (sorted)
+    {
+        hcm_eliminated(&C.W, K, a, g, NULL);
+        hdfe_coef_rows_residual(&M->D, copy, K, a, g);
+        hcm_eliminated(&W, K, C.a0, C.g, x);
+        assert(!memcmp(a, C.a0, na) && !memcmp(x, copy, nx));
+    }
     /* Nonadjacent live directions, including a column with only its
      * last entry nonzero. Four columns still need both waves. */
     const int drop[K] = {1, 3, 0, 4, 2, 5};
@@ -1589,6 +1706,33 @@ static void binned_waves(int whole)
         hcm_apply(&C.W, g, q);
         hcm_apply(&W, g, C.beta);
         assert(!memcmp(q, C.beta, ng));
+        if (n == 0 || n == K - 1)
+        {
+            /* All columns finishing, one continuing in the middle, and
+             * a sole active column with only its last level nonzero. */
+            const int single = n ? drop[n] : -1;
+            for (int mixed = 0; mixed <= (n == 0); ++mixed)
+            {
+                const int retain = mixed ? 3 : -1;
+                double energy[K];
+                hcm_finish(&W, g, C.beta, energy, single, retain);
+                for (int k = 0; k < K; ++k)
+                {
+                    double dot = 0, magnitude = 0;
+                    for (int j = 0; j < M->m; ++j)
+                    {
+                        const int i = j * K + k;
+                        assert(C.beta[i] == (k == retain ? q[i] : 0.0));
+                        dot += g[i] * q[i];
+                        magnitude += fabs(g[i] * q[i]);
+                    }
+                    /* The two sums have different orders and at most
+                     * nnz_act row terms and m level terms. */
+                    assert(fabs(energy[k] - dot) <=
+                           (M->nnz_act + M->m) * DBL_EPSILON * magnitude);
+                }
+            }
+        }
     }
     for (int i = 0; i < HCM_BUFS - HCM_BUF_SWEEP; i++)
         hdfe_coef_buf_free(&bufs[i]);
@@ -1601,6 +1745,115 @@ static void binned_waves(int whole)
     hcm_context_free(&C);
     state_close(&S);
     design_free(&d);
+}
+
+/* Compare weighted bins to the general row sweep, including the case
+ * where a projected column has already converged during IRLS. */
+static void weighted_bins(void)
+{
+    enum { N = 199997, K = 6 };
+    const int levels[] = {98000, 90000, 97, 20};
+    design d;
+    HDFE_State S;
+    hcm_context C;
+    design_make(&d, N, 4, levels, 0, 1);
+    state_open(&S, &d, K, 1e-9, 10000);
+    assert(!hcm_setup(&C, &S, NULL, K, HDFE_COEF_PCG));
+    hcm_system *M = &C.M;
+    hcm_sweep *W = &C.W;
+    assert(hcm_bin_shape(M) && M->gw && !W->step);
+    double *p = C.g, *q = C.beta;
+    double *ref = malloc((size_t)M->m * K * sizeof(double));
+    assert(ref);
+    for (int width = 1; width <= K; width++)
+    {
+        hcm_sweep_columns(W, width);
+        for (int j = 0; j < M->m; j++)
+            for (int k = 0; k < width; k++)
+                p[j * width + k] = width > 2 && k == 1 ? 0.0 : normal();
+        for (int c = 0; c < M->ench; c++)
+            hcm_apply_chunk(W, c, p, 0, M->nk, 1, width);
+        hcm_sweep_sums(W, ref, width, 0, 1, 0);
+        hcm_apply(W, p, q);
+        assert(!memcmp(q, ref, (size_t)M->m * width * sizeof(double)));
+        for (int mixed = 0; mixed <= (width > 1); ++mixed)
+        {
+            const int retain = mixed ? 0 : -1;
+            double energy[K];
+            hcm_finish(W, p, q, energy, width == 1 ? 0 : -1, retain);
+            for (int k = 0; k < width; k++)
+            {
+                double dot = 0, magnitude = 0;
+                for (int j = 0; j < M->m; j++)
+                {
+                    const int i = j * width + k;
+                    assert(q[i] == (k == retain ? ref[i] : 0.0));
+                    dot += p[i] * ref[i];
+                    magnitude += fabs(p[i] * ref[i]);
+                }
+                assert(fabs(energy[k] - dot) <= (M->nnz_act + M->m) * DBL_EPSILON * magnitude);
+            }
+        }
+    }
+    free(ref);
+    hcm_context_free(&C);
+    state_close(&S);
+    design_free(&d);
+}
+
+/* A scalar system for each of two columns. Both trials predict that
+ * only column zero finishes. At curvature 1/8 its actual decrease is
+ * eight times the prediction and the ordinary sweep must run. */
+typedef struct
+{
+    double curvature;
+    int trials, sweeps;
+} finish_test;
+
+static void finish_apply(void *ctx, const double *p, double *q)
+{
+    finish_test *t = ctx;
+    t->sweeps++;
+    for (int k = 0; k < 2; ++k)
+        q[k] = t->curvature * p[k];
+}
+
+static void finish_trial(void *ctx, const double *p, double *q, double *energy, int single,
+                         int retain)
+{
+    finish_test *t = ctx;
+    t->trials++;
+    assert(single == -1 && retain == 1);
+    for (int k = 0; k < 2; ++k)
+    {
+        q[k] = k == retain ? t->curvature * p[k] : 0;
+        energy[k] = t->curvature * p[k] * p[k];
+    }
+}
+
+static void finish_retry(void)
+{
+    for (int retry = 0; retry <= 1; ++retry)
+    {
+        finish_test t = {retry ? 0.125 : 1.0, 0, 0};
+        double g[2] = {1, 4}, f0[2] = {256, 256}, minv = 1;
+        double work[HDFE_COEF_PCG_WORK(1, 2)], x[2];
+        unsigned char state[2] = {0};
+        ST_int steps;
+        hdfe_coef_pcg_problem P = {0};
+        P.n = 1;
+        P.K = 2;
+        P.apply = finish_apply;
+        P.apply_ctx = &t;
+        P.minv = &minv;
+        P.tolerance = 0.125;
+        P.maxiter = 1;
+        P.finish = finish_trial;
+        assert(!hdfe_coef_pcg(&P, g, x, f0, f0, work, state, &steps));
+        assert(t.trials == 1 && t.sweeps == retry && steps == 1);
+        for (int k = 0; k < 2; ++k)
+            assert(state[k] == HDFE_COEF_COLUMN_CONVERGED && x[k] == g[k] / t.curvature);
+    }
 }
 
 int main(void)
@@ -1636,8 +1889,14 @@ int main(void)
     panel_recovery(0);
     shuffled_fields();
     dense_level_masks();
-    binned_waves(0);
-    binned_waves(1);
+    packed_limits();
+    sorted_gaps();
+    active_scans();
+    binned_waves(0, 0);
+    binned_waves(1, 0);
+    binned_waves(1, 1);
+    finish_retry();
+    weighted_bins();
     assert(!live);
     puts("PASS HDFE coefficient-space methods, dispatch, limits, Break, threads, allocation "
          "failures and kept plans");

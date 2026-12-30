@@ -18,8 +18,8 @@
  * orders them (the order sets the running total when weights are negative
  * or too small to change it).
  *
- * A group of a million rows or more would keep one thread busy while the
- * others wait, so it is worked on with all of them. Unweighted: order
+ * Large groups can keep one thread busy while the others wait, so the
+ * general path shares them across threads. Unweighted: order
  * statistics of a sample of the group bracket each requested percentile
  * between two values, one parallel pass counts the values in and between
  * the brackets (their total is the number of values, which fixes the
@@ -359,10 +359,65 @@ static void cc_weighted_percentiles_sorted(cc_pair *a, size_t n, cc_quantile_sou
     }
 }
 
+/* Both buffers have room for n pairs. Return the one holding the result.
+ * Distribute by value first, then sort within bins. The bin number is
+ * nondecreasing in x, so even ties at bin boundaries stay together. The
+ * stable scatter and stable (x, w) sort give exactly the same sequence of
+ * weights for the running total as one full merge sort. */
+static cc_pair *cc_sort_pairs(cc_pair *a, cc_pair *tmp, size_t n)
+{
+    /* Aim for four pairs per bin, keeping small groups on the shared sort.
+     * At 200 observations per group, the weighted quartiles in
+     * benchmarks/ccollapse.do took 4.2 ms per million rows versus 5.6 ms. */
+    if (n < 4 * CC_BINS_LEAST)
+    {
+        ctools_wpair_sort(a, tmp, n);
+        return a;
+    }
+    double lo = a[0].x, hi = lo;
+    for (size_t i = 1; i < n; i++)
+    {
+        lo = a[i].x < lo ? a[i].x : lo;
+        hi = a[i].x > hi ? a[i].x : hi;
+    }
+    size_t bins = CC_BINS_LEAST;
+    while (bins < CC_BINS_MOST && bins * 4 < n)
+        bins *= 2;
+    /* Leave space above the largest index for rounding at the upper end. */
+    const double range = hi - lo;
+    const double scale = range > 0.0 ? (double)(bins - 1) / range : 0.0;
+    if (!(scale > 0.0 && isfinite(scale)))
+    {
+        ctools_wpair_sort(a, tmp, n);
+        return a;
+    }
+    uint32_t pos[CC_BINS_MOST];
+    memset(pos, 0, bins * sizeof(*pos));
+    for (size_t i = 0; i < n; i++)
+        pos[(uint32_t)((a[i].x - lo) * scale)]++;
+    uint32_t sum = 0;
+    for (size_t b = 0; b < bins; b++)
+    {
+        uint32_t count = pos[b];
+        pos[b] = sum;
+        sum += count;
+    }
+    for (size_t i = 0; i < n; i++)
+        tmp[pos[(uint32_t)((a[i].x - lo) * scale)]++] = a[i];
+    /* After the scatter pos[b] is the exclusive end of bin b. */
+    size_t start = 0;
+    for (size_t b = 0; b < bins; b++)
+    {
+        if (pos[b] - start > 1)
+            ctools_wpair_sort(tmp + start, a + start, pos[b] - start);
+        start = pos[b];
+    }
+    return tmp;
+}
+
 static void cc_weighted_percentiles(cc_pair *a, cc_pair *tmp, size_t n, cc_quantile_source *qs)
 {
-    ctools_wpair_sort(a, tmp, n);
-    cc_weighted_percentiles_sorted(a, n, qs);
+    cc_weighted_percentiles_sorted(cc_sort_pairs(a, tmp, n), n, qs);
 }
 
 /* ===========================================================================
@@ -414,7 +469,12 @@ static int cc_sort_pairs_parallel(cc_pair *a, cc_pair *tmp, size_t n, int team)
 
     #pragma omp parallel for schedule(static, 1) num_threads(team)
     for (int t = 0; t < team; t++)
-        ctools_wpair_sort(a + bounds[t], tmp + bounds[t], bounds[t + 1] - bounds[t]);
+    {
+        const size_t lo = bounds[t], len = bounds[t + 1] - lo;
+        cc_pair *sorted = cc_sort_pairs(a + lo, tmp + lo, len);
+        if (sorted != a + lo)
+            memcpy(a + lo, sorted, len * sizeof(*a));
+    }
 
     cc_pair *src = a, *dst = tmp;
     size_t nruns = (size_t)team;
@@ -601,6 +661,10 @@ static void cc_group_quantiles(const cc_job *job, cc_quantile_source *qs, size_t
    =========================================================================== */
 
 #define CC_LARGE_GROUP ((size_t)1 << 20)
+/* Sorting pairs pays for parallel work earlier than unweighted selection.
+ * At 200,000 rows the pooled quartiles in benchmarks/ccollapse.do took
+ * about 2.3 ms with parallel sorting versus 14 ms with a serial merge sort. */
+#define CC_LARGE_WEIGHTED_GROUP ((size_t)1 << 17)
 #define CC_SAMPLE_SIZE ((size_t)1 << 16)
 
 /* Up to this many intervals the region is found by counting comparisons */
@@ -1004,14 +1068,20 @@ stata_retcode cc_part_quantiles(const cc_stream_spec *spec, const cc_parts_view 
     /* starts[g + 1] is the next place of group g while the values move in,
      * and the start of group g + 1 afterwards */
     uint32_t *next = starts + 1;
-    for (size_t c = 0; c < view->nchunks; c++)
+    /* A single group starts at zero regardless of how many values are
+     * missing. Gathering it already counts its nonmissing values. */
+    if (groups > 1)
     {
-        const uint16_t *off = view->off + c * (view->np + 1);
-        for (size_t i = c * view->chunk + off[part], hi = c * view->chunk + off[part + 1]; i < hi; i++)
-            next[code[i] + 1] += x[i] < missval;
+        for (size_t c = 0; c < view->nchunks; c++)
+        {
+            const uint16_t *off = view->off + c * (view->np + 1);
+            const size_t base = c * view->chunk;
+            for (size_t i = base + off[part], hi = base + off[part + 1]; i < hi; i++)
+                next[code[i] + 1] += x[i] < missval;
+        }
+        for (size_t g = 0; g < groups; g++)
+            next[g + 1] += next[g];
     }
-    for (size_t g = 0; g < groups; g++)
-        next[g + 1] += next[g];
     double *plain = buffer;
     cc_pair *pairs = buffer;
     for (size_t c = 0; c < view->nchunks; c++)
@@ -1022,7 +1092,7 @@ stata_retcode cc_part_quantiles(const cc_stream_spec *spec, const cc_parts_view 
             const double v = x[i];
             if (!(v < missval))
                 continue;
-            const uint32_t place = next[code[i]]++;
+            const uint32_t place = next[groups == 1 ? 0 : code[i]]++;
             if (w)
             {
                 pairs[place].x = v;
@@ -1153,11 +1223,16 @@ stata_retcode cc_compute_quantiles(const cc_job *job)
     /* Large groups first, each with every thread: unweighted values by
      * sampled selection, weighted ones by a parallel sort */
     const int large = job->threads > 1;
+    /* When there are enough groups, sort them concurrently instead of
+     * synchronizing the whole team for every medium-sized group. */
+    const size_t large_min = w && ngroups < (size_t)job->threads
+                                 ? CC_LARGE_WEIGHTED_GROUP
+                                 : CC_LARGE_GROUP;
     size_t largest = 0;
     for (size_t g = 0; g < ngroups && failure == STATA_OK; g++)
     {
         size_t rows = starts[g + 1] - starts[g];
-        if (!large || rows < CC_LARGE_GROUP)
+        if (!large || rows < large_min)
         {
             if (rows > largest)
                 largest = rows;
@@ -1241,7 +1316,7 @@ stata_retcode cc_compute_quantiles(const cc_job *job)
             seen = failure;
             if (seen != STATA_OK)
                 continue;
-            if (large && starts[g + 1] - starts[g] >= CC_LARGE_GROUP)
+            if (large && starts[g + 1] - starts[g] >= large_min)
                 continue; /* done above */
             if ((g & 1023) == 0 && ctools_cancel_requested())
             {

@@ -14,7 +14,7 @@ first.
 | `cdistinct`, `chdfe` | [Counting values and transforming fixed effects](#counting-values-and-transforming-fixed-effects) | |
 | `cegen` | | `src/cegen/cegen_impl.h`: its calls |
 | `cencode`, `cdecode`, `cdestring` | [Recovery](RECOVERY.md) | `src/<command>/<command>_impl.c`: algorithm and argument format |
-| `cfuzzyjoin` | [Recovery](RECOVERY.md) | `src/cfuzzyjoin/cfuzzyjoin_impl.h`: its calls; `cfuzzyjoin_match.c`, `cfuzzyjoin_link.c`, `cfuzzyjoin_group.c` |
+| `cfuzzyjoin` | [Fuzzy joins](#fuzzy-joins-cfuzzyjoin), [Recovery](RECOVERY.md) | `src/cfuzzyjoin/cfuzzyjoin_impl.h` |
 | `cgenerate`, `creplace` | [Performance](PERFORMANCE.md) | `src/ctools_expr.h`, `src/cgenerate/cgenerate_impl.h` |
 | `cgeonear` | [Geodetic nearest neighbors](#geodetic-nearest-neighbors-and-distances-cgeonear) | |
 | `cimport`, `cexport` | [DTA writer](DTA_WRITER.md), [Recovery](RECOVERY.md), [file-format notes](../IO_PARITY.md) | `src/cimport/cimport_impl.c`, `src/cexport/cexport_impl.c`; other formats in `src/io/` and `src/formats/` |
@@ -87,6 +87,41 @@ clock that cannot jump backward, and writes `temp/commands/timings.csv`. Without
 `--run` it prints the Stata commands instead; after running them, use
 `python3 benchmarks/bench.py summarize-commands temp/commands --csv temp/commands/timings.csv`.
 
+## Fuzzy joins (cfuzzyjoin)
+
+Each subcommand reduces the number or cost of pairwise comparisons in a
+different way.
+
+- **Group.** `cfuzzyjoin_group.c` scans distinct strings in length order.
+  For a pair of lengths that differ by `d`, any match in at most `k` edits
+  needs at least `d` insertions. It can lose at most `k - d` bytes and
+  `2k - d` adjacent byte pairs, and gain at most `k` bytes and `2k` pairs.
+  Two 64-bit masks per string give lower bounds on these losses and gains.
+  Hash collisions weaken the bounds. Surviving pairs in different components
+  get the bounded Levenshtein calculation.
+- **Match.** `cfuzzyjoin_match.c` indexes using rows by gram. For a master
+  row whose posting lists total at least half the using row count, a linear
+  scan of the dot products emits matches in using order. Sparse rows track
+  visited indices and sort just the matches. A file weight that can give
+  a zero contribution also requires tracking visits. For unweighted dense rows,
+  squared norms of at most 65,535 guarantee that 16-bit sums suffice by
+  Cauchy–Schwarz. The Jaccard filter compares squared scores with a rounding
+  margin. The original formula scores every surviving candidate.
+- **Link.** `cfuzzyjoin_link.c` removes perfect matches from the shared
+  candidate list before scoring. With at least 512 unmatched masters and
+  512 candidates in a block, the index of the first string field can
+  amortize its 65,536 entries across many pairs. It applies when the first
+  matching variable uses bigram scores. Each distinct using bigram contributes
+  the full master count. The index fits within the workspace budget and
+  applies to unblocked searches and `required()` blocks. Other searches
+  count bigrams per pair. Score bounds preserve ties at the best score and
+  exclude ties at `minscore()`.
+
+Run `benchmarks/cfuzzyjoin.do cfuzzyjoin_performance 100 14000 3` to
+exercise the dense scan and the block index. With 14,000 names per file on
+Apple silicon, the best of three runs took 0.057 seconds for the bigram
+join at threshold 0.6 and 0.041 seconds for linkage with `required(city)`.
+
 ## Geodetic nearest neighbors and distances (cgeonear)
 
 `cgeonear` (`src/cgeonear/`) reproduces two of Robert Picard's commands:
@@ -119,6 +154,11 @@ In wide form, a result variable that exists already is kept, as `geonear`'s merg
 keeps it: the plugin fills a temporary variable in its place, and `r(skipped)`
 lists the names. `compat(geonear)` runs the installed `geonear`, which also
 accepts `strL` neighbor identifiers.
+
+When the three columns are numeric and complete and identifiers are strictly
+increasing, the loaded columns become the location table directly. Otherwise
+the plugin sorts by identifier and checks for conflicting coordinates within
+each identifier.
 
 `clear` frees what is held, and the runtime rejects calls out of order. Base
 locations come first so that `geonear`'s errors come in its order (base data,
@@ -154,20 +194,30 @@ k-th nearest exact distance found so far keeps every neighbor that can still
 be nearer. The bound (`chord_bound2()`) has margins for rounding and for
 Vincenty's sub-millimetre error. On the ellipsoid nothing is pruned beyond
 15,000 km, because Vincenty's formula is less exact near antipodes.
-Points that pass the bound get their exact distance; candidates are ranked by
-exact distance, then by location number (the rank of the identifier). The
-result equals a comparison of every base with every neighbor, and so equals
-`geonear`'s, whose regions also keep every neighbor that could be nearer. Long
-form keeps the first `nearcount()` ranked candidates or every candidate within
-`within()`, whichever is longer, then cuts at `limit()`. `within()` defaults to
-0, so a neighbor at the same place is always included.
+
+For a fixed number of neighbors, the search first keeps the shortest chords
+and one extra chord. It computes exact distances for the retained points.
+If the extra chord exceeds the bound for the worst retained distance, no
+omitted point can change the result. Otherwise the search repeats with
+exact distances, including all potential ties. Ranking uses exact distance
+and then the rank of the identifier.
+
+Long form keeps the first `nearcount()` candidates or every candidate within
+`within()`, whichever is longer, then cuts at `limit()`. The default radius
+is zero, so co-located neighbors qualify. With a positive radius the search
+uses the chord shortlist only if `limit()` exceeds `nearcount()` by at most
+one leaf. During an exact search the candidate list becomes a bounded heap
+once it reaches the limit. Verbose mode reserves one extra candidate to
+detect ties across the cutoff.
 
 Bases are searched in parallel in the order of a Morton curve (consecutive
 searches then share the tree's nodes in cache), each with its own heap and
 candidate list; results are written by base, so they do not depend on the
 thread count. The tree is built by median splits on the dimension of the
 largest extent (Hoare partitioning, so runs of co-located points split
-evenly), in OpenMP tasks above 65,536 points per node.
+evenly). For more than 20,000 neighbors the top levels divide subtrees
+among the available workers. `benchmarks/cgeonear.do` times wide and long
+searches with 150,000 bases and either 750 or 100,000 neighbors.
 
 **Tests.** `tests/c/commands/cgeonear_paths.c` compares the search with
 brute force (the same exact distances, every neighbor) for both models and
@@ -208,9 +258,24 @@ that fails rolls back an open transaction; a session DuckDB invalidated, or
 one that no longer answers after Break, is closed. Loading another library
 closes the session first (its handles belong to the old library's functions).
 
+- **Temporary views.** `make_views` checks the six input names together in
+  DuckDB's catalog. It replaces or drops a temporary view only if its object
+  ID matches the one recorded when csql created it. A second lookup records
+  the IDs of newly created views, including those created before a later
+  definition failed. The session keeps the two prepared queries and
+  executes each against the live catalog as needed. The three metadata
+  views have fixed columns. For in-memory input alone, csql also reuses
+  the other definitions when all six views belong to csql, no names
+  conflict and the projected SQL names, order and types match. DuckDB
+  binds the table functions afresh to read the current rows and metadata.
+  With no input and no views to drop, setup skips both lookups.
 - **Execution.** Statements run as pending results: the Stata thread executes
   DuckDB tasks one at a time and, between them, polls Break
   (`ctools_cancel_requested`, then `duckdb_interrupt`) and serves strL reads.
+  When DuckDB has no runnable task, the Stata thread yields, then waits
+  with an initial timeout of about 31 microseconds, doubling it up to 1 ms.
+  A strL request wakes it immediately. The short initial wait limits the
+  delay when another thread finishes the query.
   DuckDB clears an interrupt when a statement starts, so it is repeated at
   every poll until the statement ends, and no statement starts after a Break.
   A stopped scan reports an error, because an empty chunk would end its table
@@ -227,40 +292,59 @@ closes the session first (its handles belong to the old library's functions).
   thread, which serves the workers' requests.
 - **Row order.** With `preserve_insertion_order` (DuckDB's default), a plain
   `SELECT`, filter or join reads a source that reports no batch order on one
-  thread, and the C API has no way to report one. When only one DuckDB thread
-  reads a scan, the scan decodes 32 chunks ahead on a private
-  `ctools_persistent_pool` (created by the call, destroyed when it ends);
-  OpenMP is not used on DuckDB's threads, whose thread teams would outlive
-  the call.
+  thread, and the C API has no way to report one. The first reader decodes
+  one chunk while other DuckDB readers register. If it remains the only
+  reader and more than one chunk remains, it decodes up to 32 chunks ahead
+  on a private `ctools_persistent_pool` that the call releases at the end.
+  For data in memory the reader alternates between two sets of 16 chunks.
+  Workers decode one set while DuckDB consumes the other in order. If
+  `LIMIT`, Break or an error stops a scan early, cleanup waits for outstanding
+  reads before freeing the buffers, projection or bound column data.
+  OpenMP teams on DuckDB's threads would outlive the call.
   Strings from a mapped `.dta` point into the mapping, which outlives the query.
+  `benchmarks/csql.do` measures setup, scans, grouped counts and writes to
+  Stata in a warm session, with result checks outside the timed calls.
 - **Results.** Loads and `.dta` files use a materialized result, read chunk by
   chunk through `duckdb_result_get_chunk` so that DuckDB's copy is the only one;
   listings stream and keep only the rows shown. One parallel pass measures each
-  column (integer range, longest string, NUL bytes) and fixes the Stata type,
-  then `ctools_dta_write`'s producer interface pulls row groups of chunks on its
-  worker threads (`csql_result.c`), and the ado runs `use`. Parquet, CSV and
-  JSON results go through `COPY (<last statement>) TO ...`. The file is
-  published through a temporary (`ctools_output`) once the statement has ended
-  without a Break, since `COPY` moves its own file into place before a Break in
-  its last task is seen. Columns of types
-  csql does not store are cast to `VARCHAR` by wrapping the last statement,
-  which `csql_sql_last_statement` finds with the parser's quoting rules.
+  column (integer range, longest string, NUL bytes) and fixes the Stata type.
+  The workers in `ctools_dta_write` pull eight chunks per group for results
+  with fewer than eight columns and one chunk otherwise. With one chunk,
+  the writer can read a DOUBLE column directly if the measurement pass
+  found no NULLs or values outside Stata's range. The producer holds those
+  vectors and any strings until the writer releases the group. The ado
+  loads the file with `use`. To time large results from a DuckDB table,
+  memory and a file, run `do benchmarks/csql.do build 7 12 rows`.
+  Parquet, CSV and JSON results go through `COPY (<last statement>) TO ...`.
+  `ctools_output` publishes the file once the statement has ended without
+  a Break, since `COPY` moves its own file into place before a Break in its
+  last task is seen. For types csql cannot store, it casts the columns to
+  `VARCHAR` by wrapping the last statement, which `csql_sql_last_statement`
+  finds with the parser's quoting rules.
 - **Metadata.** A result column takes the variable label, format and value
   label of a source variable whose SQL name it has, from the first source the
   statements bound, then from the frames copied in.
 - **Storing into the data (`generate`, `replace`).** `stata_n` is
   `__csql_stata(obs := true)`, whose first column is `_n` (the scan's `lead`
   shifts the strL columns read on the Stata thread). The run keeps the last
-  statement's materialized result in the session, checks `_n` (a whole number
-  from 1 to `_N`, each at most once: an atomic bitmap over observations),
-  decides the target types (new: as for a load; existing: promoted, never
-  demoted) and writes a plan (`N`, `T` and `L` records in the meta file's
-  field format). The ado's `_csql_plan` defines the value labels
+  statement's materialized result in the session and checks that `_n` names
+  each observation at most once. For a BIGINT column, the measurement pass
+  checks for strictly increasing or decreasing observation numbers within
+  each chunk. If the chunk ranges are disjoint, ordered in either direction
+  and bounded by 1 and `_N`, validation is complete. Otherwise a
+  separate pass checks every observation number and marks it in an atomic
+  bitmap. New variables use the same types as a load. Existing variables
+  can widen to hold new values. The plugin writes the plan in the metadata
+  file's field format. The ado's `_csql_plan` defines the value labels
   (`st_vlmodify`), adds the variables (`st_addvar`, unfilled when every
   observation gets a value; `append` would clear the sort order) and recasts
-  promoted ones; `csql store` then stores every chunk on its own thread
-  (`safestore`/`sstore`). The SPI cannot write strL, so strL values go to a
-  file that `_csql_strls` stores with `st_sstore`. A replaced sort variable
+  promoted ones. Workers in `csql store` read the checked BIGINT observation
+  numbers directly from each chunk and write the values with `safestore`
+  or `sstore`. With a million rows and 12 threads, a single double took
+  6.6 ms to generate and 6.5 ms to replace in a warm session on Apple
+  silicon (`do benchmarks/csql.do build 9 12 store`). The SPI cannot
+  write strL, so strL values go to a file that `_csql_strls` stores
+  with `st_sstore`. A replaced sort variable
   clears the sort order (a change Stata sees on observation 1, then put back),
   as `replace` would.
 - **Frames.** The ado finds `frames.<name>` in the SQL (`_csql_frames_used`,
@@ -319,15 +403,30 @@ fail without one.
 sample and formats the count table. C counts exact distinct combinations
 without changing Stata data or observation order.
 
-`cdistinct` loads only selected keys and skips reading the marker for an
-unrestricted sample. For ordered inputs, workers count changes from the
-preceding row, including across partition boundaries. For unordered inputs,
-each worker builds an open-addressed hash table. The merge compares rows
-exactly on matching hashes and treats both signs of zero as equal. Each
-table holds at most 4,096 slots (64 KiB) below 200,000 observations and
-16,384 slots (256 KiB) otherwise. If a partition or the merged table would
-exceed its load limit, the shared sorter orders the rows for counting.
-The workload in
+`cdistinct` loads only selected keys. An unrestricted sample needs no
+marker values, so the ado reserves the marker column without filling it.
+For ordered inputs, workers count changes from the preceding row, including
+across partition boundaries.
+
+For one or two integer keys without missing values, `cdistinct`, `cegen tag()`
+and unlabeled `cegen group()` can use one bit per possible tuple per partition. The product
+of the key ranges must fit within the row count. Counting takes the union
+of the bitmaps. For tagging, each partition starts with the union of all
+earlier partitions and marks the first row that sets each remaining bit.
+The order of execution cannot change which observation receives the tag.
+For `group()`, bits in the union follow lexicographic key order. A tuple's
+number is one plus the count of earlier set bits. Each word stores its
+starting count separately so unused key combinations leave no gaps.
+
+For other unordered keys, each worker builds an open-addressed hash table.
+Each table holds at most 4,096 slots below 200,000 observations and 16,384
+otherwise. If a table fills during counting or merging, workers insert
+representatives into a shared table sized for the sample. Each slot holds
+a row number and the high 32 bits of its hash. All hash matches require
+exact comparisons, including missing codes and both signs of zero. If
+the shared table exceeds the workspace budget or cannot be allocated,
+the shared sorter orders the rows for counting.
+
 `benchmarks/cdistinct.do` compares ordered, numeric, string, mixed,
 and restricted samples against a separate frozen build.
 
@@ -674,7 +773,7 @@ step and calls the same prefix utilities (`_prefix_command`,
 
 | Call | Requires | Does | Afterwards |
 |------|----------|------|------------|
-| `cstatsby plan nby=# nvar=# kind=# wtype=# nitems=# [ilen=#] ...` | — | Loads the by() variables, the command's variables, the weight and a 0/1 marker of the command's `if`/`in`; groups the observations statsby groups (`cc_group_rows`, every subset with `subsets`); with kind `count`, `summarize`, `regress` or `mean` computes every row of the result dataset (`cstatsby_stats.c`, percentiles through `cc_compute_quantiles`), with kind `none` only the groups | phase 1 |
+| `cstatsby plan nby=# nvar=# kind=# wtype=# nitems=# [ilen=#] ...` | — | Loads the keys, command variables, weight and optional sample marker. Forms groups with `cc_group_rows_nogid` and `cc_groups_order` for each requested subset. Computes `count`, `summarize`, `regress` or `mean` results, or only the groups with kind `none`. | phase 1 |
 | `cstatsby rows` | phase 1 | Writes the observation numbers of the groups Stata runs, where each starts and its result row, into three variables of a frame the ado sizes | phase 1 |
 | `cstatsby store` | phase 1 | Writes the by() values, results and status of every row into the result frame | freed |
 | `cstatsby discard` | — | Frees everything | freed |
@@ -685,7 +784,9 @@ plugin, which frees whatever another command kept.
 ### Routes
 
 - **Fast** (`_cstatsby_fastcmd`, `_cstatsby_known`, `_cstatsby_item`):
-  plain variable names and the expressions the plugin computes. The whole
+  plain variable names and the expressions the plugin computes. For
+  `count` and `summarize`, one ordered list supplies the default names,
+  labels and plugin items without parsing a generated expression list. The whole
   sample stands for statsby's first call: `plan` sets `__cstatsby_ok` to 0
   when that call would differ (a regressor regress would omit, a weight it
   refuses), and the ado then takes the generic route. For `regress` and
@@ -694,8 +795,22 @@ plugin, which frees whatever another command kept.
   plugin cannot vouch for have status 2 and run in Stata. With `regress` and
   `mean` the last row the plugin computed also runs in Stata, so that `e()` is
   what statsby leaves.
-- **Generic**: statsby's own first call, then `plan` with kind `none`. The
-  Mata loop `_cstatsby_loop` copies each group's observations (from the main
+- **Generic** uses Stata to validate the command and name its results.
+  For unqualified, unweighted `ci means` of one variable with default or
+  direct `r()` results, one row suffices for this check. Even with no
+  usable observations the command returns the same six scalar names.
+  All estimates use the actual sample. In the one-million-row
+  `statsby_generic` case in `benchmarks/profiles.do`, checking names on
+  one row took the full command from about 41 ms to 13 ms on Apple Silicon.
+  Ordinary `ci means` on one variable and simple arithmetic on `summarize`
+  scalars use `plan` with kind `summarize`. The ado evaluates the expressions
+  on double-precision columns before storing the requested output type.
+  The last `ci` group runs in Stata to leave its legacy globals.
+  Other forms use kind `none`. The Mata loop `_cstatsby_loop` computes
+  two-variable correlations and analytic-weight means directly when it
+  recognizes every requested result. It calls `_regress` for simple robust
+  fits, leaving the last fit to `regress`. For groups that need Stata,
+  the loop copies each group's observations (from the main
   frame, by observation number) into a work frame made once with
   `frame put ... in 1/1`, runs the command with `_stata()`, and evaluates the
   expressions in the main frame. For recognized commands with explicit
@@ -711,6 +826,18 @@ The result dataset is built in a frame and replaces the data with
 are sorted as statsby's `PostGroups` leaves them (`_cstatsby_resort`).
 Mata code switches frames with `frame change` (Stata's command): Mata's frame
 functions are not in Stata 14, where the ado file must still load.
+
+Workers take smaller batches when there are few groups. Unweighted
+percentiles use `cc_compute_quantiles`. Weighted percentiles use
+`cs_order_serial` and `cs_order_spawn` from `csummarize`, including
+`summarize, detail`'s treatment of cumulative weights near a cutoff.
+Each worker reuses its own buffer. A task group keeps the buffer alive
+until all the selected buckets have been processed.
+
+`benchmarks/cstatsby.do` times 16 workloads, including groups of unequal
+size, arithmetic on results, weighted means and percentiles, and robust
+regressions. Its four-group case illustrates why the batch size matters.
+A fixed batch of 16 would give all four groups to one thread.
 
 ### Files
 

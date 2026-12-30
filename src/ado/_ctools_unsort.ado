@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! Clear a sort marker without changing values, order or the dirty flag.
 program define _ctools_unsort
     version 14.1

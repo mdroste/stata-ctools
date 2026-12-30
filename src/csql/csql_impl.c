@@ -126,12 +126,13 @@ static void csql_yield(void)
 #endif
 }
 
-/* Wait up to a millisecond for a strL request. */
-static void csql_wait(csql_ctx *ctx)
+/* A DuckDB worker finishing a task does not signal wake. Start with a
+ * short timeout, backing off to 1 ms when all workers remain busy. */
+static void csql_wait(csql_ctx *ctx, int step)
 {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += 1000000;
+    ts.tv_nsec += step < 5 ? 1000000 >> (5 - step) : 1000000;
     if (ts.tv_nsec >= 1000000000) {
         ts.tv_sec++;
         ts.tv_nsec -= 1000000000;
@@ -217,6 +218,7 @@ static int csql_execute(csql_ctx *ctx, duckdb_prepared_statement stmt, int strea
         if (pending) DK(destroy_pending)(&pending);
         return sql_error_rc(ctx);
     }
+    enum { YIELDS = 256 };
     int idle = 0;
     double start = ctools_timer_seconds(), next_report = start + 5.0, shown = -1;
     for (;;) {
@@ -251,8 +253,9 @@ static int csql_execute(csql_ctx *ctx, duckdb_prepared_statement stmt, int strea
         csql_service_once(ctx);
         if (!ctx->no_cancel && csql_break_requested(ctx)) csql_cancel(ctx);
         if (ps == DUCKDB_PENDING_NO_TASKS_AVAILABLE) {
-            if (++idle < 256) csql_yield();
-            else csql_wait(ctx);
+            if (idle < YIELDS + 5) idle++;
+            if (idle < YIELDS) csql_yield();
+            else csql_wait(ctx, idle - YIELDS);
         } else {
             idle = 0;
         }
@@ -275,19 +278,32 @@ static int csql_execute(csql_ctx *ctx, duckdb_prepared_statement stmt, int strea
     return 0;
 }
 
-/* Run one statement of setup SQL and discard its result. */
-static int csql_exec_sql(csql_ctx *ctx, const char *sql)
+static int prepare_setup(csql_ctx *ctx, const char *sql, duckdb_prepared_statement *stmt)
 {
-    duckdb_prepared_statement stmt = NULL;
-    duckdb_result res;
-    if (DK(prepare)(ctx->con, sql, &stmt) != DuckDBSuccess) {
-        const char *e = stmt ? DK(prepare_error)(stmt) : NULL;
+    if (DK(prepare)(ctx->con, sql, stmt) != DuckDBSuccess) {
+        const char *e = *stmt ? DK(prepare_error)(*stmt) : NULL;
         snprintf(ctx->error, sizeof(ctx->error), "%s", e && *e ? e : "could not prepare a statement");
-        DK(destroy_prepare)(&stmt);
+        DK(destroy_prepare)(stmt);
         return sql_error_rc(ctx) == 920 ? 920 : 198;
     }
-    int rc = csql_execute(ctx, stmt, 0, &res);
+    return 0;
+}
+
+/* Run one statement of setup SQL. On success the caller owns the result. */
+static int setup_query(csql_ctx *ctx, const char *sql, duckdb_result *res)
+{
+    duckdb_prepared_statement stmt = NULL;
+    int rc = prepare_setup(ctx, sql, &stmt);
+    if (rc) return rc;
+    rc = csql_execute(ctx, stmt, 0, res);
     DK(destroy_prepare)(&stmt);
+    return rc;
+}
+
+static int csql_exec_sql(csql_ctx *ctx, const char *sql)
+{
+    duckdb_result res;
+    int rc = setup_query(ctx, sql, &res);
     if (!rc) DK(destroy_result)(&res);
     return rc;
 }
@@ -310,17 +326,9 @@ static void csql_exec_quiet(csql_ctx *ctx, const char *sql)
  * out: 0, -1 when there is no row or the value is NULL, else an error. */
 static int scalar_text(csql_ctx *ctx, const char *sql, char *out, size_t cap)
 {
-    duckdb_prepared_statement stmt = NULL;
     duckdb_result res;
     out[0] = '\0';
-    if (DK(prepare)(ctx->con, sql, &stmt) != DuckDBSuccess) {
-        const char *e = stmt ? DK(prepare_error)(stmt) : NULL;
-        snprintf(ctx->error, sizeof(ctx->error), "%s", e && *e ? e : "could not prepare a statement");
-        DK(destroy_prepare)(&stmt);
-        return sql_error_rc(ctx) == 920 ? 920 : 198;
-    }
-    int rc = csql_execute(ctx, stmt, 0, &res);
-    DK(destroy_prepare)(&stmt);
+    int rc = setup_query(ctx, sql, &res);
     if (rc) return rc;
     rc = -1;
     duckdb_data_chunk chunk = DK(column_count)(&res) > 0 ? DK(fetch_chunk)(res) : NULL;
@@ -469,6 +477,21 @@ static int read_locals(run_locals *l)
 
 /* ------------------------------------------------------------ session */
 
+static const struct
+{
+    const char *name;
+    const char *source;
+    bool fixed_schema;
+} aliases[] = {
+    {"stata", "__csql_stata()", false},
+    {"stata_n", "__csql_stata(obs := true)", false},
+    {"stata_vars", "__csql_stata_vars()", true},
+    {"stata_labels", "__csql_stata_labels()", true},
+    {"stata_chars", "__csql_stata_chars()", true},
+    {"data", "__csql_stata()", false}
+};
+enum { ALIAS_COUNT = sizeof(aliases) / sizeof(aliases[0]), DATA_ALIAS = ALIAS_COUNT - 1 };
+
 /*
  * One in-memory DuckDB database for the Stata session. Its table functions
  * keep the address of g_ctx, which every call fills anew; between calls no
@@ -486,7 +509,9 @@ typedef struct
     int tempdir_own;       /* csql's own folder (no tempdir()): close removes it */
     int frames_db;         /* the catalog frames is attached */
     csql_source *frames;   /* frames copied in for the next run */
-    char alias_oid[6][32]; /* only replace views this session created */
+    uint64_t alias_oid[ALIAS_COUNT]; /* only replace views this session created */
+    csql_buf view_schema; /* projected names and types of the in-memory views */
+    duckdb_prepared_statement catalog[2]; /* alias lookup, indexed by views_only */
 } csql_session;
 
 static csql_session sess;
@@ -562,6 +587,8 @@ static void session_close(void)
 {
     csql_store_free();
     frames_free();
+    for (int i = 0; i < 2; i++)
+        if (sess.catalog[i]) DK(destroy_prepare)(&sess.catalog[i]);
     if (sess.con) DK(disconnect)(&sess.con);
     if (sess.db) DK(close)(&sess.db);
     csql_dta_close_all();
@@ -572,6 +599,7 @@ static void session_close(void)
     sess.con = NULL;
     sess.db = NULL;
     memset(sess.alias_oid, 0, sizeof(sess.alias_oid));
+    csql_buf_free(&sess.view_schema);
 }
 
 /* The library: a session opened by another one closes first (its handles
@@ -953,6 +981,67 @@ static int sql_names(const char *sql, const char *name)
     return 0;
 }
 
+typedef struct
+{
+    uint64_t oid;   /* temporary view, zero for a table or absent */
+    bool temporary; /* the name is taken in temp.main */
+    bool conflict;  /* also taken outside temp and frames */
+} alias_state;
+
+/* Read all six names together. Each catalog function enumerates the whole
+ * catalog even for one name. Keep the ownership check live on every call:
+ * user SQL can replace a temporary view between two calls. */
+static int read_aliases(csql_ctx *ctx, alias_state *state, bool views_only)
+{
+    const char *sql = views_only ?
+        "SELECT lower(view_name), true, view_oid::UBIGINT FROM duckdb_views() "
+        "WHERE database_name='temp' AND schema_name='main'" :
+        "SELECT lower(name), db='temp', oid FROM ("
+        "SELECT database_name AS db, schema_name, view_name AS name, view_oid::UBIGINT AS oid, internal FROM duckdb_views() "
+        "UNION ALL SELECT database_name, schema_name, table_name, 0::UBIGINT, false FROM duckdb_tables()) "
+        "WHERE ((db='temp' AND schema_name='main') OR (db NOT IN ('temp','frames') AND NOT internal)) "
+        "AND lower(name) IN ('stata','stata_n','stata_vars','stata_labels','stata_chars','data')";
+    duckdb_result res;
+    /* Reuse only the prepared SQL. Run it against the live catalog. */
+    duckdb_prepared_statement *stmt = &sess.catalog[views_only ? 1 : 0];
+    int rc = *stmt ? 0 : prepare_setup(ctx, sql, stmt);
+    if (rc) return rc;
+    rc = csql_execute(ctx, *stmt, 0, &res);
+    if (rc) {
+        DK(destroy_prepare)(stmt);
+        return rc;
+    }
+    duckdb_data_chunk chunk;
+    while ((chunk = DK(fetch_chunk)(res)) != NULL) {
+        idx_t n = DK(data_chunk_get_size)(chunk);
+        const duckdb_string_t *names = DK(vector_get_data)(DK(data_chunk_get_vector)(chunk, 0));
+        const bool *temp = DK(vector_get_data)(DK(data_chunk_get_vector)(chunk, 1));
+        const uint64_t *oids = DK(vector_get_data)(DK(data_chunk_get_vector)(chunk, 2));
+        for (idx_t i = 0; i < n; i++) {
+            size_t len = names[i].value.inlined.length;
+            const char *name = len <= 12 ? names[i].value.inlined.inlined : names[i].value.pointer.ptr;
+            for (int j = 0; j < ALIAS_COUNT; j++) {
+                if (len != strlen(aliases[j].name) || memcmp(name, aliases[j].name, len)) continue;
+                if (temp[i]) {
+                    state[j].temporary = true;
+                    state[j].oid = oids[i];
+                } else {
+                    state[j].conflict = true;
+                }
+                break;
+            }
+        }
+        DK(destroy_data_chunk)(&chunk);
+    }
+    const char *error = DK(result_error)(&res);
+    if (error && *error) {
+        snprintf(ctx->error, sizeof(ctx->error), "%s", error);
+        rc = sql_error_rc(ctx);
+    }
+    DK(destroy_result)(&res);
+    return rc;
+}
+
 /* Where a database has a table called name too: whether this call reads the
  * name as its own data, in its SQL or through a temporary view. If not, the
  * table keeps the name, for the database's own views: DuckDB stores the
@@ -961,13 +1050,8 @@ static int sql_names(const char *sql, const char *name)
 static int alias_wanted(csql_ctx *ctx, const char *name, const char *query, int *wanted)
 {
     char sql[1024], view[512];
-    snprintf(sql, sizeof(sql),
-             "SELECT name FROM (SELECT database_name AS db, table_name AS name FROM duckdb_tables() "
-             "UNION ALL SELECT database_name, view_name FROM duckdb_views() WHERE NOT internal) "
-             "WHERE lower(name)='%s' AND db NOT IN ('temp', 'frames')", name);
-    int rc = scalar_text(ctx, sql, view, sizeof(view));
+    int rc;
     *wanted = 1;
-    if (rc) return rc == -1 ? 0 : rc;
     if (!sql_names(query, name)) {
         snprintf(sql, sizeof(sql),
                  "SELECT view_name FROM duckdb_views() WHERE NOT internal AND database_name='temp' AND lower(view_name)<>'%s' "
@@ -993,67 +1077,119 @@ static int alias_wanted(csql_ctx *ctx, const char *name, const char *query, int 
  * attached database has a table so named; that one stays readable as
  * database.name. Only a temporary table or view of the user's keeps the name,
  * with a note: replacing it would destroy the user's rows. */
-static int make_alias(csql_ctx *ctx, int slot, const char *name, const char *definition, const char *query)
+static int make_alias(csql_ctx *ctx, int slot, const alias_state *state, const char *definition,
+                      const char *query, unsigned *created)
 {
-    char sql[1024], oid[32] = "";
-    snprintf(sql, sizeof(sql),
-             "SELECT view_oid::VARCHAR FROM duckdb_views() WHERE database_name='temp' AND schema_name='main' AND lower(view_name)='%s' "
-             "UNION ALL SELECT 'table' FROM duckdb_tables() WHERE database_name='temp' AND schema_name='main' AND lower(table_name)='%s'",
-             name, name);
-    int found = scalar_text(ctx, sql, oid, sizeof(oid)), rc = 0, wanted = definition != NULL;
-    if (found != 0 && found != -1) return found;
-    int owned = found == 0 && sess.alias_oid[slot][0] && !strcmp(oid, sess.alias_oid[slot]);
-    if (definition && found == 0 && !owned) {
+    const char *name = aliases[slot].name;
+    char sql[512];
+    int owned = state->oid && state->oid == sess.alias_oid[slot];
+    int wanted = definition != NULL;
+    if (definition && state->temporary && !owned) {
         snprintf(sql, sizeof(sql),
                  "{txt}(csql: %s is this session's own temporary table or view, not the data of this call; drop or rename it to read them)\n",
                  name);
         SF_display(sql);
         return 0;
     }
-    if (definition && (rc = alias_wanted(ctx, name, query, &wanted)) != 0) return rc;
+    if (definition && state->conflict) {
+        int rc = alias_wanted(ctx, name, query, &wanted);
+        if (rc) return rc;
+    }
     if (!wanted) {
         if (!owned) return 0;
         snprintf(sql, sizeof(sql), "DROP VIEW temp.main.\"%s\"", name);
-        sess.alias_oid[slot][0] = 0;
-        return csql_exec_sql(ctx, sql);
+        int rc = csql_exec_sql(ctx, sql);
+        if (!rc) sess.alias_oid[slot] = 0;
+        return rc;
     }
-    rc = csql_exec_sql(ctx, definition);
-    if (rc) return rc;
-    snprintf(sql, sizeof(sql), "SELECT view_oid::VARCHAR FROM duckdb_views() WHERE database_name='temp' AND schema_name='main' AND view_name='%s'", name);
-    return scalar_text(ctx, sql, sess.alias_oid[slot], sizeof(sess.alias_oid[slot]));
+    /* The metadata functions bind to the current call when queried. Their
+     * column names and types, unlike those of SELECT * FROM stata, are fixed. */
+    if (owned && aliases[slot].fixed_schema) return 0;
+    int rc = csql_exec_sql(ctx, definition);
+    if (!rc) *created |= 1u << slot;
+    return rc;
+}
+
+/* DuckDB binds the table functions again on each query. A view over
+ * SELECT * can keep its definition while its SQL names and types match.
+ * Compare the exact projection, including order and date conversions.
+ * A failed allocation simply leaves the views to be rebuilt. */
+static void view_schema(const csql_ctx *ctx, csql_buf *schema)
+{
+    size_t n = ctx->stata_cols ? ctx->stata_ncols : ctx->stata->nvars;
+    for (size_t i = 0; i < n; i++) {
+        const csql_meta_var *v = &ctx->stata->vars[ctx->stata_cols ? (size_t)ctx->stata_cols[i] : i];
+        char type = (char)csql_map_stata_var(v->type, v->format, ctx->datetime);
+        if (csql_buf_add(schema, &type, 1) || csql_buf_add(schema, v->sqlname, strlen(v->sqlname) + 1)) {
+            csql_buf_free(schema);
+            return;
+        }
+    }
 }
 
 static int make_views(csql_ctx *ctx, const run_locals *l, const char *query)
 {
     csql_buf b = {0};
-    int rc = 0, have = ctx->stata && ctx->stata->nvars;
-    static const char *const info[] = {"stata_vars", "stata_labels", "stata_chars"};
-    if (have) {
-        rc = make_alias(ctx, 0, "stata", "CREATE OR REPLACE TEMP VIEW stata AS SELECT * FROM __csql_stata()", query);
-        if (!rc)
-            rc = make_alias(ctx, 1, "stata_n", "CREATE OR REPLACE TEMP VIEW stata_n AS SELECT * FROM __csql_stata(obs := true)", query);
-        for (int i = 0; i < 3 && !rc; i++) {
-            char sql[160];
-            snprintf(sql, sizeof(sql), "CREATE OR REPLACE TEMP VIEW %s AS SELECT * FROM __csql_%s()", info[i], info[i]);
-            rc = make_alias(ctx, i + 2, info[i], sql, query);
-        }
-    } else {
-        make_alias(ctx, 0, "stata", NULL, query);
-        make_alias(ctx, 1, "stata_n", NULL, query);
-        for (int i = 0; i < 3; i++) {
-            char sql[160];
-            snprintf(sql, sizeof(sql), "DROP VIEW IF EXISTS temp.main.%s", info[i]);
-            make_alias(ctx, i + 2, info[i], NULL, query);
-        }
+    bool have = ctx->stata && ctx->stata->nvars;
+    bool drop_only = !have && !l->usingf[0];
+    /* With no input or owned view there is nothing to create or drop. */
+    if (drop_only) {
+        int i = 0;
+        while (i < ALIAS_COUNT && !sess.alias_oid[i]) i++;
+        if (i == ALIAS_COUNT) return 0;
     }
-    if (!rc && (l->usingf[0] || have)) {
-        csql_buf_str(&b, "CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ");
-        if (l->usingf[0]) using_reader(&b, l->usingf);
-        else csql_buf_str(&b, "__csql_stata()");
-        rc = b.p ? make_alias(ctx, 5, "data", b.p, query) : 920;
-    } else if (!rc) {
-        make_alias(ctx, 5, "data", NULL, query);
+    alias_state state[ALIAS_COUNT] = {0};
+    unsigned created = 0;
+    int rc = read_aliases(ctx, state, drop_only);
+    csql_buf schema = {0};
+    bool simple = !rc && have && !l->usingf[0];
+    bool owned = true;
+    for (int i = 0; simple && i < ALIAS_COUNT; i++) {
+        bool ours = state[i].oid && state[i].oid == sess.alias_oid[i];
+        if (state[i].conflict || (state[i].temporary && !ours)) simple = false;
+        if (!ours) owned = false;
     }
+    if (simple) view_schema(ctx, &schema);
+    bool reuse = owned && schema.len && schema.len == sess.view_schema.len &&
+                 !memcmp(schema.p, sess.view_schema.p, schema.len);
+    for (int i = 0; i < ALIAS_COUNT && !rc && !reuse; i++) {
+        char sql[160];
+        const char *definition = NULL;
+        if (i == DATA_ALIAS && l->usingf[0]) {
+            rc = csql_buf_str(&b, "CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ");
+            if (!rc) rc = using_reader(&b, l->usingf);
+            if (rc) break;
+            definition = b.p;
+        } else if (have) {
+            snprintf(sql, sizeof(sql), "CREATE OR REPLACE TEMP VIEW %s AS SELECT * FROM %s",
+                     aliases[i].name, aliases[i].source);
+            definition = sql;
+        }
+        rc = make_alias(ctx, i, &state[i], definition, query, &created);
+    }
+    /* Record only views we just made, even if a later definition failed
+     * (e.g. a missing using file). Never adopt a user's temporary view. */
+    if (created) {
+        char original[sizeof(ctx->error)];
+        if (rc) memcpy(original, ctx->error, sizeof(original));
+        alias_state fresh[ALIAS_COUNT] = {0};
+        int err = read_aliases(ctx, fresh, true);
+        if (!err) {
+            for (int i = 0; i < ALIAS_COUNT; i++) {
+                if (!(created & (1u << i))) continue;
+                sess.alias_oid[i] = fresh[i].oid;
+                if (!fresh[i].oid) {
+                    snprintf(ctx->error, sizeof(ctx->error), "could not identify temporary view %s", aliases[i].name);
+                    err = 198;
+                }
+            }
+        }
+        if (rc) memcpy(ctx->error, original, sizeof(original));
+        else rc = err;
+    }
+    csql_buf_free(&sess.view_schema);
+    if (rc) csql_buf_free(&schema);
+    else sess.view_schema = schema;
     if (rc) {
         char text[2400];
         snprintf(text, sizeof(text), "%s%s", l->usingf[0] ? "could not read the using file: " : "",

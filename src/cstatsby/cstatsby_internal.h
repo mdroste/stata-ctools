@@ -98,6 +98,7 @@ typedef struct
     csb_kind kind;
     csb_wtype wtype;
     int detail, meanonly, cons;
+    int complete; /* regress: all input rows known usable */
     const double *y;
     const double *const *x;
     size_t K;

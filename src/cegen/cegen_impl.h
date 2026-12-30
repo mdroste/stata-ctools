@@ -9,8 +9,8 @@
     plugin call ctools_plugin <sources...> <by...> [<touse>] [in],
         "cegen compute fn=<function> nsrc=# nby=# type=<storage type> ..."
 
-        Loads the sample, computes the function and keeps the result, one
-        value per loaded observation. Reports through locals of the caller
+        Loads the sample, computes the function and keeps either a common
+        value or one entry per loaded observation. Reports through caller locals
         (cegen_n, cegen_ngroups, cegen_kind, cegen_strlen, cegen_isint,
         cegen_min, cegen_max, ... and the phase times).
 

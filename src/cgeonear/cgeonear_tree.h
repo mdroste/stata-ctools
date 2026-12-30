@@ -58,7 +58,8 @@ static inline double cgeo_box_dist2(const cgeo_tree *t, size_t node, const doubl
     for (int k = 0; k < 3; k++)
     {
         double lo = b[k] - q[k], hi = q[k] - b[k + 3];
-        double d = lo > 0 ? lo : (hi > 0 ? hi : 0);
+        double d = lo > hi ? lo : hi;
+        d = d > 0 ? d : 0;
         d2 += d * d;
     }
     return d2;

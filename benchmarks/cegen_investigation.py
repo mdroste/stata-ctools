@@ -58,12 +58,14 @@ def cases(suite):
         add("pctile_alt", "pctile(x)", "p(50) altdef", reference=False)
         add("pctile_weight", "pctile(x)", "p(50) weights(w)", reference=False)
     elif suite in ("scaling", "large"):
-        for fn in "mean sd median rank mode".split():
+        for fn in "mean sd median iqr rank mode".split():
             src = "k" if fn == "mode" else "x"
             opt = "minmode" if fn == "mode" else ""
             add(fn, f"{fn}({src})", opt, reference=False)
             for group in ("g", "gs", "gfew", "gskew", "sg"):
                 add(fn+"_"+group, f"{fn}({src})", opt+f" by({group})", reference=False)
+        for name, values in (("short", "1/4"), ("repeated", "1/8 2 2"), ("long", "1/25")):
+            add("anycount_"+name, "anycount(k h x)", f"values({values})")
         for expression, opt, name in [
             ("group(g)", "", "group_one"), ("group(g h)", "", "group_two"),
             ("group(sg h)", "", "group_string"), ("tag(g)", "", "tag"),
@@ -181,7 +183,9 @@ def generate(args, out, build):
     if args.only:
         catalog = [c for c in catalog if c["name"] in args.only.split(",")]
     (out / "cases.json").write_text(json.dumps(catalog, indent=2))
+    # The standalone clock helper must be visible before the first cegen call.
     lines = ["clear all", "set more off", "set linesize 255", "set processors 4",
+             f"adopath ++ {quoted((ROOT / 'src' / 'ado').as_posix())}",
              f"adopath ++ {quoted(build.as_posix())}", "set seed 20261201",
              'di "ENV version=`c(stata_version)\' processors=`c(processors)\' maxprocessors=`c(processors_max)\'"',
              "which cegen", "which egen", "capture which gegen", f"set obs {args.rows}",

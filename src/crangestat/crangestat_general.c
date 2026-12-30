@@ -1,11 +1,8 @@
 /*
     crangestat_general.c
 
-    Windows with excludeby() classes or with weights.
-
-    The default path (crangestat_impl.c with crangestat_kernels.c) computes
-    unweighted windows that leave out at most the current row. This file
-    computes the others; the default path's results do not change.
+    Windows with excludeby() classes or weights, and the order statistics
+    shared with ordinary unweighted windows.
 
     excludeby(varlist)
         Every row of the window whose excludeby() values equal the current
@@ -53,15 +50,6 @@
 
 #include <stdint.h>
 
-/* Rows of the processing order shared out as one unit of work; a row only
- * copies the results of an earlier row of its own unit */
-#define CRS_CHUNK 512
-
-typedef struct
-{
-    double x, w;
-} crs_pair;
-
 /* Weighted prefix sums of one source over a by-group (positive weights) */
 typedef struct
 {
@@ -81,23 +69,13 @@ typedef struct
     int sparse_ok;         /* the sparse tables hold the current group */
 } crs_tables;
 
-/* Per-thread scratch for the order statistics */
-typedef struct
-{
-    double *values;      /* [max_group] */
-    crs_pair *pairs;     /* [2 * max_group]: pairs and the merge buffer */
-    int filled;          /* source gathered for the current row, or -1 */
-    size_t nfilled;
-    double total;        /* weighted: their weight */
-    int negative;        /* weighted: a weight is negative */
-} crs_scratch;
-
 /* The left-out rows of the current row's window, ascending */
 typedef struct
 {
     const perm_idx_t *pos;
     size_t k;
     perm_idx_t self;
+    size_t row; /* row requesting this window */
 } crs_excl;
 
 typedef struct
@@ -189,6 +167,33 @@ int crangestat_class_ids(stata_data *data, const int *keys, size_t nkeys, uint32
     *nclasses = 0;
     if (n == 0)
         return 0;
+
+    /* Integer IDs can index the class counts directly, with gaps, if
+     * the counts occupy no more space than one slot per observation.
+     * Fractional values and Stata missing codes use the full key order. */
+    if (nkeys == 1 && data->vars[keys[0]].type == STATA_TYPE_DOUBLE)
+    {
+        const double *x = data->vars[keys[0]].data.dbl;
+        double low = DBL_MAX, high = -DBL_MAX;
+        int invalid = 0;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(min:low) reduction(max:high) reduction(|:invalid) if (n >= 2 * MIN_OBS_PER_THREAD)
+        #endif
+        for (size_t i = 0; i < n; i++)
+        {
+            invalid |= !(fabs(x[i]) <= 0x1p53 && trunc(x[i]) == x[i]);
+            if (x[i] < low) low = x[i];
+            if (x[i] > high) high = x[i];
+        }
+        if (!invalid && high - low < n)
+        {
+            *nclasses = (size_t)(high - low) + 1;
+            for (size_t i = 0; i < n; i++)
+                cid[i] = (uint32_t)(x[i] - low);
+            return 0;
+        }
+    }
+
     for (size_t i = 0; i < n; i++)
         data->sort_order[i] = (perm_idx_t)i;
     if (ctools_order_stable(data, keys, nkeys) != STATA_OK)
@@ -207,63 +212,85 @@ int crangestat_class_ids(stata_data *data, const int *keys, size_t nkeys, uint32
     return 0;
 }
 
-/* Positions ordered by (by-group, class, position): two counting sorts. The
- * blocks of equal (by-group, class) are numbered in blk. */
+/* Stable count by exclusion class within a contiguous range of rows. */
+static void crs_sort_classes(const uint32_t *cid, size_t nclasses, size_t start, size_t end,
+                             size_t *next, perm_idx_t *order)
+{
+    memset(next, 0, (nclasses + 1) * sizeof(*next));
+    next[0] = start;
+    for (size_t i = start; i < end; i++)
+        next[cid[i] + 1]++;
+    for (size_t k = 1; k <= nclasses; k++)
+        next[k] += next[k - 1];
+    for (size_t i = start; i < end; i++)
+        order[next[cid[i]]++] = (perm_idx_t)i;
+}
+
+/* Positions ordered by (by-group, class, position). */
 static int crs_build_order(crs_ctx *c, size_t nclasses)
 {
     const crangestat_general_job *job = c->job;
     size_t n = job->nobs;
-    perm_idx_t *byclass = (perm_idx_t *)malloc(n * sizeof(perm_idx_t));
-    size_t *next = (size_t *)calloc(nclasses + 1, sizeof(size_t));
-    uint32_t *gid = (uint32_t *)malloc(n * sizeof(uint32_t));
-    c->sec = (perm_idx_t *)malloc(n * sizeof(perm_idx_t));
-    c->blk = (uint32_t *)malloc(n * sizeof(uint32_t));
-    if (!byclass || !next || !gid || !c->sec || !c->blk)
-    {
-        free(byclass);
-        free(next);
-        free(gid);
+    c->sec = malloc(n * sizeof(*c->sec));
+    c->blk = malloc(n * sizeof(*c->blk));
+    if (!c->sec || !c->blk)
         return 920;
+    size_t *next = malloc((nclasses + 1) * sizeof(*next));
+    if (!next)
+        return 920;
+
+    /* Counting inside each group saves a second sort. Only do this if
+     * clearing the counters across all groups is at most one pass over n. */
+    if (nclasses <= n / job->ngroups)
+    {
+        for (size_t g = 0; g < job->ngroups; g++)
+        {
+            size_t start = job->groups[g].start;
+            crs_sort_classes(job->cid, nclasses, start, start + job->groups[g].count,
+                             next, c->sec);
+        }
     }
-    for (size_t i = 0; i < n; i++)
-        next[job->cid[i] + 1]++;
-    for (size_t k = 1; k <= nclasses; k++)
-        next[k] += next[k - 1];
-    for (size_t i = 0; i < n; i++)
-        byclass[next[job->cid[i]]++] = (perm_idx_t)i;
+    else
+    {
+        perm_idx_t *byclass = malloc(n * sizeof(*byclass));
+        size_t *at = malloc(job->ngroups * sizeof(*at));
+        if (!byclass || !at)
+        {
+            free(byclass);
+            free(at);
+            free(next);
+            return 920;
+        }
+        crs_sort_classes(job->cid, nclasses, 0, n, next, byclass);
+        /* Use blk for the group ID until the final order is known. */
+        for (size_t g = 0; g < job->ngroups; g++)
+        {
+            at[g] = job->groups[g].start;
+            for (size_t i = at[g]; i < at[g] + job->groups[g].count; i++)
+                c->blk[i] = (uint32_t)g;
+        }
+        for (size_t q = 0; q < n; q++)
+        {
+            perm_idx_t i = byclass[q];
+            c->sec[at[c->blk[i]]++] = i;
+        }
+        free(at);
+        free(byclass);
+    }
     free(next);
 
+    size_t nblocks = 0;
     for (size_t g = 0; g < job->ngroups; g++)
-        for (size_t i = job->groups[g].start; i < job->groups[g].start + job->groups[g].count; i++)
-            gid[i] = (uint32_t)g;
-    size_t *at = (size_t *)malloc((job->ngroups ? job->ngroups : 1) * sizeof(size_t));
-    if (!at)
     {
-        free(byclass);
-        free(gid);
-        return 920;
+        size_t start = job->groups[g].start;
+        for (size_t r = start; r < start + job->groups[g].count; r++)
+        {
+            if (r == start || job->cid[c->sec[r]] != job->cid[c->sec[r - 1]])
+                nblocks++;
+            c->blk[r] = (uint32_t)(nblocks - 1);
+        }
     }
-    for (size_t g = 0; g < job->ngroups; g++)
-        at[g] = job->groups[g].start;
-    for (size_t q = 0; q < n; q++)
-    {
-        perm_idx_t i = byclass[q];
-        c->sec[at[gid[i]]++] = i;
-    }
-    free(at);
-    free(byclass);
-
-    uint32_t b = 0;
-    for (size_t r = 0; r < n; r++)
-    {
-        if (r > 0 && (gid[c->sec[r]] != gid[c->sec[r - 1]] ||
-                      job->cid[c->sec[r]] != job->cid[c->sec[r - 1]]))
-            b++;
-        c->blk[r] = b;
-    }
-    free(gid);
-    size_t nblocks = n ? (size_t)b + 1 : 0;
-    c->blk_start = (size_t *)malloc((nblocks + 1) * sizeof(size_t));
+    c->blk_start = malloc((nblocks + 1) * sizeof(*c->blk_start));
     if (!c->blk_start)
         return 920;
     for (size_t r = 0; r < n; r++)
@@ -745,54 +772,6 @@ static double crs_moment_ratio(const crs_ctx *c, int v, stat_type type, size_t l
     return m3 / (m2 * m2);
 }
 
-/* Weighted percentiles: collapse's rule, as ccollapse computes it
- * (ccollapse_quantile.c). Pairs are sorted by value, equal values by weight. */
-static inline int crs_pair_before(const crs_pair *a, const crs_pair *b)
-{
-    return a->x < b->x || (a->x == b->x && a->w < b->w);
-}
-
-static void crs_sort_pairs(crs_pair *a, crs_pair *tmp, size_t n)
-{
-    enum { CRS_RUN = 16 };
-    for (size_t lo = 0; lo < n; lo += CRS_RUN)
-    {
-        size_t hi = lo + CRS_RUN < n ? lo + CRS_RUN : n;
-        for (size_t i = lo + 1; i < hi; i++)
-        {
-            crs_pair key = a[i];
-            size_t j = i;
-            while (j > lo && crs_pair_before(&key, &a[j - 1]))
-            {
-                a[j] = a[j - 1];
-                j--;
-            }
-            a[j] = key;
-        }
-    }
-    crs_pair *src = a, *dst = tmp;
-    for (size_t width = CRS_RUN; width < n; width *= 2)
-    {
-        for (size_t lo = 0; lo < n; lo += 2 * width)
-        {
-            size_t mid = lo + width < n ? lo + width : n;
-            size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-            size_t l = lo, r = mid, out = lo;
-            while (l < mid && r < hi)
-                dst[out++] = crs_pair_before(&src[r], &src[l]) ? src[r++] : src[l++];
-            while (l < mid)
-                dst[out++] = src[l++];
-            while (r < hi)
-                dst[out++] = src[r++];
-        }
-        crs_pair *swap = src;
-        src = dst;
-        dst = swap;
-    }
-    if (src != a)
-        memcpy(a, src, n * sizeof(*a));
-}
-
 /* Percentile pct of the n sorted pairs of a with total weight W. A total of
  * zero or less (iweights) is collapse's rescaled case, with the runs of
  * equal values already turned around when W < 0 (see ccollapse). */
@@ -850,37 +829,175 @@ static double crs_weighted_percentile(const crs_pair *a, size_t n, double W, int
     return a[i].x;
 }
 
-/* Gather the kept values of source v (with their weights) into the scratch
- * buffers, once per row and source */
-static void crs_gather(const crs_ctx *c, crs_scratch *sc, int v, size_t lo, size_t hi,
-                       const crs_excl *ex)
+static int crs_compare_values(const void *a, const void *b)
 {
-    if (sc->filled == v)
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+/* Insert or erase one retained observation. Identical pairs are interchangeable.
+ * For weights, keep exactly the ordering used by ctools_wpair_sort so addition
+ * and the near-boundary tests still operate on the same sequence. */
+static void crs_order_change(crs_order *sc, const double *w, size_t i, int add)
+{
+    const double x = sc->source[i];
+    if (!crs_valid(x))
         return;
-    const double *x = c->job->source[v];
-    const double *w = c->w;
-    size_t n = 0;
-    if (!w)
+    size_t l = 0, r = sc->n;
+    if (w)
     {
-        CRS_FOR_KEPT(ex, lo, hi, p)
+        crs_pair *a = sc->pairs, item = {x, w[i]};
+        while (l < r)
         {
-            if (crs_valid(x[p]))
-                sc->values[n++] = x[p];
+            size_t mid = l + (r - l) / 2;
+            if (ctools_wpair_before(&a[mid], &item))
+                l = mid + 1;
+            else
+                r = mid;
         }
+        if (add)
+        {
+            memmove(a + l + 1, a + l, (sc->n - l) * sizeof(*a));
+            a[l] = item;
+        }
+        else
+            memmove(a + l, a + l + 1, (sc->n - l - 1) * sizeof(*a));
     }
     else
     {
+        double *a = sc->values;
+        l = crangestat_lower_bound(a, 0, sc->n, x);
+        if (add)
+        {
+            memmove(a + l + 1, a + l, (sc->n - l) * sizeof(*a));
+            a[l] = x;
+        }
+        else
+            memmove(a + l, a + l + 1, (sc->n - l - 1) * sizeof(*a));
+    }
+    if (add)
+        ++sc->n;
+    else
+        --sc->n;
+}
+
+static inline int crs_order_kept(size_t i, size_t row, int exclude_self, const uint32_t *cid)
+{
+    return cid ? cid[i] != cid[row] : !exclude_self || i != row;
+}
+
+/* Retain the intersection. The old and new rows can change membership
+ * inside it only with excludeself. Remove departures before adding arrivals
+ * so the workspace never exceeds the group size. */
+static void crs_order_slide(crs_order *sc, const double *w, size_t lo, size_t hi,
+                            size_t row, int exclude_self, const uint32_t *cid)
+{
+    /* A one-row slide replaces one value. Move only the span between
+     * the two ranks, leaving the suffix in place. The outgoing value
+     * is present, so the inclusive value interval is never empty. */
+    if (!w && !cid && !exclude_self && lo == sc->lo + 1 && hi == sc->hi + 1)
+    {
+        double old = sc->source[sc->lo], incoming = sc->source[sc->hi];
+        if (crs_valid(old) && crs_valid(incoming))
+        {
+            double *a = sc->values;
+            size_t l, r;
+            if (old < incoming)
+            {
+                crangestat_var_window(a, 0, sc->n, old, incoming, &l, &r);
+                memmove(a + l, a + l + 1, (r - l - 1) * sizeof(*a));
+                a[r - 1] = incoming;
+            }
+            else if (old > incoming)
+            {
+                crangestat_var_window(a, 0, sc->n, incoming, old, &l, &r);
+                memmove(a + l + 1, a + l, (r - l - 1) * sizeof(*a));
+                a[l] = incoming;
+            }
+            return;
+        }
+    }
+    for (size_t i = sc->lo; i < lo; ++i)
+        if (crs_order_kept(i, sc->row, exclude_self, cid))
+            crs_order_change(sc, w, i, 0);
+    for (size_t i = hi; i < sc->hi; ++i)
+        if (crs_order_kept(i, sc->row, exclude_self, cid))
+            crs_order_change(sc, w, i, 0);
+    if (!cid && exclude_self)
+    {
+        size_t left = lo > sc->lo ? lo : sc->lo;
+        size_t right = hi < sc->hi ? hi : sc->hi;
+        if (row >= left && row < right)
+            crs_order_change(sc, w, row, 0);
+        if (sc->row >= left && sc->row < right)
+            crs_order_change(sc, w, sc->row, 1);
+    }
+    for (size_t i = lo; i < sc->lo; ++i)
+        if (crs_order_kept(i, row, exclude_self, cid))
+            crs_order_change(sc, w, i, 1);
+    for (size_t i = sc->hi; i < hi; ++i)
+        if (crs_order_kept(i, row, exclude_self, cid))
+            crs_order_change(sc, w, i, 1);
+}
+
+static void crs_order_prepare(crs_order *sc, const double *x, const double *w, size_t lo,
+                              size_t hi, size_t row, int exclude_self, const uint32_t *cid,
+                              const crs_excl *ex)
+{
+    if (sc->source == x && sc->row == row)
+        return;
+
+    /* Each change shifts part of the array. Cap that work at 16 edge
+     * changes, enough for the 10 in benchmarks/crangestat.do's densepeers
+     * (40,000 rows, one thread, about 0.015 s vs 0.033 s rebuilding).
+     * For isolated unweighted windows use selection until a second nearby
+     * query gives a reason to sort. */
+    size_t left = lo > sc->lo ? lo - sc->lo : sc->lo - lo;
+    size_t right = hi > sc->hi ? hi - sc->hi : sc->hi - hi;
+    int nearby = sc->source == x && lo < sc->hi && sc->lo < hi &&
+                 left + right <= 16 && (!cid || cid[row] == cid[sc->row]);
+    if (nearby && sc->sorted)
+        crs_order_slide(sc, w, lo, hi, row, exclude_self, cid);
+    else
+    {
+        size_t n = 0;
+        if (w)
+        {
+            /* For distant windows the exclusion list already identifies
+             * the retained spans. Avoid looking up each row's class. */
+            CRS_FOR_KEPT(ex, lo, hi, i)
+            {
+                if (crs_valid(x[i]))
+                    sc->pairs[n++] = (crs_pair){x[i], w[i]};
+            }
+            ctools_wpair_sort(sc->pairs, sc->pairs + sc->capacity, n);
+        }
+        else
+        {
+            CRS_FOR_KEPT(ex, lo, hi, i)
+            {
+                if (crs_valid(x[i]))
+                    sc->values[n++] = x[i];
+            }
+            /* Start a sort only if at least half the new span survives
+             * the change. With 25-row groups and ties of 16, sorting
+             * short-lived windows cost 5.2 ms vs 3.3 ms for selection
+             * (benchmarks/crangestat.do groups, shortties, 1 thread). */
+            sc->sorted = nearby && left + right <= (hi - lo) / 2;
+            if (sc->sorted)
+                qsort(sc->values, n, sizeof(double), crs_compare_values);
+        }
+        sc->n = n;
+    }
+    sc->source = x;
+    sc->lo = lo;
+    sc->hi = hi;
+    sc->row = row;
+    if (w)
+    {
+        const size_t n = sc->n;
         double W = 0.0;
         int negative = 0;
-        CRS_FOR_KEPT(ex, lo, hi, p)
-        {
-            if (!crs_valid(x[p]))
-                continue;
-            sc->pairs[n].x = x[p];
-            sc->pairs[n].w = w[p];
-            n++;
-        }
-        crs_sort_pairs(sc->pairs, sc->pairs + c->max_group, n);
         for (size_t i = 0; i < n; i++)
         {
             W += sc->pairs[i].w;
@@ -905,24 +1022,56 @@ static void crs_gather(const crs_ctx *c, crs_scratch *sc, int v, size_t lo, size
         }
         sc->total = W;
         sc->negative = negative;
+        sc->sorted = !negative;
     }
-    sc->filled = v;
-    sc->nfilled = n;
 }
 
-static double crs_percentile(const crs_ctx *c, crs_scratch *sc, int v, int pct, size_t lo,
-                             size_t hi, const crs_excl *ex)
+static double crs_percentile(crs_order *sc, int pct)
 {
-    crs_gather(c, sc, v, lo, hi, ex);
-    size_t n = sc->nfilled;
-    if (n == 0)
+    size_t n = sc->n;
+    if (!n)
         return SV_missval;
-    if (!c->w)
+    if (sc->pairs)
+        return crs_weighted_percentile(sc->pairs, n, sc->total, sc->negative, pct);
+    if (!sc->sorted)
         return crangestat_compute_percentile(sc->values, n, (double)pct);
-    return crs_weighted_percentile(sc->pairs, n, sc->total, sc->negative, pct);
+
+    size_t np = n * (size_t)pct, k = np / 100;
+    return np % 100 ? sc->values[k] : (sc->values[k - 1] + sc->values[k]) / 2.0;
 }
 
-static double crs_value(const crs_ctx *c, const crs_tables *tb, crs_scratch *sc,
+static double crs_order_stat(stat_type type, const double *x, const double *w, size_t lo,
+                             size_t hi, const crs_excl *ex, int exclude_self, const uint32_t *cid,
+                             crs_order *sc)
+{
+    if (hi <= lo)
+        return SV_missval;
+    crs_order_prepare(sc, x, w, lo, hi, ex->row, exclude_self, cid, ex);
+    if (type == STAT_IQR)
+    {
+        double p25 = crs_percentile(sc, 25);
+        double p75 = crs_percentile(sc, 75);
+        if (p25 >= SV_missval || p75 >= SV_missval)
+            return SV_missval;
+        return p75 - p25;
+    }
+    return crs_percentile(sc, crs_pct_of(type));
+}
+
+double crangestat_order_stat(stat_type type, const double *x, size_t lo, size_t hi,
+                             size_t row, int exclude_self, crs_order *sc)
+{
+    crs_excl ex = {.row = row};
+    if (exclude_self && row >= lo && row < hi)
+    {
+        ex.self = (perm_idx_t)row;
+        ex.pos = &ex.self;
+        ex.k = 1;
+    }
+    return crs_order_stat(type, x, NULL, lo, hi, &ex, exclude_self, NULL, sc);
+}
+
+static double crs_value(const crs_ctx *c, const crs_tables *tb, crs_order *sc,
                         const stat_spec *spec, size_t gs, size_t lo, size_t hi,
                         const crs_excl *ex, int o1)
 {
@@ -947,19 +1096,9 @@ static double crs_value(const crs_ctx *c, const crs_tables *tb, crs_scratch *sc,
     case STAT_SKEWNESS:
     case STAT_KURTOSIS:
         return crs_moment_ratio(c, v, type, lo, hi, ex);
-    case STAT_IQR:
-    {
-        double p25 = crs_percentile(c, sc, v, 25, lo, hi, ex);
-        double p75 = crs_percentile(c, sc, v, 75, lo, hi, ex);
-        if (p25 >= SV_missval || p75 >= SV_missval)
-            return SV_missval;
-        return p75 - p25;
-    }
     default:
-    {
-        int pct = crs_pct_of(type);
-        return pct ? crs_percentile(c, sc, v, pct, lo, hi, ex) : SV_missval;
-    }
+        return crs_order_stat(type, c->job->source[v], c->w, lo, hi, ex,
+                              c->job->config->exclude_self, c->job->cid, sc);
     }
 }
 
@@ -994,13 +1133,14 @@ static void crs_build_tables(const crs_ctx *c, crs_tables *tb, size_t g, size_t 
 
 /* Processing positions [r0, r1) of the by-group whose rows with a key are
  * [gs, ge). Returns 1 when Break was pressed. */
-static int crs_rows(const crs_ctx *c, const crs_tables *tb, crs_scratch *sc, size_t gs,
+static int crs_rows(const crs_ctx *c, const crs_tables *tb, crs_order *sc, size_t gs,
                     size_t ge, int o1, size_t r0, size_t r1)
 {
     const crangestat_general_job *job = c->job;
     const crangestat_config *cfg = job->config;
     const double *key = job->key;
-    size_t prev = SIZE_MAX, prev_lo = 0, prev_hi = 0;
+    sc->source = NULL;
+    size_t prev = SIZE_MAX, prev_lo = gs, prev_hi = gs;
     uint32_t prev_blk = 0;
     for (size_t r = r0; r < r1; r++)
     {
@@ -1011,33 +1151,31 @@ static int crs_rows(const crs_ctx *c, const crs_tables *tb, crs_scratch *sc, siz
         if (key_val >= SV_missval)
             continue;
 
-        size_t lo, hi;
-        if (cfg->var_bounds)
+        size_t lo = prev_lo, hi = prev_hi;
+        double low = cfg->var_bounds ? job->source[cfg->low_src][i]
+                     : crangestat_interval_bound(key_val, cfg->interval_low, cfg->low_is_missing, 0);
+        double high = cfg->var_bounds ? job->source[cfg->high_src][i]
+                      : crangestat_interval_bound(key_val, cfg->interval_high, cfg->high_is_missing, 1);
+        crangestat_window_near(key, gs, ge, low, high, &lo, &hi);
+
+        /* A repeated window in this class also has the same exclusions. */
+        uint32_t blk = c->sec ? c->blk[r] : 0;
+        if (prev != SIZE_MAX && lo == prev_lo && hi == prev_hi &&
+            (c->sec ? blk == prev_blk : !cfg->exclude_self))
         {
-            crangestat_var_window(key, gs, ge, job->source[cfg->low_src][i],
-                                  job->source[cfg->high_src][i], &lo, &hi);
-        }
-        else
-        {
-            double low = crangestat_interval_bound(key_val, cfg->interval_low,
-                                                   cfg->low_is_missing, 0);
-            double high = crangestat_interval_bound(key_val, cfg->interval_high,
-                                                    cfg->high_is_missing, 1);
-            lo = crangestat_lower_bound(key, gs, ge, low);
-            hi = crangestat_upper_bound(key, gs, ge, high);
-            if (hi < lo)
-                hi = lo;
+            for (size_t s = 0; s < job->nstats; s++)
+                job->result[s][i] = job->result[s][prev];
+            continue;
         }
 
         crs_excl ex;
+        ex.row = i;
         ex.pos = NULL;
         ex.k = 0;
-        uint32_t blk = 0;
         if (c->sec)
         {
             /* the rows of this class in the by-group are a block of sec, in
              * ascending positions; those in the window are left out */
-            blk = c->blk[r];
             size_t bs = c->blk_start[blk], be = c->blk_start[blk + 1];
             size_t c0 = crs_lower_pos(c->sec, bs, be, lo);
             size_t c1 = crs_lower_pos(c->sec, c0, be, hi);
@@ -1051,14 +1189,8 @@ static int crs_rows(const crs_ctx *c, const crs_tables *tb, crs_scratch *sc, siz
             ex.k = 1;
         }
 
-        int same = prev != SIZE_MAX && lo == prev_lo && hi == prev_hi &&
-                   (c->sec ? blk == prev_blk : !cfg->exclude_self);
         for (size_t s = 0; s < job->nstats; s++)
-        {
-            job->result[s][i] = same ? job->result[s][prev]
-                                     : crs_value(c, tb, sc, &job->specs[s], gs, lo, hi, &ex, o1);
-        }
-        sc->filled = -1;
+            job->result[s][i] = crs_value(c, tb, sc, &job->specs[s], gs, lo, hi, &ex, o1);
         prev = i;
         prev_lo = lo;
         prev_hi = hi;
@@ -1216,6 +1348,10 @@ int crangestat_compute_general(const crangestat_general_job *job)
         if (count > c.max_group)
             c.max_group = count;
     }
+    /* One representative suffices for a whole group, including weighted
+     * percentiles. Leave-one-out queries still depend on the current row. */
+    const int whole = !job->cid && !cfg->exclude_self && !cfg->var_bounds &&
+                      cfg->low_is_missing && cfg->high_is_missing;
     /* Prefix sums and sparse tables pay off from groups of 64 rows */
     int tables = c.max_group >= CRANGESTAT_PREFIX_SUM_THRESHOLD;
     for (size_t s = 0; s < job->nstats; s++)
@@ -1224,7 +1360,7 @@ int crangestat_compute_general(const crangestat_general_job *job)
         stat_type type = job->specs[s].type;
         if (crs_uses_sums(type) && tables)
             c.needs_prefix[v] = 1, c.any_prefix = 1;
-        else if ((type == STAT_MIN || type == STAT_MAX) && tables)
+        else if ((type == STAT_MIN || type == STAT_MAX) && tables && !whole)
             c.needs_sparse[v] = 1, c.any_sparse = 1;
         else if (type == STAT_IQR || crs_pct_of(type))
             c.needs_values[v] = 1, c.any_values = 1;
@@ -1275,24 +1411,21 @@ int crangestat_compute_general(const crangestat_general_job *job)
         size_t table_bytes = 0;
         if (tables)
         {
-            size_t levels = 1;
-            while (levels < CRANGESTAT_SPARSE_TABLE_LOG && ((size_t)1 << levels) <= c.max_group)
-                levels++;
             for (size_t v = 0; v < nsource; v++)
             {
                 if (c.needs_prefix[v])
                     table_bytes += (c.max_group + 1) * 4 * sizeof(double);
                 if (c.needs_sparse[v])
-                    table_bytes += 2 * levels * c.sparse_max * sizeof(double);
+                    table_bytes += crangestat_sparse_bytes(c.sparse_max);
             }
         }
         int threads = ctools_workspace_threads(job->threads, cross ? ngroups : c.max_group,
                                                scratch_bytes + (cross ? table_bytes : 0));
-        if (threads < 1)
+        if (threads < 1 || (whole && !cross))
             threads = 1;
         int ntables = cross ? threads : 1;
 
-        crs_scratch *scratch = (crs_scratch *)calloc((size_t)threads, sizeof(crs_scratch));
+        crs_order *scratch = (crs_order *)calloc((size_t)threads, sizeof(crs_order));
         crs_tables *tb = (crs_tables *)calloc((size_t)ntables, sizeof(crs_tables));
         if (!scratch || !tb)
         {
@@ -1303,7 +1436,7 @@ int crangestat_compute_general(const crangestat_general_job *job)
         }
         for (int t = 0; t < threads && !rc; t++)
         {
-            scratch[t].filled = -1;
+            scratch[t].capacity = c.max_group;
             if (c.any_values && !c.w)
             {
                 scratch[t].values = (double *)malloc((c.max_group ? c.max_group : 1) * sizeof(double));
@@ -1325,7 +1458,8 @@ int crangestat_compute_general(const crangestat_general_job *job)
         if (!rc && cross)
         {
             #ifdef _OPENMP
-            #pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+            size_t batch = crs_group_batch(c.max_group);
+            #pragma omp parallel for schedule(dynamic, batch) num_threads(threads)
             #endif
             for (size_t g = 0; g < ngroups; g++)
             {
@@ -1361,7 +1495,10 @@ int crangestat_compute_general(const crangestat_general_job *job)
                 if (o1)
                     crs_build_tables(&c, &tb[0], g, gs, ge - gs);
                 size_t r0 = gs, r1 = gs + job->groups[g].count;
-                size_t nchunks = (r1 - r0 + CRS_CHUNK - 1) / CRS_CHUNK;
+                /* Reuse stays local to crs_rows. Keep a whole group in
+                 * one chunk so even a large sample is sorted only once. */
+                size_t chunk = whole ? r1 - r0 : CRS_CHUNK;
+                size_t nchunks = (r1 - r0 + chunk - 1) / chunk;
                 #ifdef _OPENMP
                 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (r1 - r0 > CRANGESTAT_PARALLEL_THRESHOLD)
                 #endif
@@ -1374,8 +1511,8 @@ int crangestat_compute_general(const crangestat_general_job *job)
                     #else
                     int tid = 0;
                     #endif
-                    size_t a = r0 + k * CRS_CHUNK;
-                    size_t b = a + CRS_CHUNK < r1 ? a + CRS_CHUNK : r1;
+                    size_t a = r0 + k * chunk;
+                    size_t b = a + chunk < r1 ? a + chunk : r1;
                     if (crs_rows(&c, &tb[0], &scratch[tid], gs, ge, o1, a, b))
                         atomic_store_explicit(&stop, 1, memory_order_relaxed);
                 }

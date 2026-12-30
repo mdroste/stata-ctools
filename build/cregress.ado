@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! original: Stata's regress (regress.ado 1.6.4, December 1, 2025)
 *! original: Stata's areg (areg.ado 2.6.5, January 7, 2026)
 *! original: see help cregress for details

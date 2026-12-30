@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! original: psmatch2 4.1.0 (June 11, 2026) by Edwin Leuven and Barbara Sianesi
 *! original: see help cpsmatch for details
 
@@ -1741,17 +1741,24 @@ void _cpsmatch_overlap(string scalar d, string rowvector vars)
         all(colmax(c):>colmin(c)) & all(colmax(t):>colmin(t))) st_local("asis","asis")
 }
 
+// Make frame name the current frame. This is a Stata command because Mata's
+// frame functions are not in Stata 14, where this file must still load.
+void _cpsmatch_frame(string scalar name)
+{
+    stata("frame change " + name)
+}
+
 void _cpsmatch_copy(string scalar fr, string rowvector vars, string scalar sample,
                     real scalar count)
 {
     string scalar main
     real scalar n, lo, hi, block, binary, dest
     real matrix X
-    main = st_framecurrent()
+    main = c("frame")
     n = st_nobs()
-    st_framecurrent(fr)
+    _cpsmatch_frame(fr)
     st_addobs(count-1, 1)
-    st_framecurrent(main)
+    _cpsmatch_frame(main)
     // Bound the transfer matrix to about 8 MiB even for wide models.
     block = max((1, floor(1048576 / cols(vars))))
     binary = 1
@@ -1762,10 +1769,10 @@ void _cpsmatch_copy(string scalar fr, string rowvector vars, string scalar sampl
         else X = st_data((lo,hi), vars, sample)
         if (!rows(X)) continue
         if (binary) binary = !any((X[,1] :!= 0) :& (X[,1] :!= 1))
-        st_framecurrent(fr)
+        _cpsmatch_frame(fr)
         st_store((dest,dest+rows(X)-1), ., X)
         dest = dest + rows(X)
-        st_framecurrent(main)
+        _cpsmatch_frame(main)
     }
     st_local("binary", strofreal(binary))
 }
@@ -1797,11 +1804,11 @@ void _cpsmatch_scores(string scalar fr, string scalar sample, real scalar restri
     string scalar main
     real scalar target
     real colvector score, keep, obs
-    main = st_framecurrent()
-    st_framecurrent(fr)
+    main = c("frame")
+    _cpsmatch_frame(fr)
     score = st_data(., "_pscore")
     if (restricted) keep = st_data(., sample)
-    st_framecurrent(main)
+    _cpsmatch_frame(main)
     // Map the compact frame back in sample order, leaving other rows missing.
     if (rows(score) == st_nobs()) {
         obs = .

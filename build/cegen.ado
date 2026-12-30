@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! original: Stata's egen (egen.ado 3.4.2, April 13, 2020)
 *! original: egen xtile() 2.1 (January 14, 2019) from egenmore by Ulrich Kohler and Nicholas J. Cox
 *! original: see help cegen for details
@@ -636,7 +636,9 @@ program define _cegen_impl
         if inlist("`fcn'", "rowmax", "rowmin", "anyvalue") local rule "promote"
         if "`fcn'" == "anycount" {
             local type0 "byte"
-            local rule "promote"
+            * Even repeated values can contribute at most once per list
+            * entry and source. Check the actual range only above 100.
+            if `nsrcvars' * `: word count `values'' > 100 local rule "promote"
         }
         if "`fcn'" == "anymatch" local type0 "byte"
     }
@@ -931,7 +933,9 @@ program define _cegen_impl
 
     local threads_opt ""
     if `nthreads' > 0 local threads_opt "threads(`nthreads')"
-    local stats = cond(inlist("`rule'", "promote", "auto"), "stats", "")
+    * Only integer promotion and automatic storage need a result range.
+    local stats = cond("`rule'" == "auto" | ("`rule'" == "promote" & ///
+        !inlist("`type0'", "float", "double")), "stats", "")
     local listlen : length local cegen_list
     mata: st_local("punctlen", strofreal(strlen(st_local("cegen_punct"))))
     if `__timing' quietly _ctools_clock __t_plugin

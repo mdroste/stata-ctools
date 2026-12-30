@@ -85,6 +85,26 @@ static int crangestat_store_results(const stat_spec *specs, double *const *resul
 static int crangestat_rows_presorted(const stata_data *d, size_t nkeys)
 {
     const size_t n = d->nobs;
+    /* Time alone or one numeric panel ID plus time. Compare the two
+     * columns directly, including distinct extended missing codes. */
+    if (nkeys <= 2 && d->vars[0].type == STATA_TYPE_DOUBLE)
+    {
+        const double *time = d->vars[nkeys - 1].data.dbl;
+        const double *id = nkeys == 2 ? d->vars[0].data.dbl : NULL;
+        int bad = 0;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(|:bad) if (n >= 2 * MIN_OBS_PER_THREAD)
+        #endif
+        for (size_t i = 0; i < n; i++)
+        {
+            if (bad) continue;
+            if ((time[i] == 0 && signbit(time[i])) || (id && id[i] == 0 && signbit(id[i])))
+                bad = 1;
+            if (i && (id && id[i] != id[i - 1] ? id[i] < id[i - 1] : time[i] < time[i - 1]))
+                bad = 1;
+        }
+        return !bad;
+    }
     int *keys = (int *)malloc((nkeys ? nkeys : 1) * sizeof(int));
     if (!keys) return 0;
     for (size_t k = 0; k < nkeys; k++) keys[k] = (int)k;
@@ -104,6 +124,134 @@ static int crangestat_rows_presorted(const stata_data *d, size_t nkeys)
     }
     free(keys);
     return !unsorted;
+}
+
+/* Count-only queries do not need the two centered moment arrays. The
+ * caller owns all three buffers. On failure it can fall back to a scan. */
+static int crs_alloc_prefix(prefix_arrays *pa, size_t count, int kind)
+{
+    if (kind & CRS_MOMENTS)
+    {
+        pa->prefix_sum = malloc((count + 1) * sizeof(double));
+        pa->prefix_sum2 = malloc((count + 1) * sizeof(double));
+    }
+    pa->prefix_count = malloc((count + 1) * sizeof(size_t));
+    if (pa->prefix_count && (!(kind & CRS_MOMENTS) || (pa->prefix_sum && pa->prefix_sum2)))
+        return 1;
+    free(pa->prefix_sum);
+    free(pa->prefix_sum2);
+    free(pa->prefix_count);
+    *pa = (prefix_arrays){0};
+    return 0;
+}
+
+/* Read-only inputs for a sorted group. Each worker owns its work buffer
+ * and writes a disjoint span of the results, also in sorted order. */
+typedef struct
+{
+    const crangestat_config *cfg;
+    const double *key;
+    double *const *source;
+    double *const *result;
+    const stat_spec *specs;
+    size_t nstats;
+    const int *has_prefix;
+    const prefix_arrays *prefix;
+    const sparse_table *sparse;
+} crs_plain;
+
+static void crs_plain_rows(const crs_plain *c, size_t start, size_t end, size_t from,
+                           size_t to, double *work)
+{
+    const crangestat_config *cfg = c->cfg;
+    const double *key = c->key;
+    const int exclude = cfg->exclude_self;
+    size_t lo = start, hi = start;
+    crs_order order = {.values = work};
+    const double *first_source = NULL;
+    size_t first = start;
+    int use_hint = 0;
+    const int can_repeat = !exclude && !cfg->var_bounds;
+    const int whole = can_repeat && cfg->low_is_missing && cfg->high_is_missing;
+    for (size_t i = from; i < to;)
+    {
+        size_t next = i + 1;
+        if (whole)
+            next = to;
+        else if (can_repeat)
+            while (next < to && key[next] == key[i])
+                ++next;
+        size_t prev_lo = lo, prev_hi = hi;
+        if (cfg->var_bounds)
+        {
+            /* Disjoint windows predict another large jump. Search both
+             * ends independently until neighboring ranges overlap again. */
+            double low = c->source[cfg->low_src][i], high = c->source[cfg->high_src][i];
+            if (use_hint)
+                crangestat_window_near(key, start, end, low, high, &lo, &hi);
+            else
+                crangestat_var_window(key, start, end, low, high, &lo, &hi);
+            use_hint = lo <= prev_hi && prev_lo <= hi;
+        }
+        else
+        {
+            const double low = crangestat_interval_bound(key[i], cfg->interval_low,
+                                                         cfg->low_is_missing, 0);
+            const double high = crangestat_interval_bound(key[i], cfg->interval_high,
+                                                          cfg->high_is_missing, 1);
+            /* A chunk may start far into the group. After the first row the
+             * endpoints slide forward unless an offset overflows. */
+            if ((i == from && from != start) || (lo > start && key[lo - 1] >= low))
+                lo = crangestat_lower_bound(key, start, end, low);
+            if ((i == from && from != start) || (hi > start && key[hi - 1] > high))
+                hi = crangestat_upper_bound(key, start, end, high);
+            while (lo < end && key[lo] < low) ++lo;
+            if (high == DBL_MAX) hi = end;
+            while (hi < end && key[hi] <= high) ++hi;
+        }
+
+        /* Equal index ranges can arise even from different bound values. */
+        int same = !exclude && i > from && lo == prev_lo && hi == prev_hi;
+        /* A first sort on the final run would have no subsequent slide.
+         * Keep an already sorted sample, otherwise use selection. */
+        if (next == to && !order.sorted)
+            order.source = NULL;
+        for (size_t s = 0; s < c->nstats; ++s)
+        {
+            const int v = c->specs[s].source_var_idx;
+            const stat_type type = c->specs[s].type;
+            const double *x = c->source[v];
+            double value;
+            if (same)
+                value = c->result[s][i - 1];
+            else if (crangestat_stat_needs_work_array(type))
+                value = crangestat_order_stat(type, x, lo, hi, i, exclude, &order);
+            else if (c->prefix && c->has_prefix[v] && crangestat_prefix_kind(type))
+                value = crangestat_compute_stat_with_prefix(type, &c->prefix[v], x, start,
+                                                            lo, hi, i, exclude);
+            else if (c->sparse && c->sparse[v].prefix && crangestat_stat_uses_sparse_table(type))
+                value = crangestat_compute_minmax_with_sparse(type, &c->sparse[v], x, start,
+                                                              lo, hi, i, exclude);
+            else if (type == STAT_FIRSTNM && !exclude)
+            {
+                /* [prev_lo, first) was all missing. A forward window
+                 * need only scan past that gap, even if hi retreated. */
+                if (x != first_source || lo < prev_lo || lo > first)
+                    first = lo;
+                first_source = x;
+                while (first < hi && !(x[first] < SV_missval))
+                    ++first;
+                value = first < hi ? x[first] : SV_missval;
+            }
+            else
+                value = crangestat_compute_window_stat_simple(type, x, lo, hi, i, exclude);
+            double *out = c->result[s];
+            out[i] = value;
+            for (size_t j = i + 1; j < next; ++j)
+                out[j] = value;
+        }
+        i = next;
+    }
 }
 
 ST_retcode crangestat_main(const char *args)
@@ -466,6 +614,7 @@ ST_retcode crangestat_main(const char *args)
 
     /* rangestat's r(2000): no observation of the sample has a key (the ado
      * file gives the rows outside if/in a missing key) */
+    int missing_keys = 0;
     if (filtered.data.vars[nby].missing_state != CTOOLS_MISSING_NONE) {
         const double *keys = filtered.data.vars[nby].data.dbl;
         size_t keyed = 0;
@@ -474,6 +623,7 @@ ST_retcode crangestat_main(const char *args)
         #endif
         for (size_t i = 0; i < nobs; i++)
             keyed += keys[i] < SV_missval;
+        missing_keys = keyed != nobs;
         if (!keyed) {
             ctools_filtered_data_free(&filtered);
             free(load_indices);
@@ -641,20 +791,29 @@ ST_retcode crangestat_main(const char *args)
             ctools_error_alloc(CRANGESTAT_MODULE);
             return 920;
         }
-        /* Initialize to missing */
-        for (size_t i = 0; i < nobs; i++) {
-            result_data[s][i] = SV_missval;
-        }
+    }
+
+    /* The univariate kernels write every statistic at every valid key.
+     * Multivariate fits can leave individual columns undefined. */
+    if (multi || missing_keys) {
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) if (nobs >= 2 * MIN_OBS_PER_THREAD)
+        #endif
+        for (size_t s = 0; s < nstats; s++)
+            for (size_t i = 0; i < nobs; i++)
+                result_data[s][i] = SV_missval;
     }
 
     /* === Group Detection Phase === */
     double groups_start = ctools_timer_seconds();
 
     size_t ngroups = 1;
-    groups = (group_info *)malloc((nobs + 1) * sizeof(group_info));
-    size_t *group_starts = (size_t *)malloc((nobs + 1) * sizeof(size_t));
-    int *group_keys = (int *)malloc((nby > 0 ? nby : 1) * sizeof(int));
-    if (!groups || !group_starts || !group_keys) {
+    const int numeric_id = nby == 1 && filtered.data.vars[0].type == STATA_TYPE_DOUBLE;
+    const int generic = nby && !numeric_id;
+    groups = malloc((nby ? nobs : 1) * sizeof(*groups));
+    size_t *group_starts = generic ? malloc((nobs + 1) * sizeof(*group_starts)) : NULL;
+    int *group_keys = generic ? malloc(nby * sizeof(*group_keys)) : NULL;
+    if (!groups || (generic && (!group_starts || !group_keys))) {
         free(groups);
         free(group_starts);
         free(group_keys);
@@ -672,7 +831,18 @@ ST_retcode crangestat_main(const char *args)
         return 920;
     }
 
-    if (nby > 0) {
+    if (numeric_id) {
+        /* The sort has made each ID a single contiguous run. */
+        const double *id = filtered.data.vars[0].data.dbl;
+        size_t start = 0;
+        ngroups = 0;
+        for (size_t i = 1; i < nobs; i++) {
+            if (id[i] == id[i - 1]) continue;
+            groups[ngroups++] = (group_info){.start = start, .count = i - start};
+            start = i;
+        }
+        groups[ngroups++] = (group_info){.start = start, .count = nobs - start};
+    } else if (nby) {
         /* The loaded columns are physically sorted by (by-vars, key), so
          * adjacent rows give Stata by-groups: strings compare byte-wise and
          * each missing code forms its own group. */
@@ -691,9 +861,9 @@ ST_retcode crangestat_main(const char *args)
     free(group_starts);
     free(group_keys);
 
-    /* Shrink groups array from (nobs+1) to actual ngroups.
+    /* Shrink groups array from nobs to actual ngroups.
      * For 10M rows with 1000 groups: 160MB -> 16KB. */
-    if (ngroups < nobs + 1) {
+    if (nby && ngroups < nobs) {
         group_info *shrunk = (group_info *)realloc(groups, ngroups * sizeof(group_info));
         if (shrunk) groups = shrunk;  /* realloc failure is non-fatal */
     }
@@ -854,8 +1024,8 @@ ST_retcode crangestat_main(const char *args)
             for (size_t s = 0; s < nstats; s++) {
                 int src_idx = specs[s].source_var_idx;
                 if (src_idx < 0 || src_idx >= (int)nsource) continue;
-                if (crangestat_stat_uses_prefix_sums(specs[s].type)) a_needs_prefix[src_idx] = 1;
-                if (crangestat_stat_uses_sparse_table(specs[s].type)) a_needs_sparse[src_idx] = a_any_sparse = 1;
+                a_needs_prefix[src_idx] |= crangestat_prefix_kind(specs[s].type);
+                if (!whole_window && crangestat_stat_uses_sparse_table(specs[s].type)) a_needs_sparse[src_idx] = a_any_sparse = 1;
             }
         }
 
@@ -868,17 +1038,8 @@ ST_retcode crangestat_main(const char *args)
                     for (size_t v = 0; v < nsource; v++) {
                         if (!a_needs_prefix[v]) continue;
                         size_t idx = (size_t)t * nsource + v;
-                        a_prefix[idx].prefix_sum = (double *)malloc((max_group_size + 1) * sizeof(double));
-                        a_prefix[idx].prefix_sum2 = (double *)malloc((max_group_size + 1) * sizeof(double));
-                        a_prefix[idx].prefix_count = (size_t *)malloc((max_group_size + 1) * sizeof(size_t));
-                        if (!a_prefix[idx].prefix_sum || !a_prefix[idx].prefix_sum2 ||
-                            !a_prefix[idx].prefix_count) {
-                            /* Disable prefix for this var on alloc failure */
+                        if (!crs_alloc_prefix(&a_prefix[idx], max_group_size, a_needs_prefix[v]))
                             a_needs_prefix[v] = 0;
-                            if (a_prefix[idx].prefix_sum) { free(a_prefix[idx].prefix_sum); a_prefix[idx].prefix_sum = NULL; }
-                            if (a_prefix[idx].prefix_sum2) { free(a_prefix[idx].prefix_sum2); a_prefix[idx].prefix_sum2 = NULL; }
-                            if (a_prefix[idx].prefix_count) { free(a_prefix[idx].prefix_count); a_prefix[idx].prefix_count = NULL; }
-                        }
                     }
                 }
             } else {
@@ -887,7 +1048,8 @@ ST_retcode crangestat_main(const char *args)
         }
 
         #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
+        size_t batch = crs_group_batch(max_group_size);
+        #pragma omp parallel for schedule(dynamic, batch) num_threads(num_threads)
         #endif
         for (size_t g = 0; g < ngroups; g++) {
             #ifdef _OPENMP
@@ -946,110 +1108,12 @@ ST_retcode crangestat_main(const char *args)
                 }
             }
 
-            /* Bounds usually advance with the key. Overflow to an unbounded
-             * endpoint can move them backward, requiring a fresh search. */
-            size_t win_lo = g_start;
-            size_t win_hi = g_start;
-            double previous_low = -DBL_MAX, previous_high = -DBL_MAX;
-            for (size_t i = g_start; i < g_end; i++) {
-                double key_val = key_data[i];
-
-                /* Missing keys sort to end — stop processing */
-                if (key_val >= SV_missval) break;
-
-                /* Unbounded intervals, or equal keys, give identical windows
-                 * and results, including order statistics and first/last.
-                 * Reuse only within this group; missing keys stay untouched. */
-                if (!config.exclude_self && !config.var_bounds && i > g_start &&
-                    (whole_window || key_val == key_data[i - 1])) {
-                    for (size_t s = 0; s < nstats; s++)
-                        result_data[s][i] = result_data[s][i - 1];
-                    continue;
-                }
-
-                size_t win_start, win_end;
-                if (config.var_bounds) {
-                    /* Bounds per observation: windows need not move forward */
-                    crangestat_var_window(key_data, g_start, g_end,
-                                          source_data[config.low_src][i],
-                                          source_data[config.high_src][i],
-                                          &win_start, &win_end);
-                } else {
-                    /* Compute window bounds */
-                    double low_bound = crangestat_interval_bound(key_val, config.interval_low, config.low_is_missing, 0);
-                    double high_bound = crangestat_interval_bound(key_val, config.interval_high, config.high_is_missing, 1);
-
-                    /* Slide window pointers forward (O(1) amortized) */
-                    if (low_bound < previous_low)
-                        win_lo = crangestat_lower_bound(key_data, g_start, g_end, low_bound);
-                    if (high_bound < previous_high)
-                        win_hi = crangestat_upper_bound(key_data, g_start, g_end, high_bound);
-                    while (win_lo < g_end && key_data[win_lo] < low_bound) win_lo++;
-                    while (win_hi < g_end && key_data[win_hi] <= high_bound) win_hi++;
-                    previous_low = low_bound;
-                    previous_high = high_bound;
-
-                    win_start = win_lo;
-                    win_end = win_hi;
-                }
-
-                /* Compute each statistic for this observation */
-                for (size_t s = 0; s < nstats; s++) {
-                    int src_idx = specs[s].source_var_idx;
-                    if (src_idx < 0 || src_idx >= (int)nsource) continue;
-
-                    double val;
-                    stat_type stype = specs[s].type;
-
-                    if (crangestat_stat_needs_work_array(stype)) {
-                        val = crangestat_compute_window_stat_complex(
-                            stype,
-                            source_data[src_idx],
-                            win_start,
-                            win_end,
-                            i,
-                            config.exclude_self,
-                            work
-                        );
-                    } else if (group_has_o1 && a_needs_prefix[src_idx] &&
-                               crangestat_stat_uses_prefix_sums(stype)) {
-                        size_t pidx = (size_t)tid * nsource + (size_t)src_idx;
-                        val = crangestat_compute_stat_with_prefix(
-                            stype,
-                            &a_prefix[pidx],
-                            source_data[src_idx],
-                            g_start,
-                            win_start,
-                            win_end,
-                            i,
-                            config.exclude_self
-                        );
-                    } else if (group_has_o1 && sparse_built && a_needs_sparse[src_idx] &&
-                               crangestat_stat_uses_sparse_table(stype)) {
-                        val = crangestat_compute_minmax_with_sparse(
-                            stype,
-                            &group_sparse_ptr[src_idx],
-                            source_data[src_idx],
-                            g_start,
-                            win_start,
-                            win_end,
-                            i,
-                            config.exclude_self
-                        );
-                    } else {
-                        val = crangestat_compute_window_stat_simple(
-                            stype,
-                            source_data[src_idx],
-                            win_start,
-                            win_end,
-                            i,
-                            config.exclude_self
-                        );
-                    }
-
-                    result_data[s][i] = val;
-                }
-            }
+            const crs_plain plain = {
+                &config, key_data, source_data, result_data, specs, nstats, a_needs_prefix,
+                group_has_o1 ? a_prefix + (size_t)tid * nsource : NULL,
+                sparse_built ? group_sparse_ptr : NULL
+            };
+            crs_plain_rows(&plain, g_start, g_end, g_start, g_end, work);
 
             /* Free per-group sparse tables */
             if (sparse_built) {
@@ -1118,10 +1182,8 @@ ST_retcode crangestat_main(const char *args)
                 int src_idx = specs[s].source_var_idx;
                 if (src_idx < 0 || src_idx >= (int)nsource) continue;
 
-                if (crangestat_stat_uses_prefix_sums(specs[s].type)) {
-                    needs_prefix[src_idx] = 1;
-                }
-                if (crangestat_stat_uses_sparse_table(specs[s].type)) {
+                needs_prefix[src_idx] |= crangestat_prefix_kind(specs[s].type);
+                if (!whole_window && crangestat_stat_uses_sparse_table(specs[s].type)) {
                     needs_sparse[src_idx] = 1;
                 }
             }
@@ -1150,23 +1212,8 @@ ST_retcode crangestat_main(const char *args)
 
             /* Pre-allocate buffers at max_group_size */
             for (size_t v = 0; v < nsource; v++) {
-                if (needs_prefix[v]) {
-                    prefix_arr[v].prefix_sum = (double *)malloc((max_group_size + 1) * sizeof(double));
-                    prefix_arr[v].prefix_sum2 = (double *)malloc((max_group_size + 1) * sizeof(double));
-                    prefix_arr[v].prefix_count = (size_t *)malloc((max_group_size + 1) * sizeof(size_t));
-                    prefix_arr[v].nobs = max_group_size;
-
-                    if (!prefix_arr[v].prefix_sum || !prefix_arr[v].prefix_sum2 ||
-                        !prefix_arr[v].prefix_count) {
-                        needs_prefix[v] = 0;
-                        if (prefix_arr[v].prefix_sum) free(prefix_arr[v].prefix_sum);
-                        if (prefix_arr[v].prefix_sum2) free(prefix_arr[v].prefix_sum2);
-                        if (prefix_arr[v].prefix_count) free(prefix_arr[v].prefix_count);
-                        prefix_arr[v].prefix_sum = NULL;
-                        prefix_arr[v].prefix_sum2 = NULL;
-                        prefix_arr[v].prefix_count = NULL;
-                    }
-                }
+                if (needs_prefix[v] && !crs_alloc_prefix(&prefix_arr[v], max_group_size, needs_prefix[v]))
+                    needs_prefix[v] = 0;
 
                 if (needs_sparse[v]) {
                     if (crangestat_alloc_sparse_table(&sparse_tbl[v], wide_max) != 0) {
@@ -1186,286 +1233,47 @@ ST_retcode crangestat_main(const char *args)
             g_count = g_end - g_start;
             if (g_count == 0) continue;
 
-            /* Equal keys have equal windows. With two unbounded endpoints
-             * every valid key belongs to the same run, even in a small group. */
-            if (!config.exclude_self && !config.var_bounds &&
-                (whole_window || g_count >= CRANGESTAT_RUN_OPT_THRESHOLD)) {
-                size_t whole_span[2] = {g_start, g_end};
-                size_t *run_starts = whole_span;
-                size_t num_runs = 1;
-                if (!whole_window) {
-                    run_starts = (size_t *)malloc((g_count + 1) * sizeof(size_t));
-                    if (!run_starts) goto standard_obs_loop;
-                    run_starts[0] = g_start;
-                    for (size_t i = g_start + 1; i < g_end; i++) {
-                        if (key_data[i - 1] != key_data[i])
-                            run_starts[num_runs++] = i;
+            /* Rebuild O(1) structures for this group (reuse pre-allocated buffers) */
+            int group_has_o1 = use_o1_queries && (g_count >= CRANGESTAT_PREFIX_SUM_THRESHOLD);
+            /* min/max scan narrow windows instead (crangestat_windows_wide) */
+            int group_sparse = group_has_o1 && group_wide && group_wide[g];
+            if (group_has_o1) {
+                for (size_t v = 0; v < nsource; v++) {
+                    if (needs_prefix[v]) {
+                        prefix_arr[v].nobs = g_count;
+                        crangestat_build_prefix_arrays(source_data[v], g_start, g_count, &prefix_arr[v]);
                     }
-                    run_starts[num_runs] = g_end;
-
-                    /* Mostly distinct keys benefit from the linear sliding scan. */
-                    if (num_runs > g_count / 2) {
-                        free(run_starts);
-                        goto standard_obs_loop;
+                    if (needs_sparse[v] && group_sparse) {
+                        crangestat_rebuild_sparse_table(&sparse_tbl[v], source_data[v], g_start,
+                                             g_count, SV_missval);
                     }
                 }
+            }
 
-                /* Build O(1) structures for this group (reuse pre-allocated buffers) */
-                int group_has_o1 = use_o1_queries && (g_count >= CRANGESTAT_PREFIX_SUM_THRESHOLD);
-                /* min/max scan narrow windows instead (crangestat_windows_wide) */
-                int group_sparse = group_has_o1 && group_wide && group_wide[g];
-                if (group_has_o1) {
-                    for (size_t v = 0; v < nsource; v++) {
-                        if (needs_prefix[v]) {
-                            prefix_arr[v].nobs = g_count;
-                            crangestat_build_prefix_arrays(source_data[v], g_start, g_count, &prefix_arr[v]);
-                        }
-                        if (needs_sparse[v] && group_sparse) {
-                            crangestat_rebuild_sparse_table(&sparse_tbl[v], source_data[v], g_start,
-                                                 g_count, SV_missval);
-                        }
-                    }
-                }
-
-                /* Process runs in parallel */
+            const crs_plain plain = {
+                &config, key_data, source_data, result_data, specs, nstats, needs_prefix,
+                group_has_o1 ? prefix_arr : NULL, group_sparse ? sparse_tbl : NULL
+            };
+            /* Each chunk discovers its own runs of equal keys. A tie at
+             * a boundary costs one extra query. Keep a single run intact. */
+            #ifdef _OPENMP
+            int single_run = whole_window || (!config.var_bounds && !config.exclude_self &&
+                                             key_data[g_start] == key_data[g_end - 1]);
+            #pragma omp parallel num_threads(num_threads) if(!single_run && g_count > CRANGESTAT_PARALLEL_THRESHOLD)
+            #endif
+            {
                 #ifdef _OPENMP
-                #pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads) if (num_runs > 1)
+                int tid = omp_get_thread_num();
+                int team = omp_get_num_threads();
+                #else
+                int tid = 0;
+                int team = 1;
                 #endif
-                for (size_t r = 0; r < num_runs; r++) {
-                    #ifdef _OPENMP
-                    int tid = omp_get_thread_num();
-                    #else
-                    int tid = 0;
-                    #endif
-
-                    double *work = work_arrays[tid];
-                    size_t run_start = run_starts[r];
-                    size_t run_end = run_starts[r + 1];
-                    double key_val = key_data[run_start];
-
-                    /* Skip missing keys */
-                    if (key_val >= SV_missval) {
-                        continue;
-                    }
-
-                    /* Compute window bounds */
-                    double low_bound = crangestat_interval_bound(key_val, config.interval_low, config.low_is_missing, 0);
-                    double high_bound = crangestat_interval_bound(key_val, config.interval_high, config.high_is_missing, 1);
-
-                    /* Find window using binary search within group */
-                    size_t win_start = crangestat_lower_bound(key_data, g_start, g_end, low_bound);
-                    size_t win_end = crangestat_upper_bound(key_data, g_start, g_end, high_bound);
-
-                    /* Compute each statistic ONCE for this run */
-                    for (size_t s = 0; s < nstats; s++) {
-                        int src_idx = specs[s].source_var_idx;
-                        if (src_idx < 0 || src_idx >= (int)nsource) continue;
-
-                        double val;
-                        stat_type stype = specs[s].type;
-
-                        if (crangestat_stat_needs_work_array(stype)) {
-                            val = crangestat_compute_window_stat_complex(
-                                stype,
-                                source_data[src_idx],
-                                win_start,
-                                win_end,
-                                0,  /* self_idx unused when exclude_self=0 */
-                                0,  /* exclude_self=0 */
-                                work
-                            );
-                        } else if (group_has_o1 && needs_prefix[src_idx] &&
-                                   crangestat_stat_uses_prefix_sums(stype)) {
-                            val = crangestat_compute_stat_with_prefix(
-                                stype,
-                                &prefix_arr[src_idx],
-                                source_data[src_idx],
-                                g_start,
-                                win_start,
-                                win_end,
-                                0,
-                                0
-                            );
-                        } else if (group_sparse && needs_sparse[src_idx] &&
-                                   crangestat_stat_uses_sparse_table(stype)) {
-                            val = crangestat_compute_minmax_with_sparse(
-                                stype,
-                                &sparse_tbl[src_idx],
-                                source_data[src_idx],
-                                g_start,
-                                win_start,
-                                win_end,
-                                0,
-                                0
-                            );
-                        } else {
-                            val = crangestat_compute_window_stat_simple(
-                                stype,
-                                source_data[src_idx],
-                                win_start,
-                                win_end,
-                                0,
-                                0
-                            );
-                        }
-
-                        /* Apply result to ALL observations in this run */
-                        for (size_t i = run_start; i < run_end; i++) {
-                            result_data[s][i] = val;
-                        }
-                    }
-                }
-
-                if (!whole_window) free(run_starts);
-            } else {
-standard_obs_loop:;
-                /* Rebuild O(1) structures for this group (reuse pre-allocated buffers) */
-                int group_has_o1 = use_o1_queries && (g_count >= CRANGESTAT_PREFIX_SUM_THRESHOLD);
-                /* min/max scan narrow windows instead (crangestat_windows_wide) */
-                int group_sparse = group_has_o1 && group_wide && group_wide[g];
-                if (group_has_o1) {
-                    for (size_t v = 0; v < nsource; v++) {
-                        if (needs_prefix[v]) {
-                            prefix_arr[v].nobs = g_count;
-                            crangestat_build_prefix_arrays(source_data[v], g_start, g_count, &prefix_arr[v]);
-                        }
-                        if (needs_sparse[v] && group_sparse) {
-                            crangestat_rebuild_sparse_table(&sparse_tbl[v], source_data[v], g_start,
-                                                 g_count, SV_missval);
-                        }
-                    }
-                }
-
-                /*
-                 * OPTIMIZATION: Chunked parallel sliding window
-                 *
-                 * Each thread gets a contiguous chunk of non-missing observations.
-                 * Each thread initializes its window with ONE binary search for its
-                 * first observation, then slides the pointers forward (O(1) amortized).
-                 * Total: O(P * log N + N) instead of O(N * log N).
-                 */
-
-                /* Find boundary before missing keys (they sort to end) */
-                size_t g_end_nonmiss = g_end;
-                while (g_end_nonmiss > g_start && key_data[g_end_nonmiss - 1] >= SV_missval)
-                    g_end_nonmiss--;
-
-                size_t nonmiss_count = g_end_nonmiss - g_start;
-
-                #ifdef _OPENMP
-                #pragma omp parallel num_threads(num_threads) if(nonmiss_count > CRANGESTAT_PARALLEL_THRESHOLD)
-                #endif
-                {
-                    #ifdef _OPENMP
-                    int tid = omp_get_thread_num();
-                    int nthreads_actual = omp_get_num_threads();
-                    #else
-                    int tid = 0;
-                    int nthreads_actual = 1;
-                    #endif
-
-                    double *work = work_arrays[tid];
-
-                    /* Each thread gets a contiguous chunk */
-                    size_t chunk = (nonmiss_count + (size_t)nthreads_actual - 1) / (size_t)nthreads_actual;
-                    size_t my_start = g_start + (size_t)tid * chunk;
-                    size_t my_end = my_start + chunk;
-                    if (my_start > g_end_nonmiss) my_start = g_end_nonmiss;
-                    if (my_end > g_end_nonmiss) my_end = g_end_nonmiss;
-
-                    if (my_start < my_end) {
-                        /* Initialize window with ONE binary search for first obs */
-                        double first_key = key_data[my_start];
-                        double previous_low = crangestat_interval_bound(first_key, config.interval_low, config.low_is_missing, 0);
-                        double previous_high = crangestat_interval_bound(first_key, config.interval_high, config.high_is_missing, 1);
-
-                        size_t win_lo = crangestat_lower_bound(key_data, g_start, g_end_nonmiss, previous_low);
-                        size_t win_hi = crangestat_upper_bound(key_data, g_start, g_end_nonmiss, previous_high);
-
-                        for (size_t i = my_start; i < my_end; i++) {
-                            double key_val = key_data[i];
-                            size_t win_start, win_end;
-                            if (config.var_bounds) {
-                                crangestat_var_window(key_data, g_start, g_end_nonmiss,
-                                                      source_data[config.low_src][i],
-                                                      source_data[config.high_src][i],
-                                                      &win_start, &win_end);
-                            } else {
-                                double low_bound = crangestat_interval_bound(key_val, config.interval_low, config.low_is_missing, 0);
-                                double high_bound = crangestat_interval_bound(key_val, config.interval_high, config.high_is_missing, 1);
-
-                                /* Slide window pointers forward */
-                                if (low_bound < previous_low)
-                                    win_lo = crangestat_lower_bound(key_data, g_start, g_end_nonmiss, low_bound);
-                                if (high_bound < previous_high)
-                                    win_hi = crangestat_upper_bound(key_data, g_start, g_end_nonmiss, high_bound);
-                                while (win_lo < g_end_nonmiss && key_data[win_lo] < low_bound) win_lo++;
-                                while (win_hi < g_end_nonmiss && key_data[win_hi] <= high_bound) win_hi++;
-                                previous_low = low_bound;
-                                previous_high = high_bound;
-
-                                win_start = win_lo;
-                                win_end = win_hi;
-                            }
-
-                            /* Compute each statistic for this observation */
-                            for (size_t s = 0; s < nstats; s++) {
-                                int src_idx = specs[s].source_var_idx;
-                                if (src_idx < 0 || src_idx >= (int)nsource) continue;
-
-                                double val;
-                                stat_type stype = specs[s].type;
-
-                                if (crangestat_stat_needs_work_array(stype)) {
-                                    val = crangestat_compute_window_stat_complex(
-                                        stype,
-                                        source_data[src_idx],
-                                        win_start,
-                                        win_end,
-                                        i,
-                                        config.exclude_self,
-                                        work
-                                    );
-                                } else if (group_has_o1 && needs_prefix[src_idx] &&
-                                           crangestat_stat_uses_prefix_sums(stype)) {
-                                    val = crangestat_compute_stat_with_prefix(
-                                        stype,
-                                        &prefix_arr[src_idx],
-                                        source_data[src_idx],
-                                        g_start,
-                                        win_start,
-                                        win_end,
-                                        i,
-                                        config.exclude_self
-                                    );
-                                } else if (group_sparse && needs_sparse[src_idx] &&
-                                           crangestat_stat_uses_sparse_table(stype)) {
-                                    val = crangestat_compute_minmax_with_sparse(
-                                        stype,
-                                        &sparse_tbl[src_idx],
-                                        source_data[src_idx],
-                                        g_start,
-                                        win_start,
-                                        win_end,
-                                        i,
-                                        config.exclude_self
-                                    );
-                                } else {
-                                    val = crangestat_compute_window_stat_simple(
-                                        stype,
-                                        source_data[src_idx],
-                                        win_start,
-                                        win_end,
-                                        i,
-                                        config.exclude_self
-                                    );
-                                }
-
-                                result_data[s][i] = val;
-                            }
-                        }
-                    }
-                }
+                size_t chunk = (g_count + (size_t)team - 1) / (size_t)team;
+                size_t from = g_start + (size_t)tid * chunk;
+                size_t to = from + chunk;
+                crs_plain_rows(&plain, g_start, g_end, from, to < g_end ? to : g_end,
+                               work_arrays[tid]);
             }
         }
 

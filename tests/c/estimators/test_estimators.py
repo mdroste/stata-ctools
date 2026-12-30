@@ -24,17 +24,22 @@ def test_cross_products_native(parallel):
     rounding of a double-double sum otherwise. It runs each kernel again with its scratch
     allocation refused (the other loop arrangement must give the same bits), on one thread
     against four, across block, chunk and wave edges, with every weight type and with clusters
-    random, sorted and empty, and builds the clustered meat both ways (CTOOLS_VCE_CLUSTER_SUMS).
+    random, sorted and empty, and builds the clustered meat every way (CTOOLS_VCE_CLUSTER_SUMS
+    and the block, bucket and pass sizes).
     """
     source = harness("cross_products")
-    # The clustered meat has two paths, chosen by how many cluster sums there
-    # are: the default takes the designs with few clusters in one pass per
-    # regressor, a budget of a few sums sends them all through the sorted
-    # blocks. Both must give the bits of the definition.
+    # The clustered meat has three paths. The default takes rows grouped by
+    # cluster in blocks of clusters, and of the others the designs with few
+    # clusters in one pass per regressor; a budget of a few sums deals all the
+    # others to buckets of clusters instead. Small blocks, buckets and passes
+    # then reach the seams between them. All must give the bits of the definition.
     sorted_path = '#define CTOOLS_VCE_CLUSTER_SUMS 8\n' + source
+    small = ''.join('#define CTOOLS_VCE_' + size + '\n'
+                    for size in ('BLOCK_SUMS 700', 'BUCKET_BYTES 2000', 'PASS_BYTES 5000')) + sorted_path
     with tempfile.TemporaryDirectory(prefix='ctools-cross-') as tmp:
         run_test(Path(tmp), 'cross_products_' + str(parallel), source, openmp=parallel)
         run_test(Path(tmp), 'cross_products_sorted_' + str(parallel), sorted_path, openmp=parallel)
+        run_test(Path(tmp), 'cross_products_small_' + str(parallel), small, openmp=parallel)
 
 
 @PARALLEL
@@ -162,9 +167,11 @@ def test_ppml_pair_separation_native():
 
 @PARALLEL
 def test_iv_moments_native(parallel):
-    """Intersection cluster ids and civreghdfe's moment covariances against plain references.
+    """Cluster ids (intersections, numbers, strings) and civreghdfe's moment covariances against
+    plain references.
 
-    Rows sorted by either cluster variable or in no order, few and many clusters, weights and
+    Numeric ids by every route: compact, sparse, fractional and wide-ranging values, in order or
+    not, with missing values and refused allocations. Rows sorted by either cluster variable or in no order, few and many clusters, weights and
     centring: the ids are the reference's integers and the covariances the direct sums to
     rounding, with the same bits on one thread and four and with every allocation refused.
     """

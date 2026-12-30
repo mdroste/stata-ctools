@@ -883,17 +883,21 @@ static ST_int cqreg_compute_vce_in(cqreg_state *state, const ST_double *X)
     ST_double *jw = NULL, *hd = NULL;
     if (state->weights != NULL) {
         size_t n_size = (size_t)state->N * sizeof(ST_double);
-        jw = (ST_double *)malloc(n_size);
-        hd = (ST_double *)malloc(n_size);
-        if (jw == NULL || hd == NULL) {
+        /* Cluster scores use the original weights. The iid formula
+         * needs only scalar sparsity and has no density vector to read. */
+        const int need_jw = state->vce_type != CQREG_VCE_CLUSTER;
+        const int need_hd = state->vce_type != CQREG_VCE_IID;
+        if (need_jw) jw = (ST_double *)malloc(n_size);
+        if (need_hd) hd = (ST_double *)malloc(n_size);
+        if ((need_jw && !jw) || (need_hd && !hd)) {
             free(jw);
             free(hd);
             return 920;
         }
         for (ST_int i = 0; i < state->N; i++) {
             ST_double w = state->weights[i];
-            jw[i] = (state->weight_type == 1) ? w : w * w;
-            hd[i] = w * state->obs_density[i];
+            if (jw) jw[i] = (state->weight_type == 1) ? w : w * w;
+            if (hd) hd[i] = w * state->obs_density[i];
         }
         obs_h = hd;
     }

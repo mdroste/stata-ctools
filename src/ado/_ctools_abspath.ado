@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! Normalize a local file path lexically, including relative dot components.
 program define _ctools_abspath
     version 14.1

@@ -51,7 +51,9 @@
 typedef struct
 {
     int any;      /* the source has a target handled here */
-    int moments;  /* n, W, sum(w x) */
+    int moments;  /* count and any sums */
+    int sum;      /* sum(w x), or sum(x) */
+    int weight;   /* sum(w) */
     int rawsum;   /* unweighted sum next to a weighted one */
     int spread;   /* sum(w (x - mean)^2) */
     int binary;   /* all values 0 or 1? */
@@ -100,41 +102,45 @@ static void cc_acc_free(cc_acc *a)
     memset(a, 0, sizeof(*a));
 }
 
-static cc_needs cc_source_needs(const cc_job *job, size_t source)
+/* The streaming path handles row targets separately in cc_part_rows. */
+static cc_needs cc_source_needs(const cc_job *job, size_t source, int include_rows)
 {
     cc_needs need;
     memset(&need, 0, sizeof(need));
-    int weighted = job->weight != NULL;
+    const int weighted = job->weight != NULL;
     for (size_t t = 0; t < job->ntargets; t++)
     {
-        if ((size_t)job->targets[t].source != source)
+        if ((size_t)job->targets[t].source != source ||
+            (!include_rows && cc_stat_is_row(job->targets[t].stat)))
             continue;
         switch (job->targets[t].stat)
         {
         case CC_STAT_MEAN:
         case CC_STAT_SUM:
+            need.sum = 1;
+            break;
         case CC_STAT_COUNT:
             need.moments = 1;
+            need.weight = weighted && job->wtype != CC_W_AWEIGHT;
             break;
         case CC_STAT_RAWSUM:
-            need.moments = 1;
-            need.rawsum = weighted;
+            need.rawsum = 1;
             break;
         case CC_STAT_PERCENT:
             need.moments = need.percent = 1;
             break;
         case CC_STAT_SD:
             need.sd = 1;
-            need.moments = need.spread = 1;
+            need.sum = need.spread = 1;
             break;
         case CC_STAT_SEMEAN:
-            need.moments = need.spread = 1;
+            need.sum = need.spread = 1;
             break;
         case CC_STAT_SEBINOMIAL:
-            need.moments = need.binary = 1;
+            need.sum = need.binary = 1;
             break;
         case CC_STAT_SEPOISSON:
-            need.moments = need.negative = 1;
+            need.sum = need.negative = 1;
             break;
         case CC_STAT_MIN:
             need.min = 1;
@@ -158,10 +164,16 @@ static cc_needs cc_source_needs(const cc_job *job, size_t source)
         }
         need.any = 1;
     }
+    /* Weights already selected the sample. A raw sum can use the ordinary
+     * unweighted loop unless a second target needs weighted totals. */
+    need.weight |= weighted && (need.sum || need.percent);
+    need.sum |= need.rawsum;
+    need.rawsum &= need.weight;
+    need.moments |= need.sum;
     return need;
 }
 
-static stata_retcode cc_acc_alloc(cc_acc *a, const cc_needs *need, size_t ngroups, int weighted)
+static stata_retcode cc_acc_alloc(cc_acc *a, const cc_needs *need, size_t ngroups)
 {
     size_t count = ngroups ? ngroups : 1;
     int ok = 1;
@@ -169,8 +181,9 @@ static stata_retcode cc_acc_alloc(cc_acc *a, const cc_needs *need, size_t ngroup
     if (need->moments)
     {
         ok &= (a->n = calloc(count, sizeof(*a->n))) != NULL;
-        ok &= (a->swx = calloc(count, sizeof(*a->swx))) != NULL;
-        if (weighted)
+        if (need->sum)
+            ok &= (a->swx = calloc(count, sizeof(*a->swx))) != NULL;
+        if (need->weight)
             ok &= (a->sw = calloc(count, sizeof(*a->sw))) != NULL;
         if (need->rawsum)
             ok &= (a->rs = calloc(count, sizeof(*a->rs))) != NULL;
@@ -222,53 +235,50 @@ static stata_retcode cc_acc_alloc(cc_acc *a, const cc_needs *need, size_t ngroup
    Passes over rows [lo, hi) of a numeric source
    =========================================================================== */
 
+/* A skipped observation contributes zero. The weights have already been
+ * checked, and Stata encodes . through .z as finite doubles. Multiplying
+ * the weight by the indicator keeps its load unconditional even on rows
+ * with missing x. Each group's additions stay in observation order. */
 static void cc_pass_moments(const double *x, const double *w, const uint32_t *gid, size_t lo,
                             size_t hi, double missval, cc_acc *a)
 {
     uint32_t *n = a->n;
-    double *swx = a->swx;
-    if (!w)
+    double *swx = a->swx, *sw = a->sw, *rs = a->rs;
+    if (!swx)
     {
+        if (!w)
+            for (size_t i = lo; i < hi; i++)
+                n[gid[i]] += (uint32_t)(x[i] < missval);
+        else
+            for (size_t i = lo; i < hi; i++)
+            {
+                const int good = x[i] < missval;
+                n[gid[i]] += (uint32_t)good;
+                sw[gid[i]] += w[i] * good;
+            }
+    }
+    else if (!w)
         for (size_t i = lo; i < hi; i++)
         {
-            double v = x[i];
-            if (v < missval)
-            {
-                uint32_t g = gid[i];
-                n[g]++;
-                swx[g] += v;
-            }
+            const uint32_t g = gid[i];
+            const double v = x[i];
+            const int good = v < missval;
+            n[g] += (uint32_t)good;
+            swx[g] += good ? v : 0.0;
         }
-        return;
-    }
-    double *sw = a->sw, *rs = a->rs;
-    if (!rs)
-    {
+    else
         for (size_t i = lo; i < hi; i++)
         {
-            double v = x[i];
-            if (v < missval)
-            {
-                uint32_t g = gid[i];
-                n[g]++;
-                sw[g] += w[i];
-                swx[g] += w[i] * v;
-            }
+            const uint32_t g = gid[i];
+            const double v = x[i];
+            const int good = v < missval;
+            const double wi = w[i] * good;
+            n[g] += (uint32_t)good;
+            sw[g] += wi;
+            swx[g] += wi * (good ? v : 0.0);
+            if (rs)
+                rs[g] += good ? v : 0.0;
         }
-        return;
-    }
-    for (size_t i = lo; i < hi; i++)
-    {
-        double v = x[i];
-        if (v < missval)
-        {
-            uint32_t g = gid[i];
-            n[g]++;
-            sw[g] += w[i];
-            swx[g] += w[i] * v;
-            rs[g] += v;
-        }
-    }
 }
 
 static void cc_pass_spread(const double *x, const double *w, const uint32_t *gid, size_t lo,
@@ -277,29 +287,19 @@ static void cc_pass_spread(const double *x, const double *w, const uint32_t *gid
     const double *mean = a->mean;
     double *b = a->b;
     if (!w)
-    {
         for (size_t i = lo; i < hi; i++)
         {
-            double v = x[i];
-            if (v < missval)
-            {
-                uint32_t g = gid[i];
-                double d = v - mean[g];
-                b[g] += d * d;
-            }
+            const uint32_t g = gid[i];
+            const double d = x[i] - mean[g], dd = d * d;
+            b[g] += x[i] < missval ? dd : 0.0;
         }
-        return;
-    }
-    for (size_t i = lo; i < hi; i++)
-    {
-        double v = x[i];
-        if (v < missval)
+    else
+        for (size_t i = lo; i < hi; i++)
         {
-            uint32_t g = gid[i];
-            double d = v - mean[g];
-            b[g] += (w[i] * d) * d;
+            const uint32_t g = gid[i];
+            const double d = x[i] - mean[g], dd = (w[i] * d) * d;
+            b[g] += x[i] < missval ? dd : 0.0;
         }
-    }
 }
 
 static void cc_pass_flags(const double *x, const uint32_t *gid, size_t lo, size_t hi,
@@ -309,8 +309,8 @@ static void cc_pass_flags(const double *x, const uint32_t *gid, size_t lo, size_
     for (size_t i = lo; i < hi; i++)
     {
         double v = x[i];
-        if (v < missval)
-            flag[gid[i]] |= (unsigned char)((v != 0.0 && v != 1.0) | ((v < 0.0) << 1));
+        const int invalid = (v < missval) & (v != 0.0) & (v != 1.0);
+        flag[gid[i]] |= (unsigned char)(invalid | ((v < 0.0) << 1));
     }
 }
 
@@ -318,7 +318,7 @@ static void cc_pass_extremes(const double *x, const uint32_t *gid, size_t lo, si
                              double missval, cc_acc *a)
 {
     double *mn = a->mn, *mx = a->mx, *mxall = a->mxall;
-    if (mn)
+    if (!mx)
     {
         /* missing values sort above every number, so the least value of a
          * group is a number whenever the group has one */
@@ -329,18 +329,19 @@ static void cc_pass_extremes(const double *x, const uint32_t *gid, size_t lo, si
                 mn[g] = x[i];
         }
     }
-    if (mx)
+    else
     {
         for (size_t i = lo; i < hi; i++)
         {
             uint32_t g = gid[i];
             double v = x[i];
-            if (v < missval)
-            {
-                if (v > mx[g])
-                    mx[g] = v;
-            }
-            else if (v > mxall[g])
+            if (mn && v < mn[g])
+                mn[g] = v;
+            /* mxall is consulted only if the group is entirely missing. */
+            const double number = v < missval ? v : -HUGE_VAL;
+            if (number > mx[g])
+                mx[g] = number;
+            else if (mx[g] == -HUGE_VAL && v > mxall[g])
                 mxall[g] = v;
         }
     }
@@ -404,62 +405,54 @@ static void cc_seg_moments(const double *x, const double *w, const size_t *start
 {
     uint32_t *n = a->n;
     double *swx = a->swx;
-    if (!w)
-    {
-        for (size_t g = g0; g < g1; g++)
-        {
-            uint32_t c = 0;
-            double s = 0.0;
-            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
-            {
-                double v = x[i];
-                if (v < missval)
-                {
-                    c++;
-                    s += v;
-                }
-            }
-            n[g] = c;
-            swx[g] = s;
-        }
-        return;
-    }
-    double *sw = a->sw, *rs = a->rs;
     for (size_t g = g0; g < g1; g++)
     {
+        const size_t lo = starts[g], hi = starts[g + 1];
         uint32_t c = 0;
-        double s = 0.0, sumw = 0.0, raw = 0.0;
-        if (!rs)
+        double s = 0.0, sumw = 0.0;
+        if (!swx)
         {
-            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
-            {
-                double v = x[i];
-                if (v < missval)
+            if (!w)
+                for (size_t i = lo; i < hi; i++)
+                    c += (uint32_t)(x[i] < missval);
+            else
+                for (size_t i = lo; i < hi; i++)
                 {
-                    c++;
-                    sumw += w[i];
-                    s += w[i] * v;
+                    const int good = x[i] < missval;
+                    c += (uint32_t)good;
+                    sumw += w[i] * good;
                 }
+        }
+        else if (!w)
+        {
+            for (size_t i = lo; i < hi; i++)
+            {
+                const int good = x[i] < missval;
+                c += (uint32_t)good;
+                s += good ? x[i] : 0.0;
             }
         }
         else
         {
-            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
+            double raw = 0.0;
+            for (size_t i = lo; i < hi; i++)
             {
-                double v = x[i];
-                if (v < missval)
-                {
-                    c++;
-                    sumw += w[i];
-                    s += w[i] * v;
-                    raw += v;
-                }
+                const int good = x[i] < missval;
+                const double wi = w[i] * good;
+                const double v = good ? x[i] : 0.0;
+                c += (uint32_t)good;
+                sumw += wi;
+                s += wi * v;
+                raw += v;
             }
-            rs[g] = raw;
+            if (a->rs)
+                a->rs[g] = raw;
         }
         n[g] = c;
-        sw[g] = sumw;
-        swx[g] = s;
+        if (a->sw)
+            a->sw[g] = sumw;
+        if (swx)
+            swx[g] = s;
     }
 }
 
@@ -474,24 +467,16 @@ static void cc_seg_spread(const double *x, const double *w, const size_t *starts
         {
             for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
             {
-                double v = x[i];
-                if (v < missval)
-                {
-                    double d = v - m;
-                    s += d * d;
-                }
+                const double d = x[i] - m;
+                s += x[i] < missval ? d * d : 0.0;
             }
         }
         else
         {
             for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
             {
-                double v = x[i];
-                if (v < missval)
-                {
-                    double d = v - m;
-                    s += (w[i] * d) * d;
-                }
+                const double d = x[i] - m;
+                s += x[i] < missval ? (w[i] * d) * d : 0.0;
             }
         }
         a->b[g] = s;
@@ -507,8 +492,8 @@ static void cc_seg_flags(const double *x, const size_t *starts, size_t g0, size_
         for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
         {
             double v = x[i];
-            if (v < missval)
-                f |= (unsigned char)((v != 0.0 && v != 1.0) | ((v < 0.0) << 1));
+            const int invalid = (v < missval) & (v != 0.0) & (v != 1.0);
+            f |= (unsigned char)(invalid | ((v < 0.0) << 1));
         }
         a->flag[g] = f;
     }
@@ -520,31 +505,29 @@ static void cc_seg_extremes(const double *x, const size_t *starts, size_t g0, si
     for (size_t g = g0; g < g1; g++)
     {
         const size_t lo = starts[g], hi = starts[g + 1];
-        if (a->mn)
+        double mn = HUGE_VAL;
+        if (!a->mx)
         {
-            double m = HUGE_VAL;
             for (size_t i = lo; i < hi; i++)
-                if (x[i] < m)
-                    m = x[i];
-            a->mn[g] = m;
+                if (x[i] < mn)
+                    mn = x[i];
         }
-        if (a->mx)
+        else
         {
             double m = -HUGE_VAL, mall = -HUGE_VAL;
             for (size_t i = lo; i < hi; i++)
             {
-                double v = x[i];
-                if (v < missval)
-                {
-                    if (v > m)
-                        m = v;
-                }
-                else if (v > mall)
-                    mall = v;
+                const double v = x[i];
+                mn = v < mn ? v : mn;
+                const double number = v < missval ? v : -HUGE_VAL;
+                m = number > m ? number : m;
+                mall = v > mall ? v : mall;
             }
             a->mx[g] = m;
             a->mxall[g] = mall;
         }
+        if (a->mn)
+            a->mn[g] = mn;
     }
 }
 
@@ -611,7 +594,7 @@ static void cc_accumulate(const cc_job *job, size_t source, const cc_needs *need
 {
     const stata_variable *var = &job->data->vars[job->nby + source];
     const uint32_t *gid = job->groups->gid;
-    const double *w = job->weight;
+    const double *w = need->weight ? job->weight : NULL;
     const double missval = SV_missval;
     const size_t ngroups = job->groups->ngroups;
     const int numeric = var->type == STATA_TYPE_DOUBLE;
@@ -797,14 +780,14 @@ static inline perm_idx_t cc_finish_row(const cc_job *job, const cc_target *targe
 
 static stata_retcode cc_source(const cc_job *job, size_t source, const cc_parts *parts)
 {
-    cc_needs need = cc_source_needs(job, source);
+    cc_needs need = cc_source_needs(job, source, 1);
     if (!need.any)
         return STATA_OK;
     const stata_variable *var = &job->data->vars[job->nby + source];
     const size_t ngroups = job->groups->ngroups;
     const double missval = SV_missval;
     cc_acc a;
-    stata_retcode rc = cc_acc_alloc(&a, &need, ngroups, job->weight != NULL);
+    stata_retcode rc = cc_acc_alloc(&a, &need, ngroups);
     if (rc != STATA_OK)
         return rc;
 
@@ -845,18 +828,11 @@ int cc_source_passes(const cc_stream_spec *spec, size_t source)
     memset(&job, 0, sizeof(job));
     job.targets = spec->targets;
     job.ntargets = spec->ntargets;
-    int first = 0;
     for (size_t t = 0; t < spec->ntargets; t++)
-    {
-        if ((size_t)spec->targets[t].source != source)
-            continue;
-        if (cc_stat_is_quantile(spec->targets[t].stat))
+        if ((size_t)spec->targets[t].source == source && cc_stat_is_quantile(spec->targets[t].stat))
             return CC_PASSES_PERCENTILE;
-        first |= spec->targets[t].stat == CC_STAT_FIRST;
-    }
-    const cc_needs need = cc_source_needs(&job, source);
-    return need.moments + need.spread + (need.binary || need.negative) + need.min + need.max +
-           (need.last || need.firstnm || need.lastnm) + first;
+    const cc_needs need = cc_source_needs(&job, source, 0);
+    return need.moments + need.spread + (need.binary || need.negative) + (need.min || need.max);
 }
 
 /* A part's rows, piece by piece: the places [lo, hi) of its rows in chunk c */
@@ -934,18 +910,19 @@ static void cc_one_extremes(const cc_parts_view *view, size_t part, const double
                             double missval, cc_acc *a)
 {
     double mn = HUGE_VAL, mx = -HUGE_VAL, mxall = -HUGE_VAL;
-    if (a->mn)
+    if (!a->mx)
         CC_EACH_PIECE(view, part, c, lo, hi)
             for (size_t i = lo; i < hi; i++)
                 mn = x[i] < mn ? x[i] : mn;
-    if (a->mx)
+    else
         CC_EACH_PIECE(view, part, c, lo, hi)
             for (size_t i = lo; i < hi; i++)
             {
                 const double v = x[i];
-                const int good = v < missval;
-                mx = good && v > mx ? v : mx;
-                mxall = !good && v > mxall ? v : mxall;
+                mn = v < mn ? v : mn;
+                const double number = v < missval ? v : -HUGE_VAL;
+                mx = number > mx ? number : mx;
+                mxall = v > mxall ? v : mxall;
             }
     if (a->mn)
         a->mn[0] = mn;
@@ -954,56 +931,6 @@ static void cc_one_extremes(const cc_parts_view *view, size_t part, const double
         a->mx[0] = mx;
         a->mxall[0] = mxall;
     }
-}
-
-/* The same for a part of several groups, one piece at a time */
-static void cc_many_moments(const double *x, const double *w, const uint32_t *gid, size_t lo,
-                            size_t hi, double missval, cc_acc *a)
-{
-    uint32_t *n = a->n;
-    double *swx = a->swx, *sw = a->sw, *rs = a->rs;
-    if (!w)
-        for (size_t i = lo; i < hi; i++)
-        {
-            const uint32_t g = gid[i];
-            const double v = x[i];
-            const int good = v < missval;
-            n[g] += (uint32_t)good;
-            swx[g] += good ? v : 0.0;
-        }
-    else
-        for (size_t i = lo; i < hi; i++)
-        {
-            const uint32_t g = gid[i];
-            const double v = x[i], wv = w[i] * v;
-            const int good = v < missval;
-            n[g] += (uint32_t)good;
-            sw[g] += good ? w[i] : 0.0;
-            swx[g] += good ? wv : 0.0;
-            if (rs)
-                rs[g] += good ? v : 0.0;
-        }
-}
-
-static void cc_many_spread(const double *x, const double *w, const uint32_t *gid, size_t lo,
-                           size_t hi, double missval, cc_acc *a)
-{
-    const double *mean = a->mean;
-    double *b = a->b;
-    if (!w)
-        for (size_t i = lo; i < hi; i++)
-        {
-            const uint32_t g = gid[i];
-            const double d = x[i] - mean[g], dd = d * d;
-            b[g] += x[i] < missval ? dd : 0.0;
-        }
-    else
-        for (size_t i = lo; i < hi; i++)
-        {
-            const uint32_t g = gid[i];
-            const double d = x[i] - mean[g], dd = (w[i] * d) * d;
-            b[g] += x[i] < missval ? dd : 0.0;
-        }
 }
 
 stata_retcode cc_part_source(const cc_stream_spec *spec, const cc_parts_view *view, size_t part,
@@ -1020,37 +947,17 @@ stata_retcode cc_part_source(const cc_stream_spec *spec, const cc_parts_view *vi
     job.groups = &local;
     job.targets = spec->targets;
     job.ntargets = spec->ntargets;
-    const cc_needs need = cc_source_needs(&job, source);
+    const cc_needs need = cc_source_needs(&job, source, 0);
     if (!need.any)
         return STATA_OK;
     const double missval = SV_missval;
-    const double *x = view->val[source], *w = view->w;
+    const double *x = view->val[source], *w = need.weight ? view->w : NULL;
     const uint32_t *code = view->code;
     cc_acc a;
-    stata_retcode rc = cc_acc_alloc(&a, &need, groups, w != NULL);
+    stata_retcode rc = cc_acc_alloc(&a, &need, groups);
     if (rc != STATA_OK)
         return rc;
-    int first = 0;
-    for (size_t t = 0; t < spec->ntargets; t++)
-        if ((size_t)spec->targets[t].source == source &&
-            (spec->targets[t].stat == CC_STAT_FIRST || spec->targets[t].stat == CC_STAT_FIRSTNM))
-            first = 1;
-    if (first)
-    {
-        local.first = malloc((groups ? groups : 1) * sizeof(*local.first));
-        if (!local.first)
-        {
-            cc_acc_free(&a);
-            return STATA_ERR_MEMORY;
-        }
-        memset(local.first, 0xFF, groups * sizeof(*local.first));
-    }
-    stata_variable var;
-    memset(&var, 0, sizeof(var));
-    var.type = STATA_TYPE_DOUBLE;
-    var.data.dbl = view->val[source];
-
-    const int single = groups == 1;
+    const int single = groups == 1 && (!need.moments || need.sum);
     if (single)
     {
         if (need.moments)
@@ -1063,17 +970,11 @@ stata_retcode cc_part_source(const cc_stream_spec *spec, const cc_parts_view *vi
         if (lo == hi)
             continue;
         if (need.moments && !single)
-            cc_many_moments(x, w, code, lo, hi, missval, &a);
+            cc_pass_moments(x, w, code, lo, hi, missval, &a);
         if (need.binary || need.negative)
             cc_pass_flags(x, code, lo, hi, missval, &a);
         if ((need.min || need.max) && !single)
             cc_pass_extremes(x, code, lo, hi, missval, &a);
-        if (need.last || need.firstnm || need.lastnm)
-            cc_pass_rows(&var, code, lo, hi, missval, &a);
-        if (first)
-            for (size_t i = lo; i < hi; i++)
-                if (local.first[code[i]] == CC_NONE)
-                    local.first[code[i]] = (perm_idx_t)i;
     }
     if (need.spread)
     {
@@ -1083,12 +984,13 @@ stata_retcode cc_part_source(const cc_stream_spec *spec, const cc_parts_view *vi
             cc_one_spread(view, part, x, w, missval, &a);
         else
             CC_EACH_PIECE(view, part, c, lo, hi)
-                cc_many_spread(x, w, code, lo, hi, missval, &a);
+                cc_pass_spread(x, w, code, lo, hi, missval, &a);
     }
     for (size_t t = 0; t < spec->ntargets; t++)
     {
         const cc_target *target = &spec->targets[t];
-        if ((size_t)target->source != source || cc_stat_is_quantile(target->stat))
+        if ((size_t)target->source != source || cc_stat_is_quantile(target->stat) ||
+            cc_stat_is_row(target->stat))
             continue;
         double *out = to ? values[t] : values[t] + at;
         const int percent = target->stat == CC_STAT_PERCENT;
@@ -1100,7 +1002,6 @@ stata_retcode cc_part_source(const cc_stream_spec *spec, const cc_parts_view *vi
                     percent ? cc_group_weight(&a, g) : cc_finish(&job, target, &a, x, g, missval);
         }
     }
-    free(local.first);
     cc_acc_free(&a);
     return STATA_OK;
 }
@@ -1142,8 +1043,11 @@ stata_retcode cc_compute_stats(const cc_job *job)
     size_t whole[2] = {0, nobs}, all_groups[2] = {0, ngroups};
     cc_parts one = {in_order ? NULL : whole, in_order ? all_groups : NULL, 1};
 
-    /* Rows in group order: every thread takes a run of whole groups */
-    if (in_order && ngroups > 1 && threads > 1 && nobs >= CC_STATS_PARALLEL_MIN)
+    /* A single ordered source cannot be shared across columns. Sharing
+     * runs of groups at 200K rows cuts the sd pass from 0.23 to 0.08 ms
+     * (benchmarks/ccollapse.do, sd). */
+    const size_t min_rows = job->nsources == 1 ? CC_STATS_PARALLEL_MIN / 2 : CC_STATS_PARALLEL_MIN;
+    if (in_order && ngroups > 1 && threads > 1 && nobs >= min_rows)
     {
         size_t *cut = malloc(((size_t)threads + 1) * sizeof(*cut));
         if (!cut)

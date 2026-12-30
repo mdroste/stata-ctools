@@ -82,6 +82,12 @@ void cqreg_invert_cholesky(ST_double * CQREG_RESTRICT Ainv,
  */
 ST_double cqreg_select(ST_double *values, ST_int N, ST_int k);
 
+/* Select one or two increasing, zero-based ranks from n finite values.
+ * work holds n doubles, out holds nranks. The input is read at stride. */
+void cqreg_select_copy(const ST_double *values, size_t n, size_t stride,
+                       ST_double *work, const size_t *ranks, size_t nranks,
+                       ST_double *out);
+
 /*
  * Compute sample quantile by selection (expected O(N)).
  * Creates a copy of y internally - does not modify input.

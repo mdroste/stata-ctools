@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cgeonear_internal.h"
+#include "ctools_alloc.h"
 #include "ctools_types.h"
 #include "ctools_order.h"
 #include "ctools_runtime.h"
@@ -13,11 +14,11 @@ void cgeo_locs_init(cgeo_locs *l)
 
 void cgeo_locs_free(cgeo_locs *l)
 {
-    free(l->id_num);
+    ctools_aligned_free(l->id_num);
     free(l->id_str);
     free(l->id_buf);
-    free(l->lat);
-    free(l->lon);
+    ctools_aligned_free(l->lat);
+    ctools_aligned_free(l->lon);
     cgeo_locs_init(l);
 }
 
@@ -52,6 +53,24 @@ static int value_equal(const stata_variable *v, size_t r1, size_t r2)
     return !strcmp(v->data.str[r1], v->data.str[r2]);
 }
 
+/* A complete numeric table with strictly increasing IDs is already the
+ * location table. Check ownership too, as the columns move into cgeo_locs. */
+static int ready_locations(const stata_data *data)
+{
+    for (size_t j = 0; j < 3; j++)
+    {
+        const stata_variable *v = &data->vars[j];
+        if (v->type != STATA_TYPE_DOUBLE || v->missing_state != CTOOLS_MISSING_NONE ||
+            v->buffer_storage != CTOOLS_BUFFER_ALIGNED)
+            return 0;
+    }
+    const double *id = data->vars[0].data.dbl;
+    for (size_t i = 1; i < data->nobs; i++)
+        if (!(id[i - 1] < id[i]))
+            return 0;
+    return 1;
+}
+
 int cgeo_locs_read(cgeo_locs *l, uint32_t **obs_loc_out, size_t *nobs_out, int *in_order,
                    cgeo_fail *fail)
 {
@@ -77,7 +96,8 @@ int cgeo_locs_read(cgeo_locs *l, uint32_t **obs_loc_out, size_t *nobs_out, int *
         return 459;
     }
     int vars[3] = {1, 2, 3};
-    rc = ctools_stata_rc(ctools_data_load(&fd, vars, 3, 1, nobs, CTOOLS_LOAD_SKIP_IF));
+    rc = ctools_stata_rc(ctools_data_load(&fd, vars, 3, 1, nobs,
+                                         CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_NO_SORT_ORDER));
     if (rc)
         goto done;
     if (fd.data.nobs != nobs)
@@ -86,8 +106,34 @@ int cgeo_locs_read(cgeo_locs *l, uint32_t **obs_loc_out, size_t *nobs_out, int *
         goto done;
     }
     const stata_variable *id = &fd.data.vars[0], *lat = &fd.data.vars[1], *lon = &fd.data.vars[2];
+    if (obs_loc_out)
+    {
+        obs_loc = ctools_safe_malloc2(nobs, sizeof(*obs_loc));
+        if (!obs_loc)
+        {
+            rc = 920;
+            goto done;
+        }
+    }
+    if (ready_locations(&fd.data))
+    {
+        *in_order = 1;
+        l->n = nobs;
+        l->id_num = id->data.dbl;
+        l->lat = lat->data.dbl;
+        l->lon = lon->data.dbl;
+        for (size_t j = 0; j < 3; j++)
+            fd.data.vars[j].data.dbl = NULL;
+        if (obs_loc)
+            for (size_t i = 0; i < nobs; i++)
+                obs_loc[i] = (uint32_t)i;
+        goto check_coordinates;
+    }
     /* geonear sorts by the identifier and keeps one observation of each */
     int key = 0;
+    rc = ctools_stata_rc(ctools_data_ensure_sort_order(&fd.data));
+    if (rc)
+        goto done;
     rc = ctools_stata_rc(ctools_order_stable(&fd.data, &key, 1));
     if (rc)
         goto done;
@@ -99,9 +145,7 @@ int cgeo_locs_read(cgeo_locs *l, uint32_t **obs_loc_out, size_t *nobs_out, int *
         *in_order = i == nobs;
     }
     starts = malloc((nobs + 1) * sizeof(*starts));
-    if (obs_loc_out)
-        obs_loc = malloc(nobs * sizeof(*obs_loc));
-    if (!starts || (obs_loc_out && !obs_loc))
+    if (!starts)
     {
         rc = 920;
         goto done;
@@ -157,15 +201,15 @@ int cgeo_locs_read(cgeo_locs *l, uint32_t **obs_loc_out, size_t *nobs_out, int *
     }
     l->n = nloc;
     l->id_is_str = id->type != STATA_TYPE_DOUBLE;
-    l->lat = malloc(nloc * sizeof(double));
-    l->lon = malloc(nloc * sizeof(double));
+    l->lat = ctools_safe_cacheline_alloc2(nloc, sizeof(double));
+    l->lon = ctools_safe_cacheline_alloc2(nloc, sizeof(double));
     if (l->id_is_str)
     {
         l->id_str = malloc(nloc * sizeof(char *));
         l->id_buf = malloc(idbytes ? idbytes : 1);
     }
     else
-        l->id_num = malloc(nloc * sizeof(double));
+        l->id_num = ctools_safe_cacheline_alloc2(nloc, sizeof(double));
     if (!l->lat || !l->lon || (l->id_is_str ? !l->id_str || !l->id_buf : !l->id_num))
     {
         rc = 920;
@@ -204,15 +248,16 @@ int cgeo_locs_read(cgeo_locs *l, uint32_t **obs_loc_out, size_t *nobs_out, int *
             for (size_t p = starts[g]; p < starts[g + 1]; p++)
                 obs_loc[fd.obs_map[order[p]] - 1] = loc;
     }
+check_coordinates:
     /* geonear checks the range of the latitudes, then of the longitudes */
-    for (size_t i = 0; i < nloc; i++)
+    for (size_t i = 0; i < l->n; i++)
         if (l->lat[i] > 90 || l->lat[i] < -90)
         {
             *fail = CGEO_FAIL_LAT;
             rc = 198;
             goto done;
         }
-    for (size_t i = 0; i < nloc; i++)
+    for (size_t i = 0; i < l->n; i++)
         if (l->lon[i] > 180 || l->lon[i] < -180)
         {
             *fail = CGEO_FAIL_LON;

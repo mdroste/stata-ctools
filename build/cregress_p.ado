@@ -1,4 +1,4 @@
-*! version 1.7.1 20261227 github.com/mdroste/stata-ctools
+*! version 1.7.2 20261230 github.com/mdroste/stata-ctools
 *! predict and estat after cregress
 
 * predict after cregress (e(predict)): xb (the default), stdp, residuals

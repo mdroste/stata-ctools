@@ -433,6 +433,11 @@ static void csb_reg_pass3(const csb_job *job, int complete, size_t lo, size_t hi
                           double scale, const double *means, const double *b, double *sc)
 {
     const size_t K = job->K;
+    int log_weights = 0;
+    if (job->wtype == CSB_W_AW)
+        for (size_t t = 0; t < job->nitems; t++)
+            log_weights |= job->items[t].code == CSB_ITEM_E_LL ||
+                           job->items[t].code == CSB_ITEM_E_LL_0;
     memset(sc, 0, 4 * sizeof(double));
     for (size_t i = lo; i < hi; i++)
     {
@@ -448,7 +453,7 @@ static void csb_reg_pass3(const csb_job *job, int complete, size_t lo, size_t hi
         {
             const double wn = wi * scale;
             csb_acc(&sc[0], &sc[1], wn * e, e);
-            if (job->wtype == CSB_W_AW)
+            if (log_weights)
             {
                 dd_real t = two_sum(sc[2], log(wn));
                 sc[2] = t.hi;
@@ -557,17 +562,34 @@ static int csb_reg_gather(const csb_job *job, const perm_idx_t *rows, size_t n, 
     }
     double *y = s->buf, *w = job->w ? s->buf + (K + 1) * s->cap : NULL;
     size_t m = 0;
-    for (size_t k = 0; k < n; k++)
+    if (job->complete)
     {
-        size_t i = rows[k];
-        double wi;
-        if (!csb_reg_row(job, i, &wi))
-            continue;
-        y[m] = job->y[i];
+        for (size_t k = 0; k < n; k++)
+            y[k] = job->y[rows[k]];
         for (size_t j = 0; j < K; j++)
-            s->buf[(j + 1) * s->cap + m] = job->x[j][i];
-        if (w) w[m] = wi;
-        m++;
+        {
+            double *dest = s->buf + (j + 1) * s->cap;
+            const double *src = job->x[j];
+            for (size_t k = 0; k < n; k++)
+                dest[k] = src[rows[k]];
+        }
+        m = n;
+    }
+    else
+    {
+        for (size_t k = 0; k < n; k++)
+        {
+            size_t i = rows[k];
+            double wi;
+            if (!csb_reg_row(job, i, &wi))
+                continue;
+            y[m] = job->y[i];
+            for (size_t j = 0; j < K; j++)
+                s->buf[(j + 1) * s->cap + m] = job->x[j][i];
+            if (w)
+                w[m] = wi;
+            m++;
+        }
     }
     *view = *job;
     view->y = y;
@@ -606,7 +628,8 @@ static int csb_regress(const csb_job *job0, const perm_idx_t *rows, size_t n, cs
 
     /* The complete rows, their weights and the weighted sums */
     size_t nv = 0;
-    if (csb_reg_blocks(job, rows != NULL, n, CSB_PASS1, 0.0, NULL, NULL, threads, &nv, tot, M + 1))
+    if (csb_reg_blocks(job, rows != NULL || job->complete, n, CSB_PASS1, 0.0, NULL, NULL,
+                       threads, &nv, tot, M + 1))
         return -1;
     if (nv == 0)
         return CSB_FAIL; /* regress: no observations */
@@ -834,7 +857,10 @@ static int csb_mean(const csb_job *job, const perm_idx_t *rows, size_t n, double
         return CSB_STATA;
     for (size_t j = 0; j < K; j++)
         m[j] = csb_dd(sx[j]) / W;
-    for (size_t k = 0; k < n; k++)
+    int need_se = 0;
+    for (size_t t = 0; t < job->nitems; t++)
+        need_se |= job->items[t].code == CSB_ITEM_SE;
+    for (size_t k = 0; need_se && k < n; k++)
     {
         size_t i = rows ? rows[k] : k;
         double wi = 1.0;
