@@ -1,4 +1,4 @@
 ctools,reference,low,high,page
-cfuzzyjoin,reclink,509.6666667,992.0833333,docs/commands/cfuzzyjoin.md#performance
-cfuzzyjoin,matchit,3268.666667,13515.77778,docs/commands/cfuzzyjoin.md#performance
-cfuzzyjoin,strgroup,259,453,docs/commands/cfuzzyjoin.md#performance
+cfuzzyjoin,reclink,762,1975,docs/commands/cfuzzyjoin.md#performance
+cfuzzyjoin,matchit,3243.666667,23274.5,docs/commands/cfuzzyjoin.md#performance
+cfuzzyjoin,strgroup,257,831,docs/commands/cfuzzyjoin.md#performance

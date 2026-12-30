@@ -274,16 +274,16 @@ The timer resolves 1 ms, so ratios based on times below 10 ms are imprecise.
 
 | Original | Observations | Original | cfuzzyjoin | Speedup |
 |---|---:|---:|---:|---:|
-| `reclink` | 1,000 | 3.058 s | 0.006 s | 510× |
-| `reclink` | 2,000 | 11.905 s | 0.012 s | 992× |
-| `reclink` | 5,000 | 39.074 s | 0.058 s | 674× |
-| `matchit` | 1,000 | 9.806 s | 0.003 s | 3,269× |
-| `matchit` | 2,000 | 37.470 s | 0.005 s | 7,494× |
-| `matchit` | 5,000 | 243.284 s | 0.018 s | 13,516× |
-| `strgroup` | 1,000 | 0.453 s | 0.001 s | 453× |
-| `strgroup` | 2,000 | 0.259 s | 0.001 s | 259× |
-| `strgroup` | 5,000 | 1.654 s | 0.005 s | 331× |
+| `reclink` | 1,000 | 3.048 s | 0.004 s | 762× |
+| `reclink` | 2,000 | 11.850 s | 0.006 s | 1,975× |
+| `reclink` | 5,000 | 33.567 s | 0.021 s | 1,598× |
+| `matchit` | 1,000 | 9.731 s | 0.003 s | 3,244× |
+| `matchit` | 2,000 | 36.614 s | 0.004 s | 9,154× |
+| `matchit` | 5,000 | 232.745 s | 0.010 s | 23,274× |
+| `strgroup` | 1,000 | 0.067 s | < 0.001 s | > 67× |
+| `strgroup` | 2,000 | 0.257 s | 0.001 s | 257× |
+| `strgroup` | 5,000 | 1.662 s | 0.002 s | 831× |
 
 Observations are per dataset. At 50,000 observations per dataset, the benchmark
-times ctools alone. `cfuzzyjoin group` took 0.457 s, `cfuzzyjoin match` took 1.828 s, and
-`cfuzzyjoin link` with `required(city)` took 0.777 s.
+times ctools alone. `cfuzzyjoin group` took 0.042 s, `cfuzzyjoin match` took 0.774 s, and
+`cfuzzyjoin link` with `required(city)` took 0.284 s.
